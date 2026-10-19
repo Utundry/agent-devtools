@@ -245,12 +245,22 @@ def claim(root, ident, actor):
 
 def complete(root, ident, *, claim_id, outcome, summary, receipt_out=None):
     obj = load(root, ident)
-    if obj["status"] != "claimed" or not secrets.compare_digest(obj.get("claimId") or "", claim_id):
+    if not secrets.compare_digest(obj.get("claimId") or "", claim_id):
         raise TaskHandoffError("claim token mismatch or handoff not claimed")
     if outcome not in ("pass", "fail", "blocked") or not summary.strip():
         raise TaskHandoffError("invalid result")
     if receipt_out is not None and Path(receipt_out).exists():
         raise TaskHandoffError("receipt destination already exists")
+    if obj["status"] == "result-ready":
+        result = obj.get("result")
+        if not result or result.get("outcome") != outcome or result.get("summary") != summary.strip():
+            raise TaskHandoffError("result already finalized with different content")
+        # Retry only the missing portable receipt; never rewrite the accepted result.
+        if receipt_out is not None:
+            atomic_json_write(Path(receipt_out), result)
+        return result
+    if obj["status"] != "claimed":
+        raise TaskHandoffError("handoff not claimed")
     result = {"format": RESULT_FORMAT, "formatVersion": 1, "handoffId": ident,
               "assignmentSha256": obj["assignmentSha256"], "executionStatus": "completed", "outcome": outcome,
               "summary": summary.strip(), "completedAtUtc": stamp(now())}
