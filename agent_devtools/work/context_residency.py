@@ -11,7 +11,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Iterable
 
-from .journal import journal_path
+from .journal import _connect, journal_path
 from .projection_delta import fingerprint
 from .task_history import valid_id, valid_digest
 
@@ -23,7 +23,9 @@ MAX_BATCH = 32
 KINDS = {"decision", "requirement"}
 RESTORE_WHEN = ["scope-overlap", "affected-component", "unknown-applicability",
                 "retrieval-matched", "current-or-pending-task-source", "explicit-dependency",
-                "revision-changed"]
+                "revision-changed", "scope-attestation-revoked"]
+REVOCATION_KIND = "applicability-revocation"
+REVOCATION_FORMAT = "agent-devtools-applicability-revocation"
 
 
 class ResidencyError(RuntimeError):
@@ -73,6 +75,105 @@ def decode_row(ident: str, digest: str, body: str, reason: str, stamp: str) -> d
         raise ResidencyError(f"invalid retained revision {ident}@{digest}: {exc}") from exc
 
 
+def _revocation_reference(reference: Any) -> tuple[str, str]:
+    from .context_units import parse_reference
+    try:
+        kind, ids, digest = parse_reference(reference)
+        if kind != "knowledge" or digest is None:
+            raise ValueError("exact knowledge revision required")
+        return ids[0], digest
+    except (ValueError, TypeError) as exc:
+        raise ResidencyError(f"invalid revocation reference: {exc}") from exc
+
+
+def _project_revocations(events: Iterable[Any], anchor: Any) -> dict[str, dict[str, Any]]:
+    """Sticky, exact-revision withdrawal. Historical retained content is untouched."""
+    result = {}
+    for seq, event_id, task_id, kind, text, subject, raw, stamp in events:
+        if kind != REVOCATION_KIND:
+            continue
+        try:
+            value = json.loads(raw)
+            ident, digest = _revocation_reference(subject)
+            if (not valid_id(event_id) or not valid_id(task_id) or not isinstance(stamp, str) or not stamp
+                    or not isinstance(value, dict) or set(value) != {"format", "formatVersion", "reference", "reason", "provenance"}
+                    or value["format"] != REVOCATION_FORMAT or type(value["formatVersion"]) is not int
+                    or value["formatVersion"] != 1 or value["reference"] != subject
+                    or value["provenance"] != "explicit-agent-attestation"
+                    or not isinstance(text, str) or not text.strip() or len(text) > 1024 or value["reason"] != text
+                    or not anchor(ident, digest)):
+                raise ResidencyError("invalid or unanchored applicability revocation")
+            if subject in result:
+                raise ResidencyError("duplicate applicability revocation")
+            result[subject] = {"reason": text, "eventReference": f"event:{task_id}:{event_id}", "recordedAtUtc": stamp}
+        except (ValueError, TypeError, RuntimeError) as exc:
+            raise ResidencyError(f"invalid applicability event {event_id}: {exc}") from exc
+    return result
+
+
+def validate_history_revocations(events: list[list[Any]], retained: list[list[Any]]) -> None:
+    anchors = {(row[1], row[2]) for row in retained}
+    _project_revocations(events, lambda ident, digest: (ident, digest) in anchors)
+
+
+def _revocations(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='semantic_events'").fetchone():
+        return {}
+    events = conn.execute("SELECT seq,id,task_id,kind,text,subject,metadata_json,created_at_utc "
+                          "FROM semantic_events WHERE kind=? ORDER BY seq", (REVOCATION_KIND,))
+    exists = _exists(conn)
+    return _project_revocations(events, lambda ident, digest: exists and conn.execute(
+        f"SELECT 1 FROM {TABLE} WHERE knowledge_id=? AND digest=?", (ident, digest)).fetchone())
+
+
+def revoke_applicability(root: Path, reference: str, *, reason: str) -> dict[str, Any]:
+    """Revoke a retained revision's scope attestation, even if it is historical.
+
+    No implicit reattestation: a corrected knowledge revision requires its own
+    explicit retain. Exact retries are idempotent and preserve the first reason.
+    """
+    from .state import load_task_state, utc_now
+    from uuid import uuid4
+    ident, digest = _revocation_reference(reference)
+    if not isinstance(reason, str) or not reason.strip() or len(reason) > 1024:
+        raise ResidencyError("revocation requires a nonempty reason (max 1024 characters)")
+    reason = reason.strip()
+    try:
+        state = load_task_state(root)
+        task_id = (state or {}).get("taskId")
+        if not valid_id(task_id):
+            raise ResidencyError("revocation requires a current task for provenance")
+        if not journal_path(root).is_file():
+            raise ResidencyError("retained revision not found")
+        with closing(_connect(root)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not _exists(conn):
+                raise ResidencyError("retained revision not found")
+            row = conn.execute(f"SELECT knowledge_id,digest,body,reason,captured_at_utc FROM {TABLE} "
+                               "WHERE knowledge_id=? AND digest=?", (ident, digest)).fetchone()
+            if row is None:
+                raise ResidencyError("retained revision not found")
+            decode_row(*row)
+            old = _revocations(conn).get(reference)
+            if old:
+                if old["reason"] != reason:
+                    raise ResidencyError("revision already revoked with a different reason; original event retained")
+                return {"status": "ok", "added": False, "reference": reference, "revocation": old,
+                        "recoverability": "retained", "changesHostContext": False}
+            if load_task_state(root) != state:
+                raise ResidencyError("current task changed during revocation; retry")
+            stamp, event_id = utc_now(), uuid4().hex
+            metadata = {"format": REVOCATION_FORMAT, "formatVersion": 1, "reference": reference,
+                        "reason": reason, "provenance": "explicit-agent-attestation"}
+            conn.execute("INSERT INTO semantic_events(id,task_id,kind,text,subject,metadata_json,created_at_utc) "
+                         "VALUES(?,?,?,?,?,?,?)", (event_id, task_id, REVOCATION_KIND, reason, reference, _json(metadata), stamp))
+            return {"status": "ok", "added": True, "reference": reference,
+                    "revocation": {"reason": reason, "eventReference": f"event:{task_id}:{event_id}", "recordedAtUtc": stamp},
+                    "recoverability": "retained", "changesHostContext": False}
+    except (OSError, sqlite3.Error, ValueError, TypeError, RuntimeError) as exc:
+        raise ResidencyError(f"cannot revoke applicability: {exc}") from exc
+
+
 def lookup_retained(root: Path, refs: Iterable[tuple[str, str]]) -> dict[str, dict[str, Any]]:
     """Only load requested exact revisions, never the entire retained corpus."""
     result = {}
@@ -83,14 +184,17 @@ def lookup_retained(root: Path, refs: Iterable[tuple[str, str]]) -> dict[str, di
         if not path.is_file():
             return result
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as conn:
+            conn.execute("BEGIN")
+            revoked = _revocations(conn)
             if not _exists(conn):
                 return result
-            conn.execute("BEGIN")
             for ident, digest in dict.fromkeys(refs):
                 row = conn.execute(f"SELECT knowledge_id,digest,body,reason,captured_at_utc FROM {TABLE} "
                                    "WHERE knowledge_id=? AND digest=?", (ident, digest)).fetchone()
                 if row is not None:
                     value = decode_row(*row)
+                    if value["reference"] in revoked:
+                        value["revocation"] = revoked[value["reference"]]
                     result[value["reference"]] = value
         return result
     except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
@@ -137,7 +241,10 @@ def retain_knowledge(root: Path, references: Iterable[str], *, reason: str) -> d
         with closing(sqlite3.connect(path, timeout=5)) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             schema(conn)
+            revoked = _revocations(conn)
             for row in planned:
+                if f"knowledge:{row[0]}@{row[1]}" in revoked:
+                    raise ResidencyError("scope attestation revoked; retain a corrected knowledge revision instead")
                 old = conn.execute(f"SELECT knowledge_id,digest,body,reason,captured_at_utc FROM {TABLE} "
                                    "WHERE knowledge_id=? AND digest=?", row[:2]).fetchone()
                 if old is not None:
@@ -203,12 +310,17 @@ def plan_residency(root: Path, *, protected: dict[str, dict[str, Any]], active: 
         else:
             scopes.extend(task["scope"])
     reserve = []
+    revoked_attestations = {}
     restored = 0
     for ident, digest in refs:
         record = active[ident]
         ref = f"knowledge:{ident}@{digest}"
         retained = saved.get(ref)
         if retained is None:
+            continue
+        if retained.get("revocation"):
+            revoked_attestations[ident] = retained["revocation"]
+            restored += 1
             continue
         session = record.get("sourceSession") or {}
         eligible = (not unknown_pending and ident not in selected and ident not in matched_ids and ident not in linked
@@ -221,6 +333,7 @@ def plan_residency(root: Path, *, protected: dict[str, dict[str, Any]], active: 
         else:
             restored += 1
     return {"reserve": reserve, "restoreWhen": RESTORE_WHEN, "retainedResident": restored,
+            "revokedAttestations": revoked_attestations,
             "basis": "explicit-scope-attestation-and-current-observed-applicability"}
 
 
@@ -242,7 +355,7 @@ def layer_working_set(candidate: dict[str, Any], *, active: dict[str, dict[str, 
             scoped = _scoped(record.get("scope")) and mapping.record(record).state == "SCOPED"
         except (AttributeError, ValueError, TypeError, KeyError, RuntimeError):
             pass
-        if (not scoped or record["kind"] not in KINDS or row["id"] in linked
+        if (row.get("scopeAttestation") == "revoked" or not scoped or record["kind"] not in KINDS or row["id"] in linked
                 or (record.get("sourceSession") or {}).get("taskId") in task_ids
                 or record.get("sourceRefs") or record.get("evidenceRefs") or qualifiers(record)):
             pinned.append(row)

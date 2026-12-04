@@ -111,6 +111,9 @@ def resolve_unit(root: Path, reference: str, *, include_content: bool = False) -
                     "currentReference": f"{base}@{digest}"}
         result.update(info, status="ok", recovery="retained" if retained else "verified", digest=digest,
                       reference=f"{base}@{digest}")
+        if retained and retained.get("revocation"):
+            result["scopeAttestation"] = "revoked"
+            result["applicabilityRevocation"] = retained["revocation"]
         if include_content:
             result["content"] = payload
         return result

@@ -165,6 +165,9 @@ def build_sanitation(*, baseline: dict[str, Any], records: list[dict[str, Any]],
                                        linked=linked, mapping=mapping, matched_ids=residency_matches)
         except (ResidencyError, ValueError, TypeError) as exc:
             return {**result, "errors": [f"retained residency unavailable: {exc}"]}
+        for ident, revocation in placement["revokedAttestations"].items():
+            protected[ident]["scopeAttestation"] = "revoked"
+            protected[ident]["applicabilityRevocation"] = revocation
         reserve_ids = {parse_reference(row["reference"])[1][0] for row in placement["reserve"]}
         candidate["protectedReserve"] = placement["reserve"]
         candidate["restoreWhen"] = placement["restoreWhen"]
@@ -179,6 +182,17 @@ def build_sanitation(*, baseline: dict[str, Any], records: list[dict[str, Any]],
         from .context_residency import layer_working_set
         manifest = layer_working_set(candidate, active=active, state=state, pending_tasks=pending_tasks,
                                      linked=linked, mapping=mapping)
+        # An on-demand manifest request must reproduce prospective targets and
+        # budgets, rather than silently reverting to the old current task scope.
+        from shlex import join
+        flags = [f"--scope={value}" for value in baseline.get("scope", []) if value not in state.get("scope", [])]
+        flags.extend(f"--path={value}" for value in baseline.get("paths", []) if value not in state.get("changedFiles", []))
+        if baseline.get("budget", 1400) != 1400:
+            flags.append(f"--budget={baseline['budget']}")
+        if protected_budget != 4000:
+            flags.append(f"--protected-budget={protected_budget}")
+        if flags:
+            candidate["reserveSummary"]["manifestCommand"] += " " + join(flags)
         if reserve_manifest is not None and fingerprint(manifest) != reserve_manifest:
             errors.append("reserve manifest changed; rebuild layered preview before retrieving it")
         result["residency"]["manifestFingerprint"] = fingerprint(manifest)

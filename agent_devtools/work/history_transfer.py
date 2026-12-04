@@ -81,6 +81,8 @@ def _validate(payload: Any) -> dict[str, Any]:
             seen.add(key)
     from .boundary_obligations import validate_history_dispositions
     validate_history_dispositions(payload["events"], payload["snapshots"])
+    from .context_residency import validate_history_revocations
+    validate_history_revocations(payload["events"], payload.get("retained", []))
     return payload
 
 

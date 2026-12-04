@@ -44,7 +44,32 @@ def _message(value: Any, expected_role: str) -> dict[str, str]:
     return dict(value)
 
 
-def _project(root: Path, *, budget: int, protected_budget: int) -> tuple[dict[str, Any], str]:
+def _action_intent(scopes: Iterable[str], paths: Iterable[str]) -> dict[str, list[str]]:
+    """Explicit prospective targets, not a classifier of the user's language."""
+    def normalize(values: Iterable[str], *, paths: bool) -> list[str]:
+        if isinstance(values, (str, bytes, dict)):
+            raise HostContextError("action targets must be sequences of strings")
+        result = []
+        try:
+            for i, raw in enumerate(values):
+                if i >= 64 or not isinstance(raw, str) or not raw.strip() or len(raw) > 512:
+                    raise HostContextError("provide at most 64 nonempty action targets per kind (512 characters each)")
+                value = raw.strip().replace("\\", "/")
+                if (paths and (value.startswith("/") or ":" in value or any(c in value for c in "*?["))
+                        or any(part in {"", ".", ".."} for part in value.split("/"))
+                        or any(ord(c) < 32 or ord(c) == 127 for c in value)):
+                    raise HostContextError("invalid prospective scope or project-relative path")
+                value.encode("utf-8")
+                if value not in result:
+                    result.append(value)
+        except (TypeError, UnicodeError) as exc:
+            raise HostContextError("invalid prospective action targets") from exc
+        return sorted(result)
+    return {"scopes": normalize(scopes, paths=False), "paths": normalize(paths, paths=True)}
+
+
+def _project(root: Path, *, budget: int, protected_budget: int,
+             action_intent: dict[str, list[str]] | None = None) -> tuple[dict[str, Any], str]:
     """Use the canonical layered producer, never accept an arbitrary user-supplied preview."""
     from .context_projection import prepare_context
     try:
@@ -52,10 +77,12 @@ def _project(root: Path, *, budget: int, protected_budget: int) -> tuple[dict[st
         if not before or not valid_id(before.get("taskId")):
             raise HostContextError("a valid current task is required")
         digest = fingerprint(before)
+        prospective = ({"scope": action_intent["scopes"], "paths": action_intent["paths"]}
+                       if action_intent else {})
         report = prepare_context(root, budget=budget, sanitation={
             "include_preview": True, "residency_root": root, "layered": True,
             "protected_budget": protected_budget,
-        })
+        }, **prospective)
         after = load_task_state(root)
         if fingerprint(after) != digest:
             raise HostContextError("task changed while preparing working set")
@@ -71,7 +98,10 @@ def _project(root: Path, *, budget: int, protected_budget: int) -> tuple[dict[st
                 or "protectedReserve" in preview or "reserveManifest" in preview
                 or not isinstance(preview.get("reserveSummary"), dict)):
             raise HostContextError("layered working set unavailable: " + "; ".join(map(str, report.get("errors", []))))
-        return deepcopy(preview), digest
+        preview = deepcopy(preview)
+        if action_intent:
+            preview["actionIntent"] = {**deepcopy(action_intent), "basis": "explicit-prospective-targets-not-completed-changes"}
+        return preview, digest
     except (OSError, ValueError, TypeError, RuntimeError) as exc:
         raise HostContextError(f"cannot prepare host context: {exc}") from exc
 
@@ -129,6 +159,7 @@ class HostContextAdapter:
         self._instructions = instructions
         self._history = [_message(row, "user" if i % 2 == 0 else "assistant") for i, row in enumerate(history)]
         self._active: dict[str, Any] | None = None
+        self._action_binding: dict[str, Any] | None = None
         self._session = uuid4().hex
         self._generation = 0
         self._busy = False
@@ -149,13 +180,17 @@ class HostContextAdapter:
         self._generation += 1
 
     def prepare(self, *, keep_from: int = 0, budget: int = 1400,
-                protected_budget: int = 4000, max_request_bytes: int = DEFAULT_REQUEST_BYTES) -> dict[str, Any]:
+                protected_budget: int = 4000, max_request_bytes: int = DEFAULT_REQUEST_BYTES,
+                action_scopes: Iterable[str] = (), action_paths: Iterable[str] = ()) -> dict[str, Any]:
         if self._busy:
             raise HostContextError("replacement in progress")
+        intent = _action_intent(action_scopes, action_paths)
         return self._prepare(keep_from=keep_from, budget=budget, protected_budget=protected_budget,
-                             max_request_bytes=max_request_bytes)
+                             max_request_bytes=max_request_bytes,
+                             action_intent=intent if intent["scopes"] or intent["paths"] else None)
 
-    def _prepare(self, *, keep_from: int, budget: int, protected_budget: int, max_request_bytes: int) -> dict[str, Any]:
+    def _prepare(self, *, keep_from: int, budget: int, protected_budget: int, max_request_bytes: int,
+                 action_intent: dict[str, list[str]] | None = None) -> dict[str, Any]:
         if not self._history or self._history[-1]["role"] != "user":
             raise HostContextError("prepare requires a pending user turn")
         if type(keep_from) is not int or not 0 <= keep_from < len(self._history) or keep_from % 2:
@@ -164,7 +199,13 @@ class HostContextAdapter:
             raise HostContextError("projection budgets must be integers >= 128")
         if type(max_request_bytes) is not int or not 1024 <= max_request_bytes <= MAX_REQUEST_BYTES:
             raise HostContextError("request byte budget must be 1024..2097152")
-        working_set, task_digest = _project(self._root, budget=budget, protected_budget=protected_budget)
+        if action_intent is not None:
+            if (not isinstance(action_intent, dict) or set(action_intent) != {"scopes", "paths"}
+                    or _action_intent(action_intent["scopes"], action_intent["paths"]) != action_intent
+                    or not (action_intent["scopes"] or action_intent["paths"])):
+                raise HostContextError("invalid prospective action intent")
+        prospective = {"action_intent": action_intent} if action_intent is not None else {}
+        working_set, task_digest = _project(self._root, budget=budget, protected_budget=protected_budget, **prospective)
         request = _make_input(self._instructions, working_set, self._history[keep_from:])
         size = len(_bytes(request))
         if size > max_request_bytes:
@@ -181,7 +222,7 @@ class HostContextAdapter:
                 "previousInputFingerprint": fingerprint(self._active) if self._active is not None else None,
                 "requestFingerprint": fingerprint(request),
                 "parameters": {"keep_from": keep_from, "budget": budget, "protected_budget": protected_budget,
-                               "max_request_bytes": max_request_bytes},
+                               "max_request_bytes": max_request_bytes, **prospective},
                 "volumes": {"fullTranscriptInputBytes": full_size, "candidateInputBytes": size,
                             "utf8BytesSaved": full_size - size, "basis": "canonical-neutral-json-not-model-tokens"},
                 "changesHostContext": False, "actualModelUsage": None, "request": request}
@@ -210,7 +251,8 @@ class HostContextAdapter:
             if plan.get("sessionId") != self._session or plan.get("generation") != self._generation:
                 raise HostContextError("stale or foreign host context plan; prepare again")
             params = plan.get("parameters")
-            if not isinstance(params, dict) or set(params) != {"keep_from", "budget", "protected_budget", "max_request_bytes"}:
+            required = {"keep_from", "budget", "protected_budget", "max_request_bytes"}
+            if not isinstance(params, dict) or not required <= set(params) <= required | {"action_intent"}:
                 raise HostContextError("invalid plan parameters")
             reason = approval.get("reason") if isinstance(approval, dict) else None
             if (not isinstance(approval, dict) or approval.get("planFingerprint") != plan.get("planFingerprint")
@@ -224,6 +266,7 @@ class HostContextAdapter:
                 raise HostContextError("transport must be callable")
             self._active = deepcopy(fresh["request"])
             self._generation += 1
+            self._action_binding = None
             digest = fresh["requestFingerprint"]
             delivery = {"status": "not-attempted", "actualModelUsage": None, "providerContextVerified": False}
             if transport is not None:
@@ -237,6 +280,11 @@ class HostContextAdapter:
                     # No raw transport error text: it can contain credentials or transcript.
                     delivery = {"status": "unknown", "errorType": type(exc).__name__,
                                 "actualModelUsage": None, "providerContextVerified": False}
+            if params.get("action_intent") is not None:
+                self._action_binding = {"generation": self._generation, "taskFingerprint": fresh["taskFingerprint"],
+                                        "workingSetFingerprint": fresh["workingSetFingerprint"],
+                                        "requestFingerprint": digest, "parameters": deepcopy(params),
+                                        "delivery": delivery["status"]}
             return {"format": RECEIPT_FORMAT, "formatVersion": 1, "status": "local-input-replaced",
                     "sessionId": self._session, "generation": self._generation,
                     "planFingerprint": fresh["planFingerprint"], "requestFingerprint": digest,
@@ -251,3 +299,30 @@ class HostContextAdapter:
                     "hostReplacementBasis": "reference-adapter-local-complete-input-not-provider-context"}
         finally:
             self._busy = False
+
+    def assert_action_context(self, *, action_scopes: Iterable[str] = (),
+                              action_paths: Iterable[str] = ()) -> dict[str, Any]:
+        """Opt-in boundary check before dispatch in the reference managed host.
+
+        Not a filesystem lock or an authorization to modify files. A caller must
+        serialize project/host mutations and dispatch; opaque tools are not gated.
+        Simulation is distinguished from host-attested delivery in the receipt.
+        """
+        if self._busy:
+            raise HostContextError("replacement in progress")
+        intent = _action_intent(action_scopes, action_paths)
+        binding = self._action_binding
+        if (binding is None or self._active is None or binding["generation"] != self._generation
+                or binding["parameters"]["action_intent"] != intent
+                or binding["requestFingerprint"] != fingerprint(self._active)):
+            raise HostContextError("no matching current action context; prepare and deliver the prospective working set")
+        if binding["delivery"] not in {"simulated", "host-attested"}:
+            raise HostContextError("prospective context delivery is not acknowledged")
+        params = binding["parameters"]
+        working_set, digest = _project(self._root, budget=params["budget"], protected_budget=params["protected_budget"],
+                                       action_intent=intent)
+        if digest != binding["taskFingerprint"] or fingerprint(working_set) != binding["workingSetFingerprint"]:
+            raise HostContextError("prospective action context is stale; prepare and deliver again before dispatch")
+        return {"status": "fresh-local-input", "actionIntent": intent,
+                "requestFingerprint": binding["requestFingerprint"], "deliveryStatus": binding["delivery"],
+                "providerContextVerified": False, "basis": "observed-projection-freshness-not-action-authorization"}
