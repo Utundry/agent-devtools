@@ -79,6 +79,8 @@ def _validate(payload: Any) -> dict[str, Any]:
             if key in seen:
                 raise HistoryTransferError(f"duplicate {name} identity")
             seen.add(key)
+    from .boundary_obligations import validate_history_dispositions
+    validate_history_dispositions(payload["events"], payload["snapshots"])
     return payload
 
 

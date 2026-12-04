@@ -34,10 +34,23 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     sanitize.add_argument("--preview", action="store_true", help="include experimental working set; no host reset")
     sanitize.add_argument("--defer", action="append", default=[], help="explicit exact knowledge:<id>@SHA256 reference; preview only")
     sanitize.add_argument("--residency", action="store_true", help="opt-in retained protected reserve; requires --preview")
+    sanitize.add_argument("--layered", action="store_true", help="opt-in L0-L3 preview with compact reserve receipt")
+    sanitize.add_argument("--reserve-manifest", metavar="SHA256", help="machine-only exact manifest from a layered preview")
     sanitize.add_argument("--json", action="store_true", dest="json_output")
     retain = sub.add_parser("retain", help="retain exact scoped decisions/requirements and attest applicability coverage")
     retain.add_argument("references", nargs="+")
     retain.add_argument("--reason", required=True, help="why declared scopes cover applicability; explicit agent attestation")
+    obligations = sub.add_parser("obligations", help="list unresolved archived task boundaries")
+    obligations.add_argument("--limit", type=int, default=20)
+    obligations.add_argument("--offset", type=int, default=0)
+    obligation = sub.add_parser("obligation", help="record an explicit disposition of a whole archived task boundary")
+    obligation.add_argument("reference")
+    obligation.add_argument("--status", required=True, choices=["open", "blocked", "delegated", "fulfilled", "cancelled", "superseded"])
+    obligation.add_argument("--reason", required=True)
+    obligation.add_argument("--evidence", action="append", default=[])
+    obligation.add_argument("--delegate")
+    obligation.add_argument("--successor", help="newer unresolved exact archived task reference")
+    obligation.add_argument("--user-approved", action="store_true", help="attest explicit user approval; required for cancellation")
     current = sub.add_parser("current", help="show the structured current-task and operational projection without knowledge retrieval")
     current.add_argument("--stage", choices=context_stage_choices(), default=None)
     current.add_argument("--json", action="store_true", dest="json_output")
@@ -137,6 +150,19 @@ def _print_results(results: tuple[SearchResult, ...] | list[SearchResult]) -> No
 
 def main(root: Path, args: argparse.Namespace) -> int:
     try:
+        if args.context_command in {"obligations", "obligation"}:
+            from agent_devtools.work.boundary_obligations import BoundaryObligationError, list_obligations, record_disposition
+            try:
+                if args.context_command == "obligations":
+                    payload = list_obligations(root, limit=args.limit, offset=args.offset)
+                else:
+                    payload = record_disposition(root, args.reference, status=args.status, reason=args.reason,
+                                                 evidence=args.evidence, delegate=args.delegate, successor=args.successor,
+                                                 user_approved=args.user_approved)
+            except BoundaryObligationError as exc:
+                raise ContextProjectionError(str(exc)) from exc
+            print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+            return 0
         if args.context_command == "retain":
             from agent_devtools.work.context_residency import ResidencyError, retain_knowledge
             try:
@@ -146,12 +172,18 @@ def main(root: Path, args: argparse.Namespace) -> int:
             print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
             return 0
         if args.context_command == "sanitize":
+            manifest = getattr(args, "reserve_manifest", None)
+            layered = bool(getattr(args, "layered", False) or manifest is not None)
             report = prepare_context(root, budget=args.budget, sanitation={
                 "protected_budget": args.protected_budget, "defer": args.defer,
-                "include_preview": args.preview,
-                "residency_root": root if getattr(args, "residency", False) else None,
+                "include_preview": args.preview or layered,
+                "residency_root": root if layered or getattr(args, "residency", False) else None,
+                "layered": layered, "reserve_manifest": manifest,
             })
-            if args.json_output or args.preview:
+            if manifest is not None and report["status"] == "ok":
+                print(json.dumps({"status": "ok", "fingerprint": manifest, "manifest": report["reserveManifest"]},
+                                 ensure_ascii=False, separators=(",", ":")))
+            elif args.json_output or args.preview or layered:
                 print(json.dumps(report, ensure_ascii=False, separators=(",", ":")))
             else:
                 print(f"CONTEXT SANITATION · {report['status']} · shadow only")

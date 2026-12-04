@@ -164,7 +164,7 @@ def list_history(root: Path, *, limit: int = 20, before: int | None = None) -> d
 def pending_boundaries(root: Path, *, current_task_id: str) -> list[dict[str, Any]]:
     """Last retained envelope of each non-current task with unresolved work.
 
-    This is a conservative historical projection, not a second obligation ledger.
+    Explicit disposition events apply only to the exact latest boundary.
     Completed tasks with explicitly pending closeout reviews are included. A damaged
     latest envelope is an error, never evidence that a task has no obligations.
     """
@@ -176,6 +176,9 @@ def pending_boundaries(root: Path, *, current_task_id: str) -> list[dict[str, An
         if not path.is_file():
             return result
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as conn:
+            from .boundary_obligations import dispositions, has_pending, TERMINAL
+            conn.execute("BEGIN")
+            resolved = dispositions(conn)
             if not _exists(conn):
                 return result
             rows = conn.execute(
@@ -188,11 +191,11 @@ def pending_boundaries(root: Path, *, current_task_id: str) -> list[dict[str, An
                 if not valid_id(ident) or not valid_digest(digest):
                     raise TaskHistoryError("invalid archived task reference")
                 state = _decode(ident, digest, body)
-                review = state.get("completionReview") or {}
-                if not isinstance(review, dict):
-                    raise TaskHistoryError(f"invalid completion review in archived task {ident}")
-                pending_review = any(review.get(k) == "pending" for k in ("knowledgeReview", "acceptanceReview"))
-                if state.get("status") != "active" and not pending_review and not state.get("blockers"):
+                reference = f"task:{ident}@{digest}"
+                disposition = resolved.get(reference)
+                if disposition is not None and disposition["status"] in TERMINAL:
+                    continue
+                if not has_pending(state) and disposition is None:
                     continue
                 keys = ("goal", "scope", "constraints", "definitionOfDone", "requirements", "decisions",
                         "assumptions", "openQuestions", "blockers", "evidence", "verification",
@@ -201,6 +204,8 @@ def pending_boundaries(root: Path, *, current_task_id: str) -> list[dict[str, An
                                "archivedStatus": state.get("status"),
                                "basis": "last-retained-boundary-not-current-truth",
                                **{k: state[k] for k in keys if k in state}})
+                if disposition is not None:
+                    result[-1]["obligationDisposition"] = disposition
         return result
     except (sqlite3.Error, OSError) as exc:
         raise TaskHistoryError(f"cannot inspect pending task boundaries: {exc}") from exc

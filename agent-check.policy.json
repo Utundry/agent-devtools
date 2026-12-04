@@ -83,6 +83,7 @@
       "patterns": [
         "agent_devtools/work/__init__.py",
         "agent_devtools/work/brief.py",
+        "agent_devtools/work/boundary_obligations.py",
         "agent_devtools/work/checkpoint.py",
         "agent_devtools/work/cli.py",
         "agent_devtools/work/completion.py",

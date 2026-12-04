@@ -21,6 +21,7 @@ ALLOWED_KINDS = {
     "question",
     "evidence",
     "blocker",
+    "boundary-disposition",
 }
 
 
@@ -68,6 +69,8 @@ def _normalize_event(event: dict[str, Any]) -> dict[str, Any]:
     subject = str(event.get("subject") or "").strip()
     if kind not in ALLOWED_KINDS:
         raise SemanticJournalError(f"unsupported semantic event kind: {kind}")
+    if kind == "boundary-disposition":
+        raise SemanticJournalError("use the archived boundary disposition operation")
     if not text:
         raise SemanticJournalError("semantic event text is required")
     return {

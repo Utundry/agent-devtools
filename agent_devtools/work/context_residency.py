@@ -222,3 +222,46 @@ def plan_residency(root: Path, *, protected: dict[str, dict[str, Any]], active: 
             restored += 1
     return {"reserve": reserve, "restoreWhen": RESTORE_WHEN, "retainedResident": restored,
             "basis": "explicit-scope-attestation-and-current-observed-applicability"}
+
+
+def layer_working_set(candidate: dict[str, Any], *, active: dict[str, dict[str, Any]],
+                      state: dict[str, Any], pending_tasks: list[dict[str, Any]],
+                      linked: set[str], mapping: Any) -> dict[str, Any]:
+    """Partition an already validated preview. L2's full manifest is host-side.
+
+    This cannot authorize additional deferrals: use only the reserve produced
+    by plan_residency. Both L0 and L1 retain their complete protected rows.
+    """
+    from .knowledge_compact import qualifiers
+    task_ids = {state.get("taskId"), *(row.get("taskId") for row in pending_tasks)} - {None, ""}
+    pinned, working = [], []
+    for row in candidate["protectedKnowledge"]:
+        record = active[row["id"]]
+        scoped = False
+        try:
+            scoped = _scoped(record.get("scope")) and mapping.record(record).state == "SCOPED"
+        except (AttributeError, ValueError, TypeError, KeyError, RuntimeError):
+            pass
+        if (not scoped or record["kind"] not in KINDS or row["id"] in linked
+                or (record.get("sourceSession") or {}).get("taskId") in task_ids
+                or record.get("sourceRefs") or record.get("evidenceRefs") or qualifiers(record)):
+            pinned.append(row)
+        else:
+            working.append(row)
+    candidate["pinnedKnowledge"] = pinned
+    candidate["protectedKnowledge"] = working
+    entries = sorted(candidate.pop("protectedReserve"), key=lambda row: row["reference"])
+    manifest = {"format": "agent-devtools-protected-reserve-manifest", "formatVersion": 1,
+                "taskId": candidate["taskId"], "restoreWhen": list(candidate["restoreWhen"]), "entries": entries}
+    digest = fingerprint(manifest)
+    candidate["reserveSummary"] = {"count": len(entries), "fingerprint": digest,
+                                   "recovery": "retained-local-exact-revisions",
+                                   "manifestCommand": f"agent context sanitize --reserve-manifest {digest}"}
+    candidate["levels"] = {
+        "L0": ["task", "operational", "pendingTaskBoundaries", "pinnedKnowledge"],
+        "L1": ["protectedKnowledge", "knowledge", "possiblyRelated"],
+        "L2": ["reserveSummary", "restoreWhen"],
+        "L3": {"access": "on-demand", "commands": ["agent context task-history", "agent context unit", "agent context rehydrate"]},
+    }
+    candidate["format"] = "agent-devtools-layered-working-set-preview"
+    return manifest

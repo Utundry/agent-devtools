@@ -77,7 +77,8 @@ def build_sanitation(*, baseline: dict[str, Any], records: list[dict[str, Any]],
                      mapping: Any = None, protected_budget: int = 4000,
                      defer: Iterable[str] = (), include_preview: bool = False,
                      residency_root: Path | None = None,
-                     residency_matches: set[str] | None = None) -> dict[str, Any]:
+                     residency_matches: set[str] | None = None,
+                     layered: bool = False, reserve_manifest: str | None = None) -> dict[str, Any]:
     """Use the SAME loaded record snapshot as canonical retrieval; no cache evidence.
 
     This is deliberately not a replacement context projection. Mask mismatch only
@@ -95,6 +96,12 @@ def build_sanitation(*, baseline: dict[str, Any], records: list[dict[str, Any]],
         errors.append("retained residency requires preview and cannot be combined with legacy deferrals")
     if residency_root is not None and not isinstance(residency_matches, set):
         errors.append("retained residency requires complete pre-budget retrieval match identities")
+    if (layered or reserve_manifest is not None) and (residency_root is None or not include_preview or not layered):
+        errors.append("layered working set requires retained residency preview")
+    if reserve_manifest is not None:
+        from .task_history import valid_digest
+        if not valid_digest(reserve_manifest):
+            errors.append("reserve manifest requires the exact SHA256 from a layered preview")
     view = agent_view(baseline)
     task_id = view["taskId"]
     if not task_id or not isinstance(state, dict) or state.get("taskId") != task_id:
@@ -167,7 +174,18 @@ def build_sanitation(*, baseline: dict[str, Any], records: list[dict[str, Any]],
                                "changesHostContext": False}
     candidate["protectedKnowledge"] = [protected[i] for i in sorted(set(protected) - reserve_ids)]
     candidate["pendingTaskBoundaries"] = deepcopy(pending_tasks)
-    protected_volume = _volume({k: candidate[k] for k in ("task", "operational", "protectedKnowledge", "pendingTaskBoundaries", "protectedReserve", "restoreWhen") if k in candidate})
+    manifest = None
+    if layered:
+        from .context_residency import layer_working_set
+        manifest = layer_working_set(candidate, active=active, state=state, pending_tasks=pending_tasks,
+                                     linked=linked, mapping=mapping)
+        if reserve_manifest is not None and fingerprint(manifest) != reserve_manifest:
+            errors.append("reserve manifest changed; rebuild layered preview before retrieving it")
+        result["residency"]["manifestFingerprint"] = fingerprint(manifest)
+        result["residency"]["manifestVolume"] = _volume(manifest)
+        result["residency"]["pinnedResident"] = len(candidate["pinnedKnowledge"])
+        result["residency"]["scopedResident"] = len(candidate["protectedKnowledge"])
+    protected_volume = _volume({k: candidate[k] for k in ("task", "operational", "protectedKnowledge", "pendingTaskBoundaries", "protectedReserve", "restoreWhen", "pinnedKnowledge", "reserveSummary", "levels") if k in candidate})
     result["protected"] = {"records": len(protected), "volume": protected_volume,
                            "budget": protected_budget, "overflow": protected_volume["estimatedTokens"] > protected_budget,
                            "unrepresentedRequiredEvents": len(closeout["requiredPromotions"]),
@@ -217,7 +235,8 @@ def build_sanitation(*, baseline: dict[str, Any], records: list[dict[str, Any]],
     for name in ("knowledge", "possiblyRelated"):
         candidate[name] = [row for row in candidate[name] if row["id"] not in protected and row["id"] not in deferred]
     candidate["deferredReferences"] = sorted(deferred.values())
-    candidate["format"] = "agent-devtools-sanitized-working-set-preview"
+    if not layered:
+        candidate["format"] = "agent-devtools-sanitized-working-set-preview"
     candidate["formatVersion"] = 1
     retained = (set(protected) - reserve_ids) | {row["id"] for name in ("knowledge", "possiblyRelated") for row in candidate[name]}
     missing = set(rows) - retained - set(deferred) - reserve_ids
@@ -237,4 +256,6 @@ def build_sanitation(*, baseline: dict[str, Any], records: list[dict[str, Any]],
     result["status"] = "ok"
     if include_preview:
         result["preview"] = candidate
+    if reserve_manifest is not None:
+        result["reserveManifest"] = manifest
     return result
