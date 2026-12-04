@@ -183,12 +183,14 @@ def merge_history(root: Path, data: bytes, *, preserve_outgoing: bool = False):
         raise HistoryTransferError(f"semantic history merge failed: {exc}; check restore state before retrying") from exc
 
 
-def guard_preservation(root: Path, path: Path) -> None:
+def guard_preservation(root: Path, path: Path, *, require_knowledge: bool = False) -> None:
     """Reject inner artifacts that would bypass the logical journal merge.
 
     Check normalized payload paths and checkpoint deletions before staging SQL.
     The existing restore verifies the inner manifest before writing any files;
     do not hash the entire inner artifact twice just for this path guard.
+    On creation of a full workspace handoff, require canonical JSON knowledge
+    coverage; preserve exclusions (including secret-file defaults) still apply.
     """
     from agent_devtools.core.archive import (
         _safe_name, _validate_infos, read_metadata, MAX_ARCHIVE_ENTRIES,
@@ -207,6 +209,17 @@ def guard_preservation(root: Path, path: Path) -> None:
             for name in members:
                 if name.startswith(("files/", "artifacts/")):
                     check(name.split("/", 1)[1])
+            if require_knowledge and "snapshot.json" in members:
+                # Unlike a development checkpoint, a workspace snapshot has no
+                # independent Git base from which to recover omitted knowledge.
+                expected = {"artifacts/" + p.relative_to(root).as_posix()
+                            for p in (root / ".agent-knowledge").rglob("*.json")}
+                missing = sorted(expected - set(members))
+                if missing:
+                    names = ", ".join(p.removeprefix("artifacts/") for p in missing[:5])
+                    raise HistoryTransferError(
+                        f"handoff snapshot omits {len(missing)} canonical knowledge file(s): {names}; "
+                        "review knowledge filenames and preservation exclusions; secret exclusions are not bypassed")
             if "checkpoint.json" in members:
                 meta = json.loads(read_metadata(archive, members["checkpoint.json"]))
                 if not isinstance(meta, dict) or not isinstance(meta.get("deleted", []), list):

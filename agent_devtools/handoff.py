@@ -81,7 +81,7 @@ def create_handoff(
     preservation_path = Path(preservation_temp.name) / "preservation.zip"
     try:
         preservation = create_preservation(root, out=preservation_path, include=include, max_bytes=max_bytes)
-        guard_preservation(root, preservation_path)
+        guard_preservation(root, preservation_path, require_knowledge=True)
         history = export_history(root)
     except (PreserveError, HistoryTransferError) as exc:
         preservation_temp.cleanup()
