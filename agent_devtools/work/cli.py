@@ -644,7 +644,8 @@ def _record_cognition_batch(root: Path, args: argparse.Namespace) -> dict:
                 kind="observation",
                 text=text,
                 subject=subject,
-                metadata={"source": source, "capture": "batch"},
+                metadata={"source": source, "capture": "batch",
+                          "taskScope": list(state.get("scope", []))},
                 created_at_utc=utc_now(),
             )
         else:
@@ -943,7 +944,7 @@ def main_cognition(root: Path, args: argparse.Namespace) -> int:
                 kind="observation",
                 text=semantic_text,
                 subject=subject,
-                metadata={"source": "cognition.observation"},
+                metadata={"source": "cognition.observation", "taskScope": list(state.get("scope", []))},
                 created_at_utc=utc_now(),
             )
         else:
@@ -1449,7 +1450,7 @@ def configure_knowledge_parser(parser: argparse.ArgumentParser) -> None:
     promote.add_argument("--subject", required=True, help="stable human-readable knowledge subject")
     promote.add_argument("--anchor", action="append", default=[], help="semantic identity related to this knowledge")
     promote.add_argument("--supersedes", action="append", default=[], help="older durable record id superseded by this record")
-    promote.add_argument("--scope", action="append", default=[], help="durable hierarchical scope; defaults to current task scope")
+    promote.add_argument("--scope", action="append", default=[], help="durable hierarchical scope; defaults to captured event scope, then current task scope")
     promote.add_argument("--confidence", choices=("low", "medium", "high"))
     promote.add_argument("--evidence-ref", action="append", default=[], help="durable verification/evidence reference")
     promote.add_argument("--author", help="optional human/team author label; defaults to AGENT_DEVTOOLS_AUTHOR")
@@ -1460,7 +1461,7 @@ def configure_knowledge_parser(parser: argparse.ArgumentParser) -> None:
 
     remember = sub.add_parser("remember", help="promote one subject-bearing semantic journal event by event id")
     remember.add_argument("event_id")
-    remember.add_argument("--scope", action="append", default=[], help="durable scope; defaults to current task scope")
+    remember.add_argument("--scope", action="append", default=[], help="durable scope; defaults to captured event scope, then current task scope")
     remember.add_argument("--confidence", choices=("low", "medium", "high"))
     remember.add_argument("--evidence-ref", action="append", default=[])
     remember.add_argument("--json", action="store_true", dest="json_output")

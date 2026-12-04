@@ -7,12 +7,14 @@ import sqlite3
 import uuid
 from contextlib import closing
 from pathlib import Path
+from time import perf_counter
 from typing import Any, Iterable
 
 from agent_devtools.core.io import atomic_json_write
 from agent_devtools.core.workspace import default_work_root
 from .knowledge import effective_lifecycle_statuses, effective_statuses, explain, load_records
 from .relevance_shadow import record_shadow
+from .relevance_preference import prepare_relevance, prefer_candidates
 from .semantic_closeout import semantic_checkpoint
 from .state import load_task_state, utc_now
 
@@ -724,6 +726,37 @@ def last_projection_path(root: Path) -> Path:
     return default_work_root(root) / "last-context-projection.json"
 
 
+def _select_primary(candidates: list[dict[str, Any]], *, budget: int,
+                    dedup_threshold: float) -> tuple[list[dict[str, Any]], int, int, int]:
+    """Project an already ordered candidate list using the canonical budget."""
+    deduped, duplicate_omitted = _dedupe(candidates, dedup_threshold)
+
+    selected: list[dict[str, Any]] = []
+    estimated = 0
+    budget_omitted = 0
+    for index, item in enumerate(deduped):
+        record = item["record"]
+        full = bool(
+            index < 4
+            and record.get("kind") in {"requirement", "decision"}
+            and float(item["score"]) >= 35
+        )
+        projected = _cue(item, full=full)
+        cost = _estimate_tokens(projected)
+        if selected and estimated + cost > budget:
+            budget_omitted += 1
+            continue
+        if not selected and cost > budget:
+            projected = _cue(item, full=False)
+            cost = _estimate_tokens(projected)
+        if estimated + cost > budget:
+            budget_omitted += 1
+            continue
+        selected.append(projected)
+        estimated += cost
+    return selected, estimated, budget_omitted, duplicate_omitted
+
+
 def prepare_context(
     root: Path,
     *,
@@ -798,31 +831,25 @@ def prepare_context(
             continue
         candidates.append({"record": record, "score": score, "reason": reasons, "lifecycle": life})
     candidates.sort(key=lambda item: (-float(item["score"]), str(item["record"]["id"])))
-    deduped, duplicate_omitted = _dedupe(candidates, dedup_threshold)
-
-    selected: list[dict[str, Any]] = []
-    estimated = 0
-    budget_omitted = 0
-    for index, item in enumerate(deduped):
-        record = item["record"]
-        full = bool(
-            index < 4
-            and record.get("kind") in {"requirement", "decision"}
-            and float(item["score"]) >= 35
-        )
-        projected = _cue(item, full=full)
-        cost = _estimate_tokens(projected)
-        if selected and estimated + cost > budget:
-            budget_omitted += 1
-            continue
-        if not selected and cost > budget:
-            projected = _cue(item, full=False)
-            cost = _estimate_tokens(projected)
-        if estimated + cost > budget:
-            budget_omitted += 1
-            continue
-        selected.append(projected)
-        estimated += cost
+    prepared = prepare_relevance(root)
+    selected, estimated, budget_omitted, duplicate_omitted = _select_primary(
+        candidates, budget=budget, dedup_threshold=dedup_threshold,
+    )
+    legacy_selected = selected
+    preference_error = None
+    preference_elapsed_ms = 0.0
+    if prepared.mapping is not None and prepared.mapping.selection_mode == "prefer":
+        preference_started = perf_counter()
+        try:
+            preferred = prefer_candidates(prepared.mapping, query_scopes, candidates)
+            if preferred != candidates:
+                selected, estimated, budget_omitted, duplicate_omitted = _select_primary(
+                    preferred, budget=budget, dedup_threshold=dedup_threshold,
+                )
+        except Exception as exc:
+            # Optional preference must fail back to the canonical result.
+            preference_error = f"{type(exc).__name__}: {exc}"
+        preference_elapsed_ms = (perf_counter() - preference_started) * 1000
 
     related_candidates.sort(
         key=lambda item: (-len(item["reason"]), -float(item["score"]), str(item["record"]["id"]))
@@ -897,6 +924,10 @@ def prepare_context(
         records=eligible_records,
         candidates=candidates,
         related_candidates=related_candidates,
+        prepared=prepared,
+        legacy_selected=legacy_selected,
+        preference_error=preference_error,
+        preference_elapsed_ms=preference_elapsed_ms,
     )
     return payload
 

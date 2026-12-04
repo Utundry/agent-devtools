@@ -144,6 +144,10 @@ class ShadowState:
             "dependencyDepth": report["dependencyDepth"],
             "eligibleRecords": report["eligibleRecords"],
             "recordStates": report["recordStates"],
+            "scopeOrigins": report.get("scopeOrigins", {}),
+            "selectionMode": report.get("selectionMode", "shadow"),
+            "changesRetrieval": report.get("changesRetrieval", False),
+            "displacedLegacySelectedCount": len(report.get("displacedLegacySelectedIds", [])),
             "relations": report["relations"],
             "expandedRelations": report["expandedRelations"],
             "legacySelectedCount": report["legacySelectedCount"],
@@ -153,6 +157,8 @@ class ShadowState:
             "additionalComponentMatchCount": len(report["expandedAdditionalComponentMatchIds"]),
             "index": report["index"],
             "elapsedMs": report["elapsedMs"],
+            "prepareMs": report.get("prepareMs"),
+            "preferenceMs": report.get("preferenceMs"),
         }
         history = (self.history + [observation])[-HISTORY_LIMIT:]
         payload = {"version": STATE_VERSION, "index": cache, "history": history}

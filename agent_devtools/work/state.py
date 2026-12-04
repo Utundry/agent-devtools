@@ -380,7 +380,8 @@ def update_task(
     atomic_json_write(task_state_path(root), state)
     event_source = str(semantic_source or "task.update").strip() or "task.update"
     journal_events = [
-        {"kind": kind, "text": text, "subject": subject, "metadata": {"source": event_source}}
+        {"kind": kind, "text": text, "subject": subject,
+         "metadata": {"source": event_source, "taskScope": list(state.get("scope", []))}}
         for kind, text, subject in new_events
     ]
     if resolved:

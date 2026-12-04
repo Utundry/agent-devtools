@@ -34,11 +34,14 @@ class ScopeMapping:
     def __init__(self, policy: Any, raw: Any):
         if not isinstance(raw, dict) or type(raw.get("version")) is not int or raw["version"] != 1:
             raise ShadowConfigError("knowledgeRelevance requires version=1")
-        if set(raw) - {"version", "scopeMap", "dependencyDepth", "persistIndex"}:
+        if set(raw) - {"version", "scopeMap", "dependencyDepth", "persistIndex", "selectionMode"}:
             raise ShadowConfigError("unknown knowledgeRelevance field")
         self.dependency_depth = raw.get("dependencyDepth", 1)
         if type(self.dependency_depth) is not int or not 0 <= self.dependency_depth <= 3:
             raise ShadowConfigError("dependencyDepth must be an integer from 0 to 3")
+        self.selection_mode = raw.get("selectionMode", "shadow")
+        if self.selection_mode not in ("shadow", "prefer"):
+            raise ShadowConfigError("selectionMode must be shadow or prefer")
         self.persist_index = raw.get("persistIndex", False)
         if type(self.persist_index) is not bool:
             raise ShadowConfigError("persistIndex must be a boolean")
@@ -150,12 +153,16 @@ def compare_projection(
     task = mapping.classify(scopes)
     expanded_mask = mapping.expand(task)
     classify_record = classify_record or mapping.record
+    from .scope_provenance import scope_origin
+    origins: dict[str, int] = {}
     states = dict.fromkeys(("SCOPED", "GLOBAL", "UNKNOWN"), 0)
     relations = dict.fromkeys(("direct", "global", "unknown", "disjoint"), 0)
     expanded_relations = dict.fromkeys(("direct", "indirect", "global", "unknown", "disjoint"), 0)
     disjoint, extra, unknown, indirect = set(), set(), set(), set()
     for record in records:
         record_id = str(record["id"])
+        origin = scope_origin(record)
+        origins[origin] = origins.get(origin, 0) + 1
         classification = classify_record(record)
         result = relation(task, classification)
         states[classification.state] += 1
@@ -179,6 +186,7 @@ def compare_projection(
         "taskScope": mapping.describe(task),
         "eligibleRecords": sum(states.values()),
         "recordStates": states,
+        "scopeOrigins": dict(sorted(origins.items())),
         "relations": relations,
         "legacyCandidateCount": len(candidate_ids),
         "legacyRelatedCandidateCount": len(related_ids),
@@ -213,11 +221,14 @@ def record_shadow(
     records: list[dict[str, Any]],
     candidates: list[dict[str, Any]],
     related_candidates: list[dict[str, Any]],
+    prepared: Any = None,
+    legacy_selected: list[dict[str, Any]] | None = None,
+    preference_error: str | None = None,
+    preference_elapsed_ms: float = 0.0,
 ) -> None:
     """Best effort diagnostic sidecar; no influence on the canonical projection."""
-    from agent_devtools.check.config import load_check_config
-    from agent_devtools.check.policy import load_policy
     from agent_devtools.core.io import atomic_json_write
+    from .relevance_preference import prepare_relevance, path_hints
 
     started = perf_counter()
     report: dict[str, Any] = {
@@ -232,11 +243,14 @@ def record_shadow(
         "paths": projection.get("paths", []),
     }
     configured = False
+    prepare_ms = prepared.elapsed_ms if prepared is not None else 0.0
     try:
-        config = load_check_config(root)
-        policy = load_policy(config.policy_path)
-        raw = policy.knowledge_relevance
-        if raw is None:
+        prepared = prepared if prepared is not None else prepare_relevance(root)
+        configured = prepared.configured
+        if prepared.error:
+            raise ShadowConfigError(prepared.error)
+        mapping = prepared.mapping
+        if mapping is None:
             if not report_path.exists():
                 return
             report["status"] = "disabled"
@@ -244,7 +258,6 @@ def record_shadow(
             configured = True
             from .relevance_index import RelevanceIndex, ShadowState
 
-            mapping = ScopeMapping(policy, raw)
             state = ShadowState.load(report_path.with_name("relevance-shadow-state.json"))
             index = RelevanceIndex(mapping, state.cache if mapping.persist_index else None)
             report.update(compare_projection(
@@ -253,13 +266,27 @@ def record_shadow(
                 records=records,
                 candidate_ids={str(item["record"]["id"]) for item in candidates},
                 related_ids={str(item["record"]["id"]) for item in related_candidates},
-                selected_ids={str(item["id"]) for item in projection["knowledge"]},
+                selected_ids={str(item["id"]) for item in (legacy_selected if legacy_selected is not None else projection["knowledge"])},
                 selected_related_ids={str(item["id"]) for item in projection["possiblyRelated"]},
                 classify_record=index.record,
             ))
+            actual = projection["knowledge"]
+            baseline = legacy_selected if legacy_selected is not None else actual
+            baseline_ids = {str(item["id"]) for item in baseline}
+            actual_ids = {str(item["id"]) for item in actual}
+            report.update(mode=mapping.selection_mode, selectionMode=mapping.selection_mode,
+                          changesRetrieval=baseline != actual,
+                          actualSelectedIds=[str(item["id"]) for item in actual],
+                          displacedLegacySelectedIds=sorted(baseline_ids - actual_ids),
+                          addedSelectedIds=sorted(actual_ids - baseline_ids),
+                          preferenceError=preference_error,
+                          prepareMs=round(prepared.elapsed_ms, 3),
+                          preferenceMs=round(preference_elapsed_ms, 3))
+            if projection.get("paths"):
+                report["pathHints"] = path_hints(mapping, projection["paths"])
             report["status"] = "ok"
             report["index"] = {**index.metrics(), "persistent": mapping.persist_index}
-            report["elapsedMs"] = round((perf_counter() - started) * 1000, 3)
+            report["elapsedMs"] = round(prepare_ms + preference_elapsed_ms + (perf_counter() - started) * 1000, 3)
             state_started = perf_counter()
             try:
                 state.save(index.snapshot() if mapping.persist_index else None, report)
@@ -273,7 +300,7 @@ def record_shadow(
         if not configured and not report_path.exists():
             return
         report.update(status="unavailable", error=f"{type(exc).__name__}: {exc}")
-    report.setdefault("elapsedMs", round((perf_counter() - started) * 1000, 3))
+    report.setdefault("elapsedMs", round(prepare_ms + preference_elapsed_ms + (perf_counter() - started) * 1000, 3))
     try:
         atomic_json_write(report_path, report)
     except OSError:

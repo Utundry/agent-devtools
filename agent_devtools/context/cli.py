@@ -24,6 +24,8 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     prepare.add_argument("--dedup-threshold", type=float, default=0.60)
     prepare.add_argument("--include-historical", action="store_true", help="include non-active lifecycle/semantic knowledge for explicit historical review")
     prepare.add_argument("--json", action="store_true", dest="json_output")
+    prepare.add_argument("--delta-from", type=Path, default=None,
+                         help="explicit baseline projection JSON; requires --json")
     current = sub.add_parser("current", help="show the structured current-task and operational projection without knowledge retrieval")
     current.add_argument("--stage", choices=context_stage_choices(), default=None)
     current.add_argument("--json", action="store_true", dest="json_output")
@@ -142,6 +144,18 @@ def main(root: Path, args: argparse.Namespace) -> int:
                     print(f"{item['status']}: {item['identity']} · {location}")
             return 0
         if args.context_command == "prepare":
+            delta_from = getattr(args, "delta_from", None)
+            baseline = None
+            if delta_from is not None:
+                if not args.json_output:
+                    raise ContextProjectionError("--delta-from requires --json")
+                # Read before prepare overwrites last-context-projection.json.
+                path = delta_from.expanduser()
+                path = path if path.is_absolute() else root / path
+                try:
+                    baseline = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    baseline = None
             payload = prepare_context(
                 root,
                 task=args.task,
@@ -152,7 +166,10 @@ def main(root: Path, args: argparse.Namespace) -> int:
                 dedup_threshold=args.dedup_threshold,
                 include_historical=bool(args.include_historical),
             )
-            if args.json_output:
+            if delta_from is not None:
+                from agent_devtools.work.projection_delta import build_delta
+                print(json.dumps(build_delta(baseline, payload), ensure_ascii=False, separators=(",", ":")))
+            elif args.json_output:
                 print(json.dumps(payload, ensure_ascii=False, indent=2))
             else:
                 task = payload.get("task") or {}

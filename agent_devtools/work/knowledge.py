@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from agent_devtools.core.io import atomic_json_write
+from .scope_provenance import ORIGINS, resolve_scope
 from .state import load_task_state, utc_now
 
 KNOWLEDGE_FORMAT = "agent-devtools-project-knowledge"
@@ -137,6 +138,11 @@ def validate_record(payload: Any) -> dict[str, Any]:
         if not isinstance(value, list):
             raise KnowledgeError(f"knowledge {key} must be an array")
         clean[key] = _strings(str(item) for item in value)
+    if "scopeProvenance" in clean:
+        provenance = clean["scopeProvenance"]
+        if (not isinstance(provenance, dict) or provenance.get("origin") not in ORIGINS
+                or provenance.get("coverage") != "unconfirmed"):
+            raise KnowledgeError("invalid scopeProvenance")
     if "sourceSession" in clean:
         clean["sourceSession"] = _clean_source_session(clean.get("sourceSession"))
     if "updatedAtUtc" in clean:
@@ -201,7 +207,8 @@ def effective_lifecycle_statuses(records: list[dict[str, Any]]) -> dict[str, str
     return result
 
 
-def _current_event(root: Path, *, task_id: str, kind: str, text: str, subject: str) -> dict[str, Any] | None:
+def _current_event(root: Path, *, task_id: str, kind: str, text: str, subject: str,
+                   event_id: str | None = None) -> dict[str, Any] | None:
     try:
         from .journal import events_for_task
         events = events_for_task(root, task_id)
@@ -209,6 +216,8 @@ def _current_event(root: Path, *, task_id: str, kind: str, text: str, subject: s
         return None
     event_kind = "question" if kind == "open_question" else kind
     for item in reversed(events):
+        if event_id is not None and item.get("id") != event_id:
+            continue
         if item.get("kind") != event_kind:
             continue
         if str(item.get("text") or "") != text:
@@ -234,6 +243,7 @@ def promote(
     scope: Iterable[str] = (),
     confidence: str | None = None,
     evidence_refs: Iterable[str] = (),
+    _event_id: str | None = None,
 ) -> dict[str, Any]:
     kind = kind.strip()
     if kind not in _ALLOWED_KINDS or kind == "source":
@@ -266,7 +276,11 @@ def promote(
     if missing_sources:
         raise KnowledgeError("unknown source knowledge id(s): " + ", ".join(missing_sources))
     anchor_values = _strings(anchors)
-    scope_values = _strings(scope) or _strings(state.get("scope", []))
+    event = _current_event(root, task_id=str(state.get("taskId") or ""), kind=kind,
+                           text=text, subject=subject, event_id=_event_id)
+    if _event_id is not None and event is None:
+        raise KnowledgeError("cannot recover the selected source event")
+    scope_values, scope_provenance = resolve_scope(scope, state, event)
     evidence_values = _strings(evidence_refs)
     lifecycle = effective_lifecycle_statuses(existing_records)
     if not supersedes_ids:
@@ -292,7 +306,6 @@ def promote(
         )
         if value
     }
-    event = _current_event(root, task_id=str(state.get("taskId") or ""), kind=kind, text=text, subject=subject)
     source_session = {
         key: value for key, value in (
             ("taskId", str(state.get("taskId") or "")),
@@ -310,6 +323,7 @@ def promote(
         "lifecycleStatus": "active",
         "statement": text,
         "scope": scope_values,
+        "scopeProvenance": scope_provenance,
         "confidence": confidence_value,
         "evidenceRefs": evidence_values,
         "anchors": anchor_values,
@@ -362,6 +376,7 @@ def remember(
         scope=scope,
         confidence=confidence,
         evidence_refs=evidence_refs,
+        _event_id=event_id,
     )
 
 

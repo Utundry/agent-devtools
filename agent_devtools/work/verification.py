@@ -102,6 +102,7 @@ def record_verification(
                 text=f"{label}: {status}",
                 metadata={
                     "source": source,
+                    "taskScope": list(state.get("scope", [])),
                     "recordId": record["id"],
                     "verificationKind": verification_kind,
                     "status": record["status"],
