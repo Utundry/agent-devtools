@@ -111,6 +111,7 @@
         "agent_devtools/work/context_sanitation.py",
         "agent_devtools/work/context_recovery.py",
         "agent_devtools/work/context_residency.py",
+        "agent_devtools/work/host_context.py",
         "agent_devtools/work/context_units.py",
         "agent_devtools/work/knowledge_compact.py",
         "agent_devtools/work/projection_delta.py",
