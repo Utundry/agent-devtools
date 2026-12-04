@@ -1,6 +1,20 @@
 {
   "format": "agent-devtools-check-policy",
   "formatVersion": 1,
+  "knowledgeRelevance": {
+    "version": 1,
+    "scopeMap": {
+      "release-tooling": ["release"],
+      "agent-devtools/release-tooling": ["release"],
+      "context-lifecycle": ["context"],
+      "agent-devtools/context-lifecycle": ["context"],
+      "canonical-surface": ["core"],
+      "agent-devtools/canonical-surface": ["core"],
+      "cli": ["core"],
+      "research-verification": ["core", "check"],
+      "agent-devtools/research-verification": ["core", "check"]
+    }
+  },
   "features": {
     "core": {
       "affects": [

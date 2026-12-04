@@ -120,6 +120,7 @@ class CheckPolicy:
         certification: CertificationPolicy | None,
         source_format: str,
         source_format_version: int,
+        knowledge_relevance: Any = None,
     ) -> None:
         self.path = path
         self.features = features
@@ -130,6 +131,9 @@ class CheckPolicy:
         self.certification = certification
         self.source_format = source_format
         self.source_format_version = source_format_version
+        # Optional shadow configuration is validated independently of check selection.
+        # Keep its raw value so a broken experiment cannot narrow verification.
+        self.knowledge_relevance = knowledge_relevance
         names = sorted(set(features) | RESERVED_FEATURES)
         self.feature_bits = {name: 1 << index for index, name in enumerate(names)}
         self.all_feature_mask = 0
@@ -430,4 +434,5 @@ def load_policy(path: Path) -> CheckPolicy:
         certification=certification,
         source_format=fmt,
         source_format_version=version,
+        knowledge_relevance=raw.get("knowledgeRelevance"),
     )

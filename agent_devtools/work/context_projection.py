@@ -12,6 +12,7 @@ from typing import Any, Iterable
 from agent_devtools.core.io import atomic_json_write
 from agent_devtools.core.workspace import default_work_root
 from .knowledge import effective_lifecycle_statuses, effective_statuses, explain, load_records
+from .relevance_shadow import record_shadow
 from .semantic_closeout import semantic_checkpoint
 from .state import load_task_state, utc_now
 
@@ -750,6 +751,7 @@ def prepare_context(
     records = load_records(root)
     lifecycle = effective_lifecycle_statuses(records)
     semantic_status = effective_statuses(records)
+    eligible_records: list[dict[str, Any]] = []
     candidates: list[dict[str, Any]] = []
     related_candidates: list[dict[str, Any]] = []
     lifecycle_omitted = 0
@@ -773,6 +775,7 @@ def prepare_context(
         if status not in allowed_semantic and not include_historical:
             semantic_omitted += 1
             continue
+        eligible_records.append(record)
         score, reasons, matched = _score_record(
             record,
             stage=selected_stage,
@@ -887,6 +890,14 @@ def prepare_context(
     if runtime_warnings:
         payload["runtimeWarnings"] = runtime_warnings
     atomic_json_write(last_projection_path(root), payload)
+    record_shadow(
+        root,
+        report_path=last_projection_path(root).with_name("last-relevance-shadow.json"),
+        projection=payload,
+        records=eligible_records,
+        candidates=candidates,
+        related_candidates=related_candidates,
+    )
     return payload
 
 

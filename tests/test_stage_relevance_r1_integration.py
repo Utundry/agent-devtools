@@ -1,0 +1,111 @@
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from agent_devtools.check.policy import load_policy
+from agent_devtools.work.context_projection import last_projection_path, prepare_context
+from agent_devtools.work.knowledge import KNOWLEDGE_FORMAT, KNOWLEDGE_VERSION
+from agent_devtools.work.state import align_task, start_task
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class ShadowIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        config = {"version": 1, "work": {"profile": "research"}, "check": {
+            "policy": "agent-check.policy.json", "suiteOrder": ["tests"],
+            "commands": {"tests": {"argv": ["{python}", "-V"]}},
+        }}
+        (self.root / "agent-tools.json").write_text(json.dumps(config), encoding="utf-8")
+        self.policy = {
+            "format": "agent-devtools-check-policy", "formatVersion": 1,
+            "features": {"docs": {"affects": []}, "contracts": {"affects": []}},
+            "sources": [{"patterns": ["docs/**"], "impact": ["docs"]}],
+            "suites": {"tests": {"impact": ["docs", "contracts"]}},
+            "profiles": {"affected": {"selection": "affected", "suites": ["tests"]}},
+        }
+        self.policy_path = self.root / "agent-check.policy.json"
+        self.write_policy()
+        start_task(self.root, goal="contract signature", scope=["documents/revision"])
+        align_task(self.root, no_material_gaps=True, resolution="ready")
+        self.record("direct", "documents/revision", "Document revision is immutable.", ["documents/revision"])
+        self.record("cross", "contracts/signed", "Contract signature must remain valid.", ["contracts/signed"])
+        self.record("extra", "documents/preview", "Preview uses stable fixture.", ["documents/preview"])
+        self.record("unknown", "unmapped", "Contract signature has a distinct lifecycle.", [])
+
+    def write_policy(self):
+        self.policy_path.write_text(json.dumps(self.policy), encoding="utf-8")
+
+    def record(self, record_id, subject, statement, scope):
+        record = {
+            "format": KNOWLEDGE_FORMAT, "formatVersion": KNOWLEDGE_VERSION,
+            "id": record_id, "kind": "finding", "subject": subject,
+            "status": "confirmed", "lifecycleStatus": "active", "statement": statement,
+            "scope": scope, "confidence": "high", "evidenceRefs": [], "anchors": [],
+            "supersedes": [], "sourceRefs": [], "sourceSession": {}, "changedFiles": [],
+            "createdAtUtc": "2026-10-19T00:00:00Z", "updatedAtUtc": "2026-10-19T00:00:00Z",
+        }
+        path = self.root / ".agent-knowledge" / "findings" / f"{record_id}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record), encoding="utf-8")
+
+    def projection(self):
+        return prepare_context(self.root, stage="orient", budget=1400)
+
+    def shadow_path(self):
+        return last_projection_path(self.root).with_name("last-relevance-shadow.json")
+
+    def test_shadow_is_opt_in_and_does_not_change_legacy_projection_or_check_plan(self):
+        before = self.projection()
+        self.assertFalse(self.shadow_path().exists())
+        plan = load_policy(self.policy_path).plan("affected", ["docs/a.md"]).to_dict()
+        self.policy["knowledgeRelevance"] = {"version": 1, "scopeMap": {
+            "documents": ["docs"], "contracts": ["contracts"],
+        }}
+        self.write_policy()
+        after = self.projection()
+        self.assertEqual({k: v for k, v in before.items() if k != "efficiency"},
+                         {k: v for k, v in after.items() if k != "efficiency"})
+        self.assertEqual(plan, load_policy(self.policy_path).plan("affected", ["docs/a.md"]).to_dict())
+        report = json.loads(self.shadow_path().read_text(encoding="utf-8"))
+        self.assertEqual("ok", report["status"])
+        self.assertFalse(report["changesRetrieval"])
+        self.assertEqual(after["efficiency"]["projectionId"], report["projectionId"])
+        self.assertIn("cross", report["disjointLegacySelectedIds"])
+        self.assertIn("extra", report["additionalComponentMatchIds"])
+        self.assertIn("unknown", report["unknownLegacySelectedIds"])
+        self.assertNotIn("relevanceShadow", after)
+
+    def test_invalid_mapping_and_removal_do_not_block_projection(self):
+        self.policy["knowledgeRelevance"] = {"version": 1, "scopeMap": {"documents": ["missing"]}}
+        self.write_policy()
+        first = self.projection()
+        self.assertTrue(first["knowledge"])
+        self.assertEqual("unavailable", json.loads(self.shadow_path().read_text())["status"])
+        del self.policy["knowledgeRelevance"]
+        self.write_policy()
+        second = self.projection()
+        self.assertEqual(first["knowledge"], second["knowledge"])
+        self.assertEqual("disabled", json.loads(self.shadow_path().read_text())["status"])
+
+    def test_self_host_mapping_uses_existing_feature_ids(self):
+        from agent_devtools.work.relevance_shadow import ScopeMapping
+        policy = load_policy(ROOT / "agent-check.policy.json")
+        model = ScopeMapping(policy, policy.knowledge_relevance)
+        self.assertEqual(["release"], model.describe(model.classify(["agent-devtools/release-tooling"]))["features"])
+        self.assertEqual("UNKNOWN", model.classify(["unknown-topic"]).state)
+        # Work modules were previously unclassified. Preserve full safe fallback
+        # until a dedicated policy change is justified; R1 does not relax checks.
+        plan = policy.plan("affected", ["agent_devtools/work/relevance_shadow.py"])
+        self.assertTrue(plan.fallback_full)
+        self.assertEqual(["compile", "tests"], sorted(item["id"] for item in plan.selected))
+
+
+if __name__ == "__main__":
+    unittest.main()
