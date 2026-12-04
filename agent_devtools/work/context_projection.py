@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import sqlite3
@@ -12,6 +11,7 @@ from typing import Any, Iterable
 
 from agent_devtools.core.io import atomic_json_write
 from agent_devtools.core.workspace import default_work_root
+from .context_accounting import account_projection, accounting_status, empty_accounting, record_accounting
 from .knowledge import effective_lifecycle_statuses, effective_statuses, explain, load_records
 from .relevance_shadow import record_shadow
 from .relevance_preference import prepare_relevance, prefer_candidates
@@ -508,68 +508,26 @@ def _journal_seq(root: Path, task_id: str) -> int:
     return int(events[-1]["seq"]) if events else 0
 
 
-def _projection_fingerprint(
-    *,
-    task_id: str,
-    task_updated_at: str,
-    stage: str,
-    query: str,
-    scope: list[str],
-    paths: list[str],
-    primary: list[dict[str, Any]],
-    related: list[dict[str, Any]],
-) -> str:
-    payload = {
-        "taskId": task_id,
-        "taskUpdatedAtUtc": task_updated_at,
-        "stage": stage,
-        "query": query,
-        "scope": scope,
-        "paths": paths,
-        "primaryIds": [str(item.get("id") or "") for item in primary],
-        "relatedIds": [str(item.get("id") or "") for item in related],
-    }
-    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(raw).hexdigest()
-
-
 def _record_projection_efficiency(
     root: Path,
     *,
     task_id: str,
-    task_updated_at: str,
     stage: str,
-    query: str,
-    scope: list[str],
-    paths: list[str],
+    payload: dict[str, Any],
     primary: list[dict[str, Any]],
     related: list[dict[str, Any]],
     primary_tokens: int,
     related_tokens: int,
 ) -> tuple[dict[str, Any] | None, str | None]:
     path = usage_path(root)
-    path.parent.mkdir(parents=True, exist_ok=True)
     projection_id = uuid.uuid4().hex
-    fingerprint = _projection_fingerprint(
-        task_id=task_id,
-        task_updated_at=task_updated_at,
-        stage=stage,
-        query=query,
-        scope=scope,
-        paths=paths,
-        primary=primary,
-        related=related,
-    )
     try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        accounting = account_projection(payload)
+        fingerprint = accounting["fingerprints"]["canonicalProjection"]
         with closing(sqlite3.connect(path)) as conn:
             with conn:
                 _ensure_efficiency_schema(conn)
-                previous = conn.execute(
-                    "SELECT fingerprint FROM context_projections "
-                    "WHERE task_id = ? ORDER BY seq DESC LIMIT 1",
-                    (task_id,),
-                ).fetchone()
-                repeated = bool(previous and str(previous[0]) == fingerprint)
                 journal_seq = _journal_seq(root, task_id)
                 conn.execute(
                     """
@@ -589,10 +547,16 @@ def _record_projection_efficiency(
                         int(related_tokens),
                         len(primary),
                         len(related),
-                        1 if repeated else 0,
+                        0,
                         utc_now(),
                     ),
                 )
+                repeats = record_accounting(conn, projection_id=projection_id,
+                                            task_id=task_id, accounting=accounting)
+                repeated = repeats["canonicalProjection"]
+                if repeated:
+                    conn.execute("UPDATE context_projections SET repeated=1 WHERE projection_id=?",
+                                 (projection_id,))
                 rows = []
                 for mode, items in (("primary", primary), ("related", related)):
                     for item in items:
@@ -612,7 +576,7 @@ def _record_projection_efficiency(
                         "VALUES (?, ?, ?, ?, ?)",
                         rows,
                     )
-    except (sqlite3.Error, OSError) as exc:
+    except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
         return None, f"context efficiency tracking unavailable: {exc}"
     return {
         "projectionId": projection_id,
@@ -636,6 +600,7 @@ def context_efficiency_status(root: Path, task_id: str | None = None) -> dict[st
         "formatVersion": 1,
         "taskId": selected_task_id or None,
         "trackingAvailable": False,
+        "contextAccounting": empty_accounting(),
         "projections": 0,
         "repeatProjections": 0,
         "primaryTokens": 0,
@@ -673,6 +638,7 @@ def context_efficiency_status(root: Path, task_id: str | None = None) -> dict[st
                 """,
                 (selected_task_id,),
             ).fetchall()
+            accounting = accounting_status(conn, task_id=selected_task_id, projections=len(projections))
     except (sqlite3.Error, OSError):
         return empty
 
@@ -707,6 +673,7 @@ def context_efficiency_status(root: Path, task_id: str | None = None) -> dict[st
         "trackingAvailable": True,
         "projections": len(projections),
         "repeatProjections": sum(int(row[6]) for row in projections),
+        "contextAccounting": accounting,
         "primaryTokens": sum(int(row[2]) for row in projections),
         "relatedTokens": sum(int(row[3]) for row in projections),
         "primarySelections": primary_selections,
@@ -900,11 +867,8 @@ def prepare_context(
     efficiency, efficiency_warning = _record_projection_efficiency(
         root,
         task_id=task_id,
-        task_updated_at=str((state or {}).get("updatedAtUtc") or "") if isinstance(state, dict) else "",
         stage=selected_stage,
-        query=query,
-        scope=query_scopes,
-        paths=query_paths,
+        payload=payload,
         primary=selected,
         related=possibly_related,
         primary_tokens=estimated,

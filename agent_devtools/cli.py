@@ -42,10 +42,14 @@ class _CountingStdout:
     def __init__(self, target) -> None:
         self._target = target
         self.bytes_written = 0
+        self.characters_written = 0
 
     def write(self, value: str):
-        self.bytes_written += len(str(value).encode("utf-8"))
-        return self._target.write(value)
+        written = self._target.write(value)
+        accepted = value[:written] if isinstance(written, int) else value
+        self.bytes_written += len(accepted.encode("utf-8", errors="surrogatepass"))
+        self.characters_written += len(accepted)
+        return written
 
     def flush(self):
         return self._target.flush()
@@ -74,6 +78,9 @@ def _record_cli_metric(
     duration_ms: float,
     stdout_bytes: int,
     exit_code: int,
+    stdout_characters: int | None = None,
+    stderr_bytes: int | None = None,
+    stderr_characters: int | None = None,
 ) -> None:
     try:
         path = default_work_root(root) / "cli-overhead.jsonl"
@@ -85,6 +92,14 @@ def _record_cli_metric(
             "command": command,
             "durationMs": round(float(duration_ms), 3),
             "stdoutBytes": int(stdout_bytes),
+            "stdoutCharacters": stdout_characters,
+            "stderrBytes": stderr_bytes,
+            "stderrCharacters": stderr_characters,
+            "outputEstimatedTokens": ((stdout_characters + stderr_characters + 3) // 4
+                                      if stdout_characters is not None and stderr_characters is not None else None),
+            "tokenEstimateMethod": "ceil-unicode-codepoints-divided-by-four",
+            "outputMeasurementBasis": "python-text-streams-utf8",
+            "actualModelTokens": None,
             "exitCode": int(exit_code),
             "recordedAtUnixNs": time.time_ns(),
         }
@@ -566,16 +581,20 @@ def main(argv: list[str] | None = None) -> int:
         return _main_impl(raw_argv)
 
     target = sys.stdout
+    error_target = sys.stderr
     counted = _CountingStdout(target)
+    error_counted = _CountingStdout(error_target)
     started = time.perf_counter()
     exit_code = 2
     _METRIC_DEPTH += 1
     sys.stdout = counted
+    sys.stderr = error_counted
     try:
         exit_code = _main_impl(raw_argv)
         return exit_code
     finally:
         sys.stdout = target
+        sys.stderr = error_target
         _METRIC_DEPTH -= 1
         try:
             root = discover_project_root()
@@ -588,4 +607,7 @@ def main(argv: list[str] | None = None) -> int:
                 duration_ms=(time.perf_counter() - started) * 1000.0,
                 stdout_bytes=counted.bytes_written,
                 exit_code=exit_code,
+                stdout_characters=counted.characters_written,
+                stderr_bytes=error_counted.bytes_written,
+                stderr_characters=error_counted.characters_written,
             )
