@@ -81,6 +81,56 @@
     },
     {
       "patterns": [
+        "agent_devtools/work/__init__.py",
+        "agent_devtools/work/brief.py",
+        "agent_devtools/work/checkpoint.py",
+        "agent_devtools/work/cli.py",
+        "agent_devtools/work/completion.py",
+        "agent_devtools/work/entry.py",
+        "agent_devtools/work/journal.py",
+        "agent_devtools/work/knowledge.py",
+        "agent_devtools/work/scope_provenance.py",
+        "agent_devtools/work/semantic_closeout.py",
+        "agent_devtools/work/source_snapshot.py",
+        "agent_devtools/work/sources.py",
+        "agent_devtools/work/state.py",
+        "agent_devtools/work/task_history.py"
+      ],
+      "impact": [
+        "core"
+      ],
+      "description": "work lifecycle, durable knowledge and orchestration"
+    },
+    {
+      "patterns": [
+        "agent_devtools/work/agent_context_view.py",
+        "agent_devtools/work/context_accounting.py",
+        "agent_devtools/work/context_projection.py",
+        "agent_devtools/work/context_units.py",
+        "agent_devtools/work/knowledge_compact.py",
+        "agent_devtools/work/projection_delta.py",
+        "agent_devtools/work/relevance_evaluation.py",
+        "agent_devtools/work/relevance_index.py",
+        "agent_devtools/work/relevance_preference.py",
+        "agent_devtools/work/relevance_shadow.py"
+      ],
+      "impact": [
+        "context"
+      ],
+      "description": "context projection, relevance and semantic presentation"
+    },
+    {
+      "patterns": [
+        "agent_devtools/work/verification.py"
+      ],
+      "impact": [
+        "core",
+        "check"
+      ],
+      "description": "verification and evidence validity"
+    },
+    {
+      "patterns": [
         "tests/**"
       ],
       "impact": [

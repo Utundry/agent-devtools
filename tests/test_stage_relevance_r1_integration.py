@@ -148,10 +148,21 @@ class ShadowIntegrationTests(unittest.TestCase):
         model = ScopeMapping(policy, policy.knowledge_relevance)
         self.assertEqual(["release"], model.describe(model.classify(["agent-devtools/release-tooling"]))["features"])
         self.assertEqual("UNKNOWN", model.classify(["unknown-topic"]).state)
-        # Work modules were previously unclassified. Preserve full safe fallback
-        # until a dedicated policy change is justified; R1 does not relax checks.
-        plan = policy.plan("affected", ["agent_devtools/work/relevance_shadow.py"])
+        # CE6 classifies known work modules explicitly without narrowing checks.
+        path = "agent_devtools/work/relevance_shadow.py"
+        _, by_file = policy.classify([path])
+        self.assertEqual(("context",), by_file[path])
+        plan = policy.plan("affected", [path])
+        self.assertFalse(plan.fallback_full)
+        self.assertEqual((), plan.fallback_reasons)
+        self.assertEqual(["compile", "tests"], sorted(item["id"] for item in plan.selected))
+        # Unclassified future modules must still select the full safe fallback.
+        unknown = "agent_devtools/work/future_unclassified_module.py"
+        _, by_file = policy.classify([unknown])
+        self.assertEqual(("unknown",), by_file[unknown])
+        plan = policy.plan("affected", [unknown])
         self.assertTrue(plan.fallback_full)
+        self.assertIn("unknown source classification", plan.fallback_reasons)
         self.assertEqual(["compile", "tests"], sorted(item["id"] for item in plan.selected))
 
 

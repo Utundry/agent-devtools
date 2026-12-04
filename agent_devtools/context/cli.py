@@ -37,6 +37,13 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     expand = sub.add_parser("expand", help="expand a knowledge:<id> reference from a compact context cue")
     expand.add_argument("reference")
     expand.add_argument("--json", action="store_true", dest="json_output")
+    history = sub.add_parser("task-history", help="list preserved task boundary snapshots")
+    history.add_argument("--limit", type=int, default=20)
+    history.add_argument("--before", type=int, help="continue listing before this sequence number")
+    history.add_argument("--json", action="store_true", dest="json_output")
+    unit = sub.add_parser("unit", help="resolve a typed context unit reference; exact revision if supplied")
+    unit.add_argument("reference")
+    unit.add_argument("--content", action="store_true", help="include the full resolved source")
     ensure = sub.add_parser("ensure", help="create/update the disposable local context index")
     ensure.add_argument("--rebuild", action="store_true")
     ensure.add_argument("--config", type=Path, default=None)
@@ -117,6 +124,30 @@ def _print_results(results: tuple[SearchResult, ...] | list[SearchResult]) -> No
 
 def main(root: Path, args: argparse.Namespace) -> int:
     try:
+        if args.context_command == "task-history":
+            from agent_devtools.work.task_history import TaskHistoryError, list_history
+            try:
+                payload = list_history(root, limit=args.limit, before=args.before)
+            except TaskHistoryError as exc:
+                raise ContextProjectionError(str(exc)) from exc
+            if args.json_output:
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                for item in payload["snapshots"]:
+                    print(f"{item['reference']} · {item['recovery']} · {item.get('goal', 'unavailable')}")
+                if payload["more"]:
+                    print(f"Next page: context task-history --before {payload['nextBefore']}")
+                if not payload["snapshots"]:
+                    print("No preserved task boundaries.")
+            return 0
+        if args.context_command == "unit":
+            from agent_devtools.work.context_units import resolve_unit
+            try:
+                payload = resolve_unit(root, args.reference, include_content=args.content)
+            except ValueError as exc:
+                raise ContextProjectionError(str(exc)) from exc
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            return 0 if payload["status"] == "ok" else 1
         if args.context_command == "diff":
             before_root = args.before.expanduser().resolve()
             after_root = (args.after.expanduser() if args.after else root).resolve()

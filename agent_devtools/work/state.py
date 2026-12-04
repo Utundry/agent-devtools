@@ -263,6 +263,19 @@ def load_task_state(root: Path) -> dict[str, Any] | None:
     return validate_task_state(payload)
 
 
+def _preserve_outgoing_task(root: Path, *, reason: str) -> None:
+    from .task_history import TaskHistoryError, archive_task
+    state = load_task_state(root)
+    if state is None:
+        raise TaskStateError("cannot preserve outgoing task: task file is not readable")
+    try:
+        archive_task(root, state, reason=reason)
+    except TaskHistoryError as exc:
+        raise TaskStateError(f"{exc}; current task retained; repair the journal before retrying") from exc
+    if load_task_state(root) != state:
+        raise TaskStateError("current task changed during archival; retry the boundary operation")
+
+
 def start_task(
     root: Path,
     *,
@@ -281,6 +294,8 @@ def start_task(
     state["constraints"] = _strings(constraints)
     state["definitionOfDone"] = _strings(definition_of_done)
     state["nextStep"] = next_step.strip()
+    if path.exists():
+        _preserve_outgoing_task(root, reason="replace")
     atomic_json_write(path, state)
     return state
 
@@ -424,6 +439,7 @@ def clear_task(root: Path) -> bool:
     path = task_state_path(root)
     if not path.exists():
         return False
+    _preserve_outgoing_task(root, reason="clear")
     path.unlink()
     return True
 
