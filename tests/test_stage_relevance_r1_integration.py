@@ -94,6 +94,54 @@ class ShadowIntegrationTests(unittest.TestCase):
         self.assertEqual(first["knowledge"], second["knowledge"])
         self.assertEqual("disabled", json.loads(self.shadow_path().read_text())["status"])
 
+    def test_r2_persistent_scope_index_and_history_do_not_change_projection(self):
+        self.policy["knowledgeRelevance"] = {"version": 1, "scopeMap": {
+            "documents": ["docs"], "contracts": ["contracts"],
+        }, "persistIndex": True}
+        self.policy["features"]["docs"]["affects"] = ["contracts"]
+        self.write_policy()
+        first = self.projection()
+        initial = json.loads(self.shadow_path().read_text())
+        self.assertEqual("ok", initial["status"])
+        self.assertEqual(4, initial["index"]["misses"])
+        self.assertEqual(["cross"], initial["indirectIds"])
+        self.assertIn("cross", initial["disjointLegacySelectedIds"])
+        self.assertNotIn("cross", initial["expandedDisjointLegacySelectedIds"])
+        second = self.projection()
+        latest = json.loads(self.shadow_path().read_text())
+        self.assertEqual(4, latest["index"]["persistedHits"])
+        self.assertEqual(0, latest["index"]["misses"])
+        self.assertEqual(first["knowledge"], second["knowledge"])
+        self.assertEqual(first["possiblyRelated"], second["possiblyRelated"])
+        state_path = self.shadow_path().with_name("relevance-shadow-state.json")
+        state = json.loads(state_path.read_text())
+        self.assertEqual(2, len(state["history"]))
+        self.assertEqual(latest["projectionId"], state["history"][-1]["projectionId"])
+        self.record("extra", "documents/preview", "Preview uses stable fixture.", ["contracts/preview"])
+        self.projection()
+        changed = json.loads(self.shadow_path().read_text())
+        self.assertEqual(3, changed["index"]["persistedHits"])
+        self.assertEqual(1, changed["index"]["misses"])
+        self.assertEqual(1, changed["index"]["prunedInputs"])
+        self.policy["knowledgeRelevance"]["persistIndex"] = False
+        self.write_policy()
+        self.projection()
+        self.assertIsNone(json.loads(state_path.read_text())["index"])
+        self.assertEqual(4, len(json.loads(state_path.read_text())["history"]))
+
+    def test_r2_unwritable_index_is_nonblocking(self):
+        self.policy["knowledgeRelevance"] = {"version": 1, "scopeMap": {
+            "documents": ["docs"], "contracts": ["contracts"],
+        }, "persistIndex": True}
+        self.write_policy()
+        state_path = self.shadow_path().with_name("relevance-shadow-state.json")
+        state_path.mkdir(parents=True)
+        result = self.projection()
+        report = json.loads(self.shadow_path().read_text())
+        self.assertTrue(result["knowledge"])
+        self.assertEqual("ok", report["status"])
+        self.assertEqual("unavailable", report["stateWriteStatus"])
+
     def test_self_host_mapping_uses_existing_feature_ids(self):
         from agent_devtools.work.relevance_shadow import ScopeMapping
         policy = load_policy(ROOT / "agent-check.policy.json")

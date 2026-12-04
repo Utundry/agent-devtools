@@ -6,7 +6,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 
 class ShadowConfigError(ValueError):
@@ -34,8 +34,14 @@ class ScopeMapping:
     def __init__(self, policy: Any, raw: Any):
         if not isinstance(raw, dict) or type(raw.get("version")) is not int or raw["version"] != 1:
             raise ShadowConfigError("knowledgeRelevance requires version=1")
-        if set(raw) - {"version", "scopeMap"}:
+        if set(raw) - {"version", "scopeMap", "dependencyDepth", "persistIndex"}:
             raise ShadowConfigError("unknown knowledgeRelevance field")
+        self.dependency_depth = raw.get("dependencyDepth", 1)
+        if type(self.dependency_depth) is not int or not 0 <= self.dependency_depth <= 3:
+            raise ShadowConfigError("dependencyDepth must be an integer from 0 to 3")
+        self.persist_index = raw.get("persistIndex", False)
+        if type(self.persist_index) is not bool:
+            raise ShadowConfigError("persistIndex must be a boolean")
         rules = raw.get("scopeMap")
         if not isinstance(rules, dict):
             raise ShadowConfigError("knowledgeRelevance.scopeMap must be an object")
@@ -88,11 +94,30 @@ class ScopeMapping:
         state = "GLOBAL" if global_scope else "UNKNOWN" if unmapped or not seen or not mask else "SCOPED"
         return Classification(mask, state, tuple(sorted(unmapped)))
 
+    @staticmethod
+    def record_scopes(record: dict[str, Any]) -> Any:
+        return record.get("scope") or [record.get("subject") or ""]
+
     def record(self, record: dict[str, Any]) -> Classification:
-        scopes = record.get("scope") or [record.get("subject") or ""]
+        scopes = self.record_scopes(record)
         if not isinstance(scopes, (list, tuple)):
             return Classification(0, "UNKNOWN", ("<invalid-scope>",))
         return self.classify(scopes)
+
+    def expand(self, task: Classification) -> int:
+        """Bounded forward impact preference; never use CheckPolicy.expand here."""
+        if task.state != "SCOPED":
+            return task.mask
+        visited = frontier = task.mask
+        for _ in range(self.dependency_depth):
+            next_mask = 0
+            for name in self.policy.names_for_mask(frontier, include_reserved=False):
+                next_mask |= self.policy.mask_for(self.policy.features[name])
+            frontier = next_mask & ~visited
+            if not frontier:
+                break
+            visited |= frontier
+        return visited
 
     def describe(self, value: Classification) -> dict[str, Any]:
         return {
@@ -120,17 +145,26 @@ def compare_projection(
     related_ids: set[str],
     selected_ids: set[str],
     selected_related_ids: set[str],
+    classify_record: Callable[[dict[str, Any]], Classification] | None = None,
 ) -> dict[str, Any]:
     task = mapping.classify(scopes)
+    expanded_mask = mapping.expand(task)
+    classify_record = classify_record or mapping.record
     states = dict.fromkeys(("SCOPED", "GLOBAL", "UNKNOWN"), 0)
     relations = dict.fromkeys(("direct", "global", "unknown", "disjoint"), 0)
-    disjoint, extra, unknown = set(), set(), set()
+    expanded_relations = dict.fromkeys(("direct", "indirect", "global", "unknown", "disjoint"), 0)
+    disjoint, extra, unknown, indirect = set(), set(), set(), set()
     for record in records:
         record_id = str(record["id"])
-        classification = mapping.record(record)
+        classification = classify_record(record)
         result = relation(task, classification)
         states[classification.state] += 1
         relations[result] += 1
+        expanded_result = result
+        if result == "disjoint" and expanded_mask & classification.mask:
+            expanded_result = "indirect"
+            indirect.add(record_id)
+        expanded_relations[expanded_result] += 1
         if result == "disjoint":
             disjoint.add(record_id)
         elif result == "unknown":
@@ -157,6 +191,17 @@ def compare_projection(
         "disjointLegacySelectedRelatedIds": sorted(disjoint & selected_related_ids),
         "additionalComponentMatchIds": sorted(extra),
         "unknownLegacySelectedIds": sorted(unknown & selected_ids),
+        # Preserve R1 direct-only fields; expose expanded semantics separately.
+        "dependencyDepth": mapping.dependency_depth,
+        "expandedTaskFeatures": list(mapping.policy.names_for_mask(expanded_mask, include_reserved=False)),
+        "expandedTaskMaskHex": hex(expanded_mask),
+        "expandedRelations": expanded_relations,
+        "indirectIds": sorted(indirect),
+        "indirectLegacySelectedIds": sorted(indirect & selected_ids),
+        "expandedDisjointIds": sorted(disjoint - indirect),
+        "expandedDisjointLegacySelectedIds": sorted((disjoint - indirect) & selected_ids),
+        "expandedDisjointLegacySelectedRelatedIds": sorted((disjoint - indirect) & selected_related_ids),
+        "expandedAdditionalComponentMatchIds": sorted(extra | (indirect - candidate_ids - related_ids)),
     }
 
 
@@ -197,7 +242,11 @@ def record_shadow(
             report["status"] = "disabled"
         else:
             configured = True
+            from .relevance_index import RelevanceIndex, ShadowState
+
             mapping = ScopeMapping(policy, raw)
+            state = ShadowState.load(report_path.with_name("relevance-shadow-state.json"))
+            index = RelevanceIndex(mapping, state.cache if mapping.persist_index else None)
             report.update(compare_projection(
                 mapping,
                 scopes=projection.get("scope", []),
@@ -206,15 +255,25 @@ def record_shadow(
                 related_ids={str(item["record"]["id"]) for item in related_candidates},
                 selected_ids={str(item["id"]) for item in projection["knowledge"]},
                 selected_related_ids={str(item["id"]) for item in projection["possiblyRelated"]},
+                classify_record=index.record,
             ))
             report["status"] = "ok"
+            report["index"] = {**index.metrics(), "persistent": mapping.persist_index}
+            report["elapsedMs"] = round((perf_counter() - started) * 1000, 3)
+            state_started = perf_counter()
+            try:
+                state.save(index.snapshot() if mapping.persist_index else None, report)
+                report["stateWriteStatus"] = "ok"
+            except OSError:
+                report["stateWriteStatus"] = "unavailable"
+            report["stateWriteMs"] = round((perf_counter() - state_started) * 1000, 3)
     except Exception as exc:
         # An absent policy is ordinary for research-only projects. A stale report
         # must not look current after a disabled/broken experiment.
         if not configured and not report_path.exists():
             return
         report.update(status="unavailable", error=f"{type(exc).__name__}: {exc}")
-    report["elapsedMs"] = round((perf_counter() - started) * 1000, 3)
+    report.setdefault("elapsedMs", round((perf_counter() - started) * 1000, 3))
     try:
         atomic_json_write(report_path, report)
     except OSError:
