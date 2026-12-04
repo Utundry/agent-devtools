@@ -1,0 +1,39 @@
+# CS3–CS5 — Protected context and sanitation experiment
+
+Candidate 0.16.58; published base 0.16.57 (`6cf331973b17ec855a0751f670ea81d227db7f57`). Follows CS0–CS2 and CE1–CE7. No new dependency, authoritative store, daemon, or routine command.
+
+## CS3: independent protected context
+
+The existing canonical task and operational projections remain intact. The optional experiment adds current task alignment/status/review/summary/verification and the semantic checkpoint's required promotion events. An unreadable or mismatched checkpoint blocks the preview rather than indicating that there are no outstanding promotions.
+
+All active durable decisions, requirements, open questions and active/confirmed assumptions are protected irrespective of their scope, selection score or presence in the ordinary projection. Also protect active records originating from the current task, records with authored constraints/exceptions, and active knowledge referred to by exact IDs or typed knowledge references in evidence/source references. These rules are conservative: scope inheritance and component masks are not proof of exhaustive applicability. Full protected statements retain authored qualifiers, scope, evidence/source references and a revision-bound recovery reference. Effective lifecycle and semantic status are read from the existing authority. Historical/superseded records are not automatically promoted back to active truth. This pilot does not resolve or validate arbitrary external evidence locators.
+
+Read the latest retained boundary for each other task directly from the existing journal SQLite table. Include unfinished tasks, tasks with explicitly pending closeout review, or tasks with blockers; retain goal, scope, constraints, DoD, requirements, decisions, assumptions, questions, blockers, evidence, verification, next step and alignment/review with an exact task reference. These are historical envelopes, not proof of present task status. A corrupted latest envelope blocks the experiment. Older completed boundaries are not reintroduced as open tasks. Archives before CS2 or lost during handoff cannot be reconstructed; explicit cancellation, reassignment, portable closure, and comprehensive cross-task obligation reconciliation are follow-up work. An abandoned active task cannot currently be distinguished from an unfinished task, so it remains protected.
+
+The protected budget is independent of the legacy ordinary-knowledge budget. Default 4000 approximate tokens, minimum 128. Count compact JSON Unicode characters divided by four (rounded up), not model tokens. Overflow produces `status=blocked`, reports full required size, and never emits a clipped preview. Consolidation is an explicit author decision; increasing the experimental budget does not guarantee that a host context will fit.
+
+## CS4: conservative sanitation policy
+
+`context sanitize` builds the existing retrieval result but returns an independent shadow report before the normal last-projection, context-usage, efficiency, relevance-shadow or Agent View receipt writes. The ordinary `context prepare` path remains unchanged. Shadow compares the ordinary selection with the candidate; it never defers any unit automatically. Scoped disjointness, after existing bounded impact expansion, gives only an advisory hint. UNKNOWN, GLOBAL, direct and indirect scope are not disjoint candidates. Invalid/missing mapping becomes unknown. Use existing normalized records, not the experimental persistent mask cache. Advisory list limited to 20 with an omitted count.
+
+Explicit `--defer knowledge:<id>@<SHA256>` is accepted only with `--preview`, at most 32 distinct references per experiment. This is the agent's semantic decision, not a tool inference. Deferral is restricted to selected, active, confirmed findings which are not protected, carry no evidence/source references of their own, and whose exact revision exists in the same validated record snapshot. Unversioned, stale, wrong-kind, protected or absent references block the entire preview. Other knowledge stays in its original selected channel unless moved to the independent protected channel. References to protected records are not treated as proof of the validity of external evidence. The exact reference remains in the preview; `context unit <reference> --content` can restore it while that revision is available. If subsequently changed in place, the old knowledge revision may no longer be recoverable. The experiment is not a guarantee of future retention.
+
+No approximate semantic deduplication is added. Only the already-selected appearance of a protected unit is removed from ordinary channels because the protected channel supplies its full content. Distinct near-duplicate IDs, exceptions, and evidence are never declared equivalent by this feature. Canonical retrieval retains its existing budget/deduplication behavior; the experiment does not claim that all previously unselected knowledge was redundant or irrelevant.
+
+## CS5: isolated working-set preview
+
+```
+agent context sanitize
+agent context sanitize --json
+agent context sanitize --preview
+agent context sanitize --preview --protected-budget 6000 --defer 'knowledge:<id>@<SHA256>'
+agent context unit 'knowledge:<id>@<SHA256>' --content
+```
+
+The shadow default prints a bounded diagnostic receipt. `--json` produces the report; `--preview` returns the report and candidate as compact JSON. The preview has its own format `agent-devtools-sanitized-working-set-preview` v1, not the canonical context-projection format. It includes task, operational, context metadata, protectedKnowledge, pendingTaskBoundaries, ordinary knowledge, possiblyRelated, deferredReferences. `status=blocked` (exit 2) includes errors and no candidate. `status=ok` (exit 0) means structural policy checks passed, **not** that the model's context was replaced or that the agent finished its task.
+
+Measure compact JSON volume of the existing Agent View and of the complete candidate body (including recovery refs and extra protected material). Report added protected units, retained baseline IDs, explicit deferrals, unaccounted selection losses, characters/UTF-8 bytes/estimated tokens and signed difference. A negative saving is valid; the protected envelope can be larger than baseline. CLI accounting measures actual text output including report metadata separately. `actualModelTokens=null`. No claim of model efficiency or token reduction from these data. A preview is not a receipt for Agent Delta and must not be used as its baseline. No modifications to durable knowledge, task lifecycle, verification gates, or host context. The same ordinary single-writer assumption applies; the experiment is not a cross-store transactional snapshot. No automatic import or eviction of browser messages, no compaction hook, no host adapter until CS8.
+
+## Qualification
+
+Source baseline verified from the published main branch. Self-host policy explicitly classifies the new work/context_sanitation module as context; existing policy features and fallback behavior remain unchanged. Unit tests cover mask hints, protected fields, exact revision binding, invalid requests, overflow, history corruption, pending acceptance, latest historical boundary and recovery. Integration tests exercise actual context preparation, resolver, CLI, canonical cache/telemetry isolation. Local qualification uses recovered source modules and real SQLite; the full checkout and canonical integration test run are unavailable in the DNS-restricted environment. Run the entire release suite before publication. No labeled longitudinal LLM test, host-controlled context replacement, or certified recall/efficiency improvement has been completed. Keep ordinary retrieval unchanged; automatic omission and actual host sanitation require later qualification.

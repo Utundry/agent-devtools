@@ -28,6 +28,12 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
                          help="explicit baseline projection JSON; requires --json")
     prepare.add_argument("--since", help="explicit retained Agent View handle")
     prepare.add_argument("--details", action="store_true", help="show retrieval diagnostics instead of Agent View")
+    sanitize = sub.add_parser("sanitize", help="opt-in shadow analysis or explicit sanitized working-set preview")
+    sanitize.add_argument("--budget", type=int, default=1400, help="ordinary knowledge budget")
+    sanitize.add_argument("--protected-budget", type=int, default=4000, help="separate protected-context budget")
+    sanitize.add_argument("--preview", action="store_true", help="include experimental working set; no host reset")
+    sanitize.add_argument("--defer", action="append", default=[], help="explicit exact knowledge:<id>@SHA256 reference; preview only")
+    sanitize.add_argument("--json", action="store_true", dest="json_output")
     current = sub.add_parser("current", help="show the structured current-task and operational projection without knowledge retrieval")
     current.add_argument("--stage", choices=context_stage_choices(), default=None)
     current.add_argument("--json", action="store_true", dest="json_output")
@@ -124,6 +130,30 @@ def _print_results(results: tuple[SearchResult, ...] | list[SearchResult]) -> No
 
 def main(root: Path, args: argparse.Namespace) -> int:
     try:
+        if args.context_command == "sanitize":
+            report = prepare_context(root, budget=args.budget, sanitation={
+                "protected_budget": args.protected_budget, "defer": args.defer,
+                "include_preview": args.preview,
+            })
+            if args.json_output or args.preview:
+                print(json.dumps(report, ensure_ascii=False, separators=(",", ":")))
+            else:
+                print(f"CONTEXT SANITATION · {report['status']} · shadow only")
+                for error in report.get("errors", []):
+                    print(error)
+                protected = report.get("protected", {})
+                if protected:
+                    print(f"Protected: {protected['records']} records; {protected['volume']['estimatedTokens']}/{protected['budget']} approximate tokens")
+                    print(f"Pending archived tasks: {protected['pendingTaskBoundaries']}")
+                advisory = report.get("advisory", {})
+                for item in advisory.get("candidates", []):
+                    print(f"Advisory: {item['reference']} · {item['reason']}")
+                if advisory.get("omitted"):
+                    print(f"Further advisory candidates: {advisory['omitted']}")
+                if report.get("volumes"):
+                    print(f"Candidate bytes saved: {report['volumes']['utf8BytesSaved']} (compact JSON, not model tokens)")
+                print("No changes to host context or canonical retrieval.")
+            return 0 if report["status"] == "ok" else 2
         if args.context_command == "task-history":
             from agent_devtools.work.task_history import TaskHistoryError, list_history
             try:

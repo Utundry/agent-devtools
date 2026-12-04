@@ -153,3 +153,48 @@ def list_history(root: Path, *, limit: int = 20, before: int | None = None) -> d
         return result
     except (sqlite3.Error, OSError) as exc:
         raise TaskHistoryError(f"cannot list task history: {exc}") from exc
+
+
+def pending_boundaries(root: Path, *, current_task_id: str) -> list[dict[str, Any]]:
+    """Last retained envelope of each non-current task with unresolved work.
+
+    This is a conservative historical projection, not a second obligation ledger.
+    Completed tasks with explicitly pending closeout reviews are included. A damaged
+    latest envelope is an error, never evidence that a task has no obligations.
+    """
+    result: list[dict[str, Any]] = []
+    try:
+        path = journal_path(root)
+        if path.exists() and not path.is_file():
+            raise TaskHistoryError("semantic journal path is not a file")
+        if not path.is_file():
+            return result
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as conn:
+            if not _exists(conn):
+                return result
+            rows = conn.execute(
+                "SELECT s.task_id,s.digest,s.body FROM task_boundary_snapshots s "
+                "JOIN (SELECT task_id,MAX(seq) AS latest FROM task_boundary_snapshots "
+                "WHERE task_id<>? GROUP BY task_id) b ON s.seq=b.latest ORDER BY s.seq DESC",
+                (current_task_id,),
+            )
+            for ident, digest, body in rows:
+                if not valid_id(ident) or not valid_digest(digest):
+                    raise TaskHistoryError("invalid archived task reference")
+                state = _decode(ident, digest, body)
+                review = state.get("completionReview") or {}
+                if not isinstance(review, dict):
+                    raise TaskHistoryError(f"invalid completion review in archived task {ident}")
+                pending_review = any(review.get(k) == "pending" for k in ("knowledgeReview", "acceptanceReview"))
+                if state.get("status") != "active" and not pending_review and not state.get("blockers"):
+                    continue
+                keys = ("goal", "scope", "constraints", "definitionOfDone", "requirements", "decisions",
+                        "assumptions", "openQuestions", "blockers", "evidence", "verification",
+                        "nextStep", "taskAlignment", "completionReview")
+                result.append({"reference": f"task:{ident}@{digest}", "taskId": ident,
+                               "archivedStatus": state.get("status"),
+                               "basis": "last-retained-boundary-not-current-truth",
+                               **{k: state[k] for k in keys if k in state}})
+        return result
+    except (sqlite3.Error, OSError) as exc:
+        raise TaskHistoryError(f"cannot inspect pending task boundaries: {exc}") from exc

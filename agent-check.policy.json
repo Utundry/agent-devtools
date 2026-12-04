@@ -106,6 +106,7 @@
         "agent_devtools/work/agent_context_view.py",
         "agent_devtools/work/context_accounting.py",
         "agent_devtools/work/context_projection.py",
+        "agent_devtools/work/context_sanitation.py",
         "agent_devtools/work/context_units.py",
         "agent_devtools/work/knowledge_compact.py",
         "agent_devtools/work/projection_delta.py",

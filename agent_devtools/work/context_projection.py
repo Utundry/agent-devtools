@@ -735,7 +735,10 @@ def prepare_context(
     budget: int = DEFAULT_BUDGET,
     dedup_threshold: float = DEFAULT_DEDUP_THRESHOLD,
     include_historical: bool = False,
+    sanitation: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    if sanitation is not None and include_historical:
+        raise ContextProjectionError("sanitation does not accept historical retrieval")
     if budget < 128:
         raise ContextProjectionError("context budget must be at least 128 approximate tokens")
     if not (0.0 <= dedup_threshold <= 1.0):
@@ -861,6 +864,22 @@ def prepare_context(
         "canonicalDurableStore": ".agent-knowledge",
         "runtimeProjectionState": ".agent-work",
     }
+    if sanitation is not None:
+        # Experimental report/preview, not a delivered canonical projection.
+        # Do not publish it to the last-projection, usage or delta caches.
+        from .context_sanitation import build_sanitation
+        from .task_history import TaskHistoryError, pending_boundaries
+        try:
+            closeout = semantic_checkpoint(root) if state is not None else None
+        except Exception:
+            closeout = None
+        try:
+            pending_tasks = pending_boundaries(root, current_task_id=task_id)
+        except TaskHistoryError:
+            pending_tasks = None
+        return build_sanitation(baseline=payload, records=records, lifecycle=lifecycle,
+                                statuses=semantic_status, state=state, closeout=closeout,
+                                pending_tasks=pending_tasks, mapping=prepared.mapping, **sanitation)
     runtime_warnings: list[str] = []
     usage_warning = _record_usage(root, task_id=task_id, stage=selected_stage, selected=selected)
     if usage_warning:
