@@ -15,6 +15,7 @@ from uuid import uuid4
 from .projection_delta import fingerprint
 from .state import load_task_state
 from .task_history import valid_id
+from . import agent_events
 
 PLAN_FORMAT = "agent-devtools-host-context-plan"
 INPUT_FORMAT = "agent-devtools-stateless-model-input"
@@ -106,7 +107,7 @@ def _project(root: Path, *, budget: int, protected_budget: int,
         raise HostContextError(f"cannot prepare host context: {exc}") from exc
 
 
-def _make_input(instructions: str, working_set: dict[str, Any], messages: list[dict[str, str]]) -> dict[str, Any]:
+def _make_input(instructions: str, working_set: dict[str, Any], messages: list[dict[str, Any]]) -> dict[str, Any]:
     # Distinct untrusted project data, not a new system/developer instruction.
     # The transport must map it as data, and must not attach old provider history.
     return {"format": INPUT_FORMAT, "formatVersion": 1,
@@ -140,7 +141,10 @@ def _acknowledgement(value: Any, digest: str) -> dict[str, Any]:
 
 
 class HostContextAdapter:
-    """Single-writer reference host. Full text history stays separate from active input.
+    """Single-writer reference host. Full history stays separate from active input.
+
+    Text mode is unchanged. Explicit event_mode accepts atomic tool batches in
+    a v2 neutral request; the integrating host must support that format.
 
     Call prepare on a pending user turn; approve the exact plan only after checking
     semantic coverage and registering any scope change. replace rechecks project
@@ -148,7 +152,8 @@ class HostContextAdapter:
     stateless transport. No automatic retry on an uncertain delivery.
     """
 
-    def __init__(self, root: Path, *, instructions: str, history: Iterable[dict[str, str]] = ()):
+    def __init__(self, root: Path, *, instructions: str, history: Iterable[dict[str, Any]] = (),
+                 event_mode: bool = False):
         if not isinstance(instructions, str):
             raise HostContextError("trusted host instructions must be a string")
         try:
@@ -157,7 +162,17 @@ class HostContextAdapter:
             raise HostContextError("invalid host instructions encoding") from exc
         self._root = Path(root).resolve()
         self._instructions = instructions
-        self._history = [_message(row, "user" if i % 2 == 0 else "assistant") for i, row in enumerate(history)]
+        if type(event_mode) is not bool:
+            raise HostContextError("event_mode must be boolean")
+        self._event_mode = event_mode
+        if event_mode:
+            try:
+                self._history = [agent_events.normalize_event(row) for row in history]
+                agent_events.scan_history(self._history)
+            except agent_events.AgentEventError as exc:
+                raise HostContextError(str(exc)) from exc
+        else:
+            self._history = [_message(row, "user" if i % 2 == 0 else "assistant") for i, row in enumerate(history)]
         self._active: dict[str, Any] | None = None
         self._action_binding: dict[str, Any] | None = None
         self._session = uuid4().hex
@@ -165,7 +180,7 @@ class HostContextAdapter:
         self._busy = False
 
     @property
-    def history(self) -> list[dict[str, str]]:
+    def history(self) -> list[dict[str, Any]]:
         return deepcopy(self._history)
 
     @property
@@ -175,26 +190,83 @@ class HostContextAdapter:
     def append(self, role: str, content: str) -> None:
         if self._busy:
             raise HostContextError("replacement in progress")
-        row = _message({"role": role, "content": content}, "user" if len(self._history) % 2 == 0 else "assistant")
+        if self._event_mode:
+            self._append_event({"role": role, "content": content})
+        else:
+            row = _message({"role": role, "content": content}, "user" if len(self._history) % 2 == 0 else "assistant")
+            self._history.append(row)
+            self._generation += 1
+
+    def _require_event_mode(self) -> None:
+        if not self._event_mode:
+            raise HostContextError("typed tool events require event_mode=True")
+
+    def _append_event(self, event: dict[str, Any]) -> None:
+        self._require_event_mode()
+        if self._busy:
+            raise HostContextError("replacement in progress")
+        try:
+            row = agent_events.normalize_event(event)
+            agent_events.scan_history([*self._history, row])
+        except agent_events.AgentEventError as exc:
+            raise HostContextError(str(exc)) from exc
         self._history.append(row)
         self._generation += 1
 
+    def append_tool_calls(self, calls: list[dict[str, Any]]) -> None:
+        """Record an assistant batch before dispatch. Does not execute a tool."""
+        self._append_event({"role": "assistant", "toolCalls": calls})
+
+    def append_tool_result(self, call_id: str, content: str, *, status: str = "ok") -> None:
+        """Record one confirmed terminal result; an uncertain outcome stays pending."""
+        self._append_event({"role": "tool", "callId": call_id, "status": status, "content": content})
+
+    def tool_groups(self) -> dict[str, Any]:
+        self._require_event_mode()
+        return agent_events.describe_groups(self._history)
+
+    def recover_tool_group(self, reference: str, *, max_bytes: int = agent_events.DEFAULT_RECOVERY_BYTES) -> dict[str, Any]:
+        self._require_event_mode()
+        try:
+            return agent_events.recover_group(self._history, reference, max_bytes=max_bytes)
+        except agent_events.AgentEventError as exc:
+            raise HostContextError(str(exc)) from exc
+
     def prepare(self, *, keep_from: int = 0, budget: int = 1400,
                 protected_budget: int = 4000, max_request_bytes: int = DEFAULT_REQUEST_BYTES,
-                action_scopes: Iterable[str] = (), action_paths: Iterable[str] = ()) -> dict[str, Any]:
+                action_scopes: Iterable[str] = (), action_paths: Iterable[str] = (),
+                tool_summaries: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
         if self._busy:
             raise HostContextError("replacement in progress")
         intent = _action_intent(action_scopes, action_paths)
+        try:
+            summaries = agent_events.normalize_summaries(tool_summaries)
+        except agent_events.AgentEventError as exc:
+            raise HostContextError(str(exc)) from exc
+        extra = {"tool_summaries": summaries} if summaries else {}
         return self._prepare(keep_from=keep_from, budget=budget, protected_budget=protected_budget,
                              max_request_bytes=max_request_bytes,
-                             action_intent=intent if intent["scopes"] or intent["paths"] else None)
+                             action_intent=intent if intent["scopes"] or intent["paths"] else None, **extra)
 
     def _prepare(self, *, keep_from: int, budget: int, protected_budget: int, max_request_bytes: int,
-                 action_intent: dict[str, list[str]] | None = None) -> dict[str, Any]:
-        if not self._history or self._history[-1]["role"] != "user":
-            raise HostContextError("prepare requires a pending user turn")
-        if type(keep_from) is not int or not 0 <= keep_from < len(self._history) or keep_from % 2:
-            raise HostContextError("retain a suffix beginning at a user turn, including the latest user request")
+                 action_intent: dict[str, list[str]] | None = None,
+                 tool_summaries: list[dict[str, str]] | None = None) -> dict[str, Any]:
+        if self._event_mode:
+            try:
+                summaries = agent_events.normalize_summaries(tool_summaries if tool_summaries is not None else ())
+                if tool_summaries is not None and (not summaries or summaries != tool_summaries):
+                    raise agent_events.AgentEventError("invalid canonical tool summaries")
+                messages = agent_events.project_events(self._history, keep_from=keep_from, summaries=summaries)
+            except agent_events.AgentEventError as exc:
+                raise HostContextError(str(exc)) from exc
+        else:
+            if tool_summaries is not None:
+                raise HostContextError("tool summaries require event_mode=True")
+            if not self._history or self._history[-1]["role"] != "user":
+                raise HostContextError("prepare requires a pending user turn")
+            if type(keep_from) is not int or not 0 <= keep_from < len(self._history) or keep_from % 2:
+                raise HostContextError("retain a suffix beginning at a user turn, including the latest user request")
+            messages = self._history[keep_from:]
         if any(type(n) is not int or n < 128 for n in (budget, protected_budget)):
             raise HostContextError("projection budgets must be integers >= 128")
         if type(max_request_bytes) is not int or not 1024 <= max_request_bytes <= MAX_REQUEST_BYTES:
@@ -206,7 +278,10 @@ class HostContextAdapter:
                 raise HostContextError("invalid prospective action intent")
         prospective = {"action_intent": action_intent} if action_intent is not None else {}
         working_set, task_digest = _project(self._root, budget=budget, protected_budget=protected_budget, **prospective)
-        request = _make_input(self._instructions, working_set, self._history[keep_from:])
+        request = _make_input(self._instructions, working_set, messages)
+        if self._event_mode:
+            # A v1 text transport must never silently receive typed tool events.
+            request["formatVersion"] = 2
         size = len(_bytes(request))
         if size > max_request_bytes:
             raise HostContextError("new input exceeds byte budget; no truncation or replacement")
@@ -222,10 +297,17 @@ class HostContextAdapter:
                 "previousInputFingerprint": fingerprint(self._active) if self._active is not None else None,
                 "requestFingerprint": fingerprint(request),
                 "parameters": {"keep_from": keep_from, "budget": budget, "protected_budget": protected_budget,
-                               "max_request_bytes": max_request_bytes, **prospective},
+                               "max_request_bytes": max_request_bytes, **prospective,
+                               **({"tool_summaries": tool_summaries} if tool_summaries is not None else {})},
                 "volumes": {"fullTranscriptInputBytes": full_size, "candidateInputBytes": size,
                             "utf8BytesSaved": full_size - size, "basis": "canonical-neutral-json-not-model-tokens"},
                 "changesHostContext": False, "actualModelUsage": None, "request": request}
+        if self._event_mode:
+            summary_count = len(tool_summaries or [])
+            plan["eventProjection"] = {"summarizedGroups": summary_count,
+                                       "summarizedOriginalEvents": len(self._history) - keep_from - len(messages) + summary_count,
+                                       "projectedEvents": len(messages),
+                                       "recovery": "host-transcript"}
         return {**plan, "planFingerprint": fingerprint(plan)}
 
     def replace(self, plan: dict[str, Any], *, approval: dict[str, Any],
@@ -252,7 +334,7 @@ class HostContextAdapter:
                 raise HostContextError("stale or foreign host context plan; prepare again")
             params = plan.get("parameters")
             required = {"keep_from", "budget", "protected_budget", "max_request_bytes"}
-            if not isinstance(params, dict) or not required <= set(params) <= required | {"action_intent"}:
+            if not isinstance(params, dict) or not required <= set(params) <= required | {"action_intent", "tool_summaries"}:
                 raise HostContextError("invalid plan parameters")
             reason = approval.get("reason") if isinstance(approval, dict) else None
             if (not isinstance(approval, dict) or approval.get("planFingerprint") != plan.get("planFingerprint")
@@ -296,6 +378,7 @@ class HostContextAdapter:
                     "excludedMessages": fresh["excludedMessages"], "retainedMessages": fresh["retainedMessages"],
                     "approval": {"scopeCurrent": True, "historyRetained": True, "reason": reason},
                     "volumes": fresh["volumes"], "delivery": delivery,
+                    **({"eventProjection": fresh["eventProjection"]} if self._event_mode else {}),
                     "hostReplacementBasis": "reference-adapter-local-complete-input-not-provider-context"}
         finally:
             self._busy = False
