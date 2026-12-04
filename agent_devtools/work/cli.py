@@ -456,6 +456,22 @@ def main_verify(root: Path, args: argparse.Namespace) -> int:
         return 1
     return 0
 
+def _add_compact_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--summary", dest="compact_summary", help="optional author-written semantic summary")
+    parser.add_argument("--constraint", dest="compact_constraints", action="append", default=[])
+    parser.add_argument("--exception", dest="compact_exceptions", action="append", default=[])
+
+
+def _compact_arguments(args: argparse.Namespace) -> dict | None:
+    from .knowledge_compact import compact_fields
+    try:
+        return compact_fields(getattr(args, "compact_summary", None),
+                              getattr(args, "compact_constraints", ()),
+                              getattr(args, "compact_exceptions", ())) or None
+    except ValueError as exc:
+        raise TaskStateError(str(exc)) from exc
+
+
 def configure_cognition_parser(parser: argparse.ArgumentParser) -> None:
     sub = parser.add_subparsers(dest="cognition_command", required=True)
     for name in ("observation", "decision", "finding", "assumption", "requirement", "open-question", "evidence", "blocker"):
@@ -466,6 +482,8 @@ def configure_cognition_parser(parser: argparse.ArgumentParser) -> None:
         cmd.add_argument("--from-file", type=Path, help="read UTF-8 semantic text from a file; relative paths resolve from the project root")
         if name != "blocker":
             cmd.add_argument("--subject", help="optional durable-knowledge subject for reusable/durable classification")
+        if name not in {"blocker", "observation"}:
+            _add_compact_arguments(cmd)
         cmd.add_argument("--json", action="store_true", dest="json_output")
     batch = sub.add_parser("batch", help="record multiple typed semantic events from one UTF-8 JSON array")
     batch_source = batch.add_mutually_exclusive_group(required=True)
@@ -606,6 +624,15 @@ def _read_cognition_batch(root: Path, args: argparse.Namespace) -> list[dict]:
         if kind == "blocker" and subject:
             raise TaskStateError(f"cognition batch item {index}: blocker does not accept subject")
         source = str(raw_item.get("source") or "cognition.batch").strip() or "cognition.batch"
+        compact = None
+        if "compactKnowledge" in raw_item:
+            from .knowledge_compact import validate_compact
+            if not subject or kind in {"blocker", "observation"}:
+                raise TaskStateError(f"cognition batch item {index}: compact knowledge requires promotable subject")
+            try:
+                compact = validate_compact(raw_item["compactKnowledge"])
+            except ValueError as exc:
+                raise TaskStateError(f"cognition batch item {index}: {exc}") from exc
         if kind != "observation":
             _arg_name, state_key = _COGNITION_BATCH_STATE[kind]
             dedupe_key = (state_key, text)
@@ -620,6 +647,7 @@ def _read_cognition_batch(root: Path, args: argparse.Namespace) -> list[dict]:
             "text": text,
             "subject": subject,
             "source": source,
+            "compact": compact,
         })
     return normalized
 
@@ -653,6 +681,8 @@ def _record_cognition_batch(root: Path, args: argparse.Namespace) -> dict:
             kwargs = {arg_name: [text], "semantic_source": source}
             if subject and kind != "blocker":
                 kwargs["semantic_subjects"] = {state_key: subject}
+            if item.get("compact") is not None:
+                kwargs["semantic_compact"] = item["compact"]
             before_events = int(journal_status(root, task_id)["events"])
             state = update_task(root, **kwargs)
             status = journal_status(root, task_id)
@@ -968,6 +998,9 @@ def main_cognition(root: Path, args: argparse.Namespace) -> int:
                 kwargs["resolve_blockers"] = [semantic_text]
             if subject and subject_key:
                 kwargs["semantic_subjects"] = {subject_key: subject}
+            compact = _compact_arguments(args)
+            if compact is not None:
+                kwargs["semantic_compact"] = compact
             state = update_task(root, **kwargs)
     except (TaskStateError, SemanticJournalError, KnowledgeError, VerificationError) as exc:
         print(f"agent cognition: {exc}")
@@ -1457,6 +1490,7 @@ def configure_knowledge_parser(parser: argparse.ArgumentParser) -> None:
     promote.add_argument("--agent-environment", help="optional agent environment label; defaults to AGENT_DEVTOOLS_AGENT_ENVIRONMENT")
     promote.add_argument("--workstation", help="optional workstation label; defaults to AGENT_DEVTOOLS_WORKSTATION")
     promote.add_argument("--source", action="append", default=[], help="tracked research source id supporting this knowledge")
+    _add_compact_arguments(promote)
     promote.add_argument("--json", action="store_true", dest="json_output")
 
     remember = sub.add_parser("remember", help="promote one subject-bearing semantic journal event by event id")
@@ -1464,6 +1498,7 @@ def configure_knowledge_parser(parser: argparse.ArgumentParser) -> None:
     remember.add_argument("--scope", action="append", default=[], help="durable scope; defaults to captured event scope, then current task scope")
     remember.add_argument("--confidence", choices=("low", "medium", "high"))
     remember.add_argument("--evidence-ref", action="append", default=[])
+    _add_compact_arguments(remember)
     remember.add_argument("--json", action="store_true", dest="json_output")
 
     lifecycle = sub.add_parser("lifecycle", help="mark one durable record active, historical or rejected")
@@ -1510,6 +1545,7 @@ def main_knowledge(root: Path, args: argparse.Namespace) -> int:
                 scope=args.scope,
                 confidence=args.confidence,
                 evidence_refs=args.evidence_ref,
+                compact=_compact_arguments(args),
             )
             payload = {"status": "promoted", "record": record, "knowledgeWarnings": warnings}
         elif args.knowledge_command == "remember":
@@ -1519,6 +1555,7 @@ def main_knowledge(root: Path, args: argparse.Namespace) -> int:
                 scope=args.scope,
                 confidence=args.confidence,
                 evidence_refs=args.evidence_ref,
+                compact=_compact_arguments(args),
             )
             payload = {"status": "remembered", "record": record}
         elif args.knowledge_command == "lifecycle":

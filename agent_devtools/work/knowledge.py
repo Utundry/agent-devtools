@@ -9,6 +9,7 @@ from typing import Any, Iterable
 
 from agent_devtools.core.io import atomic_json_write
 from .scope_provenance import ORIGINS, resolve_scope
+from .knowledge_compact import KEY as COMPACT_KEY, validate_compact
 from .state import load_task_state, utc_now
 
 KNOWLEDGE_FORMAT = "agent-devtools-project-knowledge"
@@ -138,6 +139,11 @@ def validate_record(payload: Any) -> dict[str, Any]:
         if not isinstance(value, list):
             raise KnowledgeError(f"knowledge {key} must be an array")
         clean[key] = _strings(str(item) for item in value)
+    if COMPACT_KEY in clean:
+        try:
+            validate_compact(clean[COMPACT_KEY])
+        except ValueError as exc:
+            raise KnowledgeError(str(exc)) from exc
     if "scopeProvenance" in clean:
         provenance = clean["scopeProvenance"]
         if (not isinstance(provenance, dict) or provenance.get("origin") not in ORIGINS
@@ -244,6 +250,7 @@ def promote(
     confidence: str | None = None,
     evidence_refs: Iterable[str] = (),
     _event_id: str | None = None,
+    compact: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     kind = kind.strip()
     if kind not in _ALLOWED_KINDS or kind == "source":
@@ -281,6 +288,15 @@ def promote(
     if _event_id is not None and event is None:
         raise KnowledgeError("cannot recover the selected source event")
     scope_values, scope_provenance = resolve_scope(scope, state, event)
+    if compact is None and event is not None:
+        metadata = event.get("metadata")
+        if isinstance(metadata, dict):
+            compact = metadata.get(COMPACT_KEY)
+    if compact is not None:
+        try:
+            compact = validate_compact(compact)
+        except ValueError as exc:
+            raise KnowledgeError(str(exc)) from exc
     evidence_values = _strings(evidence_refs)
     lifecycle = effective_lifecycle_statuses(existing_records)
     if not supersedes_ids:
@@ -294,6 +310,8 @@ def promote(
                     and item.get("scope", []) == scope_values
                     and item.get("evidenceRefs", []) == evidence_values
                     and item.get("confidence") == confidence_value):
+                if compact is not None and item.get(COMPACT_KEY) != compact:
+                    raise KnowledgeError("compact knowledge changed; use explicit supersession")
                 return item
     record_id = uuid.uuid4().hex
     now = utc_now()
@@ -338,6 +356,8 @@ def promote(
     }
     if created_by:
         record["createdBy"] = created_by
+    if compact is not None:
+        record[COMPACT_KEY] = compact
     path = _record_path(root, kind, record_id)
     atomic_json_write(path, record)
     return validate_record(record)
@@ -350,6 +370,7 @@ def remember(
     scope: Iterable[str] = (),
     confidence: str | None = None,
     evidence_refs: Iterable[str] = (),
+    compact: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     state = load_task_state(root)
     if state is None:
@@ -377,6 +398,7 @@ def remember(
         confidence=confidence,
         evidence_refs=evidence_refs,
         _event_id=event_id,
+        compact=compact,
     )
 
 

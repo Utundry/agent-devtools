@@ -13,6 +13,7 @@ from agent_devtools.core.io import atomic_json_write
 from agent_devtools.core.workspace import default_work_root
 from .context_accounting import account_projection, accounting_status, empty_accounting, record_accounting
 from .knowledge import effective_lifecycle_statuses, effective_statuses, explain, load_records
+from .knowledge_compact import compact_cue, qualifiers
 from .relevance_shadow import record_shadow
 from .relevance_preference import prepare_relevance, prefer_candidates
 from .semantic_closeout import semantic_checkpoint
@@ -364,13 +365,12 @@ def _possibly_related(
 
 def _related_cue(item: dict[str, Any]) -> dict[str, Any]:
     record = item["record"]
-    statement = str(record.get("statement") or "")
     return {
         "id": record["id"],
         "kind": record["kind"],
         "subject": record["subject"],
         "reason": list(item["reason"]),
-        "summary": statement if len(statement) <= 120 else statement[:117].rstrip() + "...",
+        **compact_cue(record, 120),
         "expandRef": f"knowledge:{record['id']}",
         "mode": "related-cue",
     }
@@ -417,8 +417,9 @@ def _cue(item: dict[str, Any], *, full: bool) -> dict[str, Any]:
         base["statement"] = statement
         base["evidenceRefs"] = list(record.get("evidenceRefs", []))
         base["sourceRefs"] = list(record.get("sourceRefs", []))
+        base.update(qualifiers(record))
     else:
-        base["summary"] = statement if len(statement) <= 180 else statement[:177].rstrip() + "..."
+        base.update(compact_cue(record, 180))
     return base
 
 

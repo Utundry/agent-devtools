@@ -306,6 +306,7 @@ def update_task(
     next_step: str | None = None,
     semantic_subjects: dict[str, str] | None = None,
     semantic_source: str = "task.update",
+    semantic_compact: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     state = load_task_state(root)
     if state is None:
@@ -376,6 +377,15 @@ def update_task(
     if next_step is not None:
         state["nextStep"] = next_step.strip()
     state["updatedAtUtc"] = utc_now()
+    if semantic_compact is not None:
+        from .knowledge_compact import validate_compact
+        if (len(new_events) != 1 or not new_events[0][2]
+                or new_events[0][0] not in {"decision", "finding", "assumption", "requirement", "question", "evidence"}):
+            raise TaskStateError("compact knowledge requires exactly one new subject-bearing promotable event")
+        try:
+            semantic_compact = validate_compact(semantic_compact)
+        except ValueError as exc:
+            raise TaskStateError(str(exc)) from exc
     previous_state = load_task_state(root)
     atomic_json_write(task_state_path(root), state)
     event_source = str(semantic_source or "task.update").strip() or "task.update"
@@ -384,6 +394,8 @@ def update_task(
          "metadata": {"source": event_source, "taskScope": list(state.get("scope", []))}}
         for kind, text, subject in new_events
     ]
+    if semantic_compact is not None:
+        journal_events[0]["metadata"]["compactKnowledge"] = semantic_compact
     if resolved:
         previous_blockers = set((previous_state or {}).get("blockers", []))
         for item in sorted(resolved & previous_blockers):

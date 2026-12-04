@@ -26,6 +26,8 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     prepare.add_argument("--json", action="store_true", dest="json_output")
     prepare.add_argument("--delta-from", type=Path, default=None,
                          help="explicit baseline projection JSON; requires --json")
+    prepare.add_argument("--since", help="explicit retained Agent View handle")
+    prepare.add_argument("--details", action="store_true", help="show retrieval diagnostics instead of Agent View")
     current = sub.add_parser("current", help="show the structured current-task and operational projection without knowledge retrieval")
     current.add_argument("--stage", choices=context_stage_choices(), default=None)
     current.add_argument("--json", action="store_true", dest="json_output")
@@ -145,6 +147,12 @@ def main(root: Path, args: argparse.Namespace) -> int:
             return 0
         if args.context_command == "prepare":
             delta_from = getattr(args, "delta_from", None)
+            since = getattr(args, "since", None)
+            details = bool(getattr(args, "details", False))
+            if since is not None and (args.json_output or delta_from is not None or details):
+                raise ContextProjectionError("--since is for Agent View, not --json, --delta-from or --details")
+            if details and args.json_output:
+                raise ContextProjectionError("--details and --json are separate views")
             baseline = None
             if delta_from is not None:
                 if not args.json_output:
@@ -171,6 +179,10 @@ def main(root: Path, args: argparse.Namespace) -> int:
                 print(json.dumps(build_delta(baseline, payload), ensure_ascii=False, separators=(",", ":")))
             elif args.json_output:
                 print(json.dumps(payload, ensure_ascii=False, indent=2))
+            elif not details:
+                from agent_devtools.work.agent_context_view import render_context
+                from agent_devtools.work.context_projection import usage_path
+                print(render_context(root, usage_path(root), payload, since=since))
             else:
                 task = payload.get("task") or {}
                 operational = payload.get("operational") or {}
@@ -184,14 +196,16 @@ def main(root: Path, args: argparse.Namespace) -> int:
                 if operational.get("requiredBeforeNextStage"):
                     print("required: " + "; ".join(operational["requiredBeforeNextStage"]))
                 print(f"next safe action: {operational.get('nextSafeAction')}")
-                for item in payload.get("knowledge", []):
-                    text = item.get("statement") or item.get("summary") or ""
-                    print(
-                        f"  {item['id']} [{item['mode']}] {item['kind']} score={item['score']} · "
-                        f"{item['subject']} · {text}"
-                    )
-                    print("    why: " + "; ".join(item.get("reason", [])))
-                    print(f"    expand: {item['expandRef']}")
+                from agent_devtools.work.agent_context_view import render_item
+                for section in ("knowledge", "possiblyRelated"):
+                    if section == "possiblyRelated" and payload.get(section):
+                        print("possibly related:")
+                    for item in payload.get(section, []):
+                        print(render_item(item))
+                        if "score" in item:
+                            print(f"    score={item['score']}")
+                        print("    why: " + "; ".join(item.get("reason", [])))
+                        print(f"    expand: {item['expandRef']}")
             return 0
         if args.context_command == "current":
             payload = current_context(root, stage=args.stage)
