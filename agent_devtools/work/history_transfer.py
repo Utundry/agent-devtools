@@ -1,0 +1,199 @@
+"""Bounded logical transfer of the canonical journal, not of its SQLite file.
+
+Sequence numbers are part of existing event references. Preserve them exactly;
+merge only prefix-compatible histories. Never execute SQL from an archive.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import zipfile
+from contextlib import closing, contextmanager
+from pathlib import Path
+from typing import Any
+
+from .journal import ALLOWED_KINDS, _connect, journal_path
+from .task_history import TaskHistoryError, _decode, _schema, archive_in_transaction, valid_digest, valid_id
+
+MEMBER = "semantic-history.json"
+MAX_BYTES = 8 * 1024 * 1024
+MAX_ROWS = 50_000
+FORMAT = "agent-devtools-semantic-history-transfer"
+_TABLES = {
+    "events": ("semantic_events", ("seq", "id", "task_id", "kind", "text", "subject", "metadata_json", "created_at_utc")),
+    "snapshots": ("task_boundary_snapshots", ("seq", "task_id", "digest", "body", "reason", "captured_at_utc")),
+}
+
+
+class HistoryTransferError(RuntimeError):
+    pass
+
+
+def _json(value: Any) -> bytes:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
+def _validate(payload: Any) -> dict[str, Any]:
+    if (not isinstance(payload, dict) or set(payload) != {"format", "formatVersion", *_TABLES}
+            or payload["format"] != FORMAT or type(payload["formatVersion"]) is not int
+            or payload["formatVersion"] != 1):
+        raise HistoryTransferError("unsupported semantic history format/version")
+    count = 0
+    for name, (_, columns) in _TABLES.items():
+        rows = payload[name]
+        if not isinstance(rows, list):
+            raise HistoryTransferError(f"invalid history {name}")
+        count += len(rows)
+        if count > MAX_ROWS:
+            raise HistoryTransferError("semantic history exceeds row limit; no truncation")
+        previous = 0
+        seen = set()
+        for row in rows:
+            if (not isinstance(row, list) or len(row) != len(columns)
+                    or type(row[0]) is not int or not previous < row[0] <= 2**63 - 1
+                    or not all(isinstance(v, str) for v in row[1:])):
+                raise HistoryTransferError(f"invalid or unordered {name} row")
+            previous = row[0]
+            if name == "events":
+                _, ident, task, kind, text, subject, raw, stamp = row
+                if not valid_id(ident) or not valid_id(task) or kind not in ALLOWED_KINDS or not text.strip() or not stamp:
+                    raise HistoryTransferError("invalid semantic event identity/content")
+                metadata = json.loads(raw)
+                if not isinstance(metadata, dict) or metadata.get("invalidMetadata") is True:
+                    raise HistoryTransferError("invalid semantic event metadata")
+                _json(metadata)  # Reject NaN and non-UTF-8 values before transfer.
+                key = ident
+            else:
+                _, task, digest, body, reason, stamp = row
+                if not valid_id(task) or not valid_digest(digest) or reason not in {"replace", "clear"} or not stamp:
+                    raise HistoryTransferError("invalid task snapshot identity/content")
+                _decode(task, digest, body)
+                key = (task, digest)
+            if key in seen:
+                raise HistoryTransferError(f"duplicate {name} identity")
+            seen.add(key)
+    return payload
+
+
+def decode_history(data: bytes) -> dict[str, Any]:
+    if len(data) > MAX_BYTES:
+        raise HistoryTransferError("semantic history exceeds 8 MiB; no truncation")
+    try:
+        return _validate(json.loads(data.decode("utf-8")))
+    except (ValueError, TypeError, RuntimeError, OverflowError) as exc:
+        raise HistoryTransferError(f"invalid semantic history: {exc}") from exc
+
+
+def _read_rows(conn: sqlite3.Connection) -> dict[str, Any]:
+    payload = {"format": FORMAT, "formatVersion": 1, "events": [], "snapshots": []}
+    size = 0
+    count = 0
+    for name, (table, columns) in _TABLES.items():
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+            continue
+        for row in conn.execute(f"SELECT {','.join(columns)} FROM {table} ORDER BY seq"):
+            item = list(row)
+            size += len(_json(item)) + 1
+            count += 1
+            if size > MAX_BYTES or count > MAX_ROWS:
+                raise HistoryTransferError("semantic history exceeds transfer limit; no truncation")
+            payload[name].append(item)
+    return payload
+
+
+def export_history(root: Path) -> bytes:
+    """One read transaction covers both tables, including committed WAL content."""
+    try:
+        path = journal_path(root)
+        if path.exists() and not path.is_file():
+            raise HistoryTransferError("semantic journal path is not a file")
+        if not path.is_file():
+            payload = {"format": FORMAT, "formatVersion": 1, "events": [], "snapshots": []}
+        else:
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as conn:
+                conn.execute("BEGIN")
+                payload = _read_rows(conn)
+        data = _json(payload)
+        decode_history(data)
+        return data
+    except (OSError, sqlite3.Error, ValueError, TypeError, RuntimeError) as exc:
+        raise HistoryTransferError(f"cannot export semantic history: {exc}") from exc
+
+
+def history_summary(payload: dict[str, Any]) -> dict[str, Any]:
+    return {"status": "included", "events": len(payload["events"]), "taskSnapshots": len(payload["snapshots"])}
+
+
+@contextmanager
+def merge_history(root: Path, data: bytes, *, preserve_outgoing: bool = False):
+    """Preflight and stage additions before the existing filesystem restore.
+
+    Journal changes roll back on restore failure. The filesystem restore itself
+    has its existing semantics, not an atomic transaction with SQLite. The caller
+    must not replace the journal files during this transaction.
+    """
+    incoming = decode_history(data)
+    counts = {"status": "merged", "eventsAdded": 0, "taskSnapshotsAdded": 0}
+    from .state import TaskStateError, load_task_state
+    try:
+        outgoing = load_task_state(root) if preserve_outgoing else None
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise HistoryTransferError(f"cannot preserve outgoing task: {exc}") from exc
+    if not incoming["events"] and not incoming["snapshots"] and outgoing is None:
+        # No new state, no journal creation. Do not claim destination is complete.
+        yield counts
+        return
+    try:
+        with closing(_connect(root)) as conn:
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                _schema(conn)
+                local = _validate(_read_rows(conn))
+                for name, (table, columns) in _TABLES.items():
+                    before, source = local[name], incoming[name]
+                    common = min(len(before), len(source))
+                    if before[:common] != source[:common]:
+                        raise HistoryTransferError(f"divergent semantic history ({name}); restore into a compatible workspace; --force does not override history")
+                    suffix = source[common:] if len(source) > common else []
+                    conn.executemany(f"INSERT INTO {table} ({','.join(columns)}) VALUES ({','.join('?' for _ in columns)})", suffix)
+                    counts["eventsAdded" if name == "events" else "taskSnapshotsAdded"] = len(suffix)
+                if outgoing is not None:
+                    counts["outgoingTaskReference"] = archive_in_transaction(conn, outgoing, reason="replace")
+                yield counts
+    except (sqlite3.Error, OSError, ValueError, TypeError, TaskHistoryError, TaskStateError) as exc:
+        raise HistoryTransferError(f"semantic history merge failed: {exc}; check restore state before retrying") from exc
+
+
+def guard_preservation(root: Path, path: Path) -> None:
+    """Reject inner artifacts that would bypass the logical journal merge.
+
+    Check normalized payload paths and checkpoint deletions before staging SQL.
+    The existing restore verifies the inner manifest before writing any files;
+    do not hash the entire inner artifact twice just for this path guard.
+    """
+    from agent_devtools.core.archive import (
+        _safe_name, _validate_infos, read_metadata, MAX_ARCHIVE_ENTRIES,
+        MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_TOTAL_BYTES,
+    )
+    db = journal_path(root).resolve()
+    reserved = {db, *(Path(str(db) + suffix).resolve() for suffix in ("-wal", "-shm", "-journal"))}
+    def check(rel: str) -> None:
+        if (root / rel).resolve() in reserved:
+            raise HistoryTransferError("preservation contains semantic journal files; use logical handoff transfer instead")
+    try:
+        with zipfile.ZipFile(path, "r") as archive:
+            infos = _validate_infos(archive.infolist(), max_entries=MAX_ARCHIVE_ENTRIES,
+                                    max_entry_bytes=MAX_ARCHIVE_ENTRY_BYTES, max_total_bytes=MAX_ARCHIVE_TOTAL_BYTES)
+            members = {_safe_name(info.filename): info for info in infos}
+            for name in members:
+                if name.startswith(("files/", "artifacts/")):
+                    check(name.split("/", 1)[1])
+            if "checkpoint.json" in members:
+                meta = json.loads(read_metadata(archive, members["checkpoint.json"]))
+                if not isinstance(meta, dict) or not isinstance(meta.get("deleted", []), list):
+                    raise HistoryTransferError("invalid checkpoint deletion metadata")
+                for row in meta.get("deleted", []):
+                    if isinstance(row, dict) and isinstance(row.get("path"), str):
+                        check(row["path"])
+    except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as exc:
+        raise HistoryTransferError(f"cannot validate journal-safe preservation: {exc}") from exc

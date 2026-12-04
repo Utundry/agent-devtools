@@ -909,6 +909,8 @@ def main_cognition(root: Path, args: argparse.Namespace) -> int:
                     "beforeRequired": len(before["requiredPromotions"]),
                     "promoted": [record["id"] for record in promoted],
                 }
+            from .context_recovery import boundary_receipt
+            payload["contextRecovery"] = boundary_receipt(root)
             payload["guidance"] = {
                 "requiredAction": bool(payload["requiredPromotions"]),
                 "advisoryOnly": bool(payload["advisoryCandidates"]) and not bool(payload["requiredPromotions"]),
@@ -1049,6 +1051,7 @@ def configure_begin_parser(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--budget", type=int, default=1400)
     parser.add_argument("--no-context", action="store_true")
+    parser.add_argument("--recover-context", action="store_true", help="explicitly rebuild experimental protected working set after context loss")
     parser.add_argument("--json", action="store_true", dest="json_output")
 
 
@@ -1061,6 +1064,9 @@ def main_begin(root: Path, args: argparse.Namespace) -> int:
                 f"profile is already {current_profile.profile_id}; do not change it through begin. "
                 "Use bootstrap/profile only when project intent itself changes."
             )
+        recover_context = bool(getattr(args, "recover_context", False))
+        if recover_context and args.no_context:
+            raise WorkEntryError("--recover-context cannot be combined with --no-context")
         entry = enter_work(
             root,
             goal=args.goal,
@@ -1077,7 +1083,16 @@ def main_begin(root: Path, args: argparse.Namespace) -> int:
         )
         task = entry.get("task") if isinstance(entry.get("task"), dict) else {}
         projection = None
-        if not args.no_context:
+        recovered_context = None
+        transferred_history = (entry.get("handoff") or {}).get("semanticHistory") or {}
+        if recover_context:
+            if entry.get("action") == "handoff-resumed" and transferred_history.get("status") != "merged":
+                recovered_context = {"format": "agent-devtools-context-sanitation", "formatVersion": 1,
+                                     "status": "blocked", "changesHostContext": False,
+                                     "errors": ["legacy handoff did not establish semantic history coverage; recover missing context separately"]}
+            else:
+                recovered_context = prepare_context(root, budget=args.budget, sanitation={"include_preview": True})
+        elif not args.no_context:
             projection = prepare_context(
                 root,
                 task=str(task.get("goal") or args.goal or "").strip() or None,
@@ -1094,6 +1109,9 @@ def main_begin(root: Path, args: argparse.Namespace) -> int:
             "projectStateAuthoritative": True,
             "canonicalRecoveryCommand": "agent begin",
         }
+        if not args.no_context:
+            from .context_recovery import boundary_receipt
+            recovery["receipt"] = boundary_receipt(root, inspect_pending=recovered_context is None)
         normal_commands = ["agent cognition"]
         if current_profile.profile_id == "research":
             normal_commands.append("agent verify research")
@@ -1130,6 +1148,8 @@ def main_begin(root: Path, args: argparse.Namespace) -> int:
             "recovery": recovery,
             "normalSurface": normal_surface,
         }
+        if recovered_context is not None:
+            payload["recoveredContext"] = recovered_context
     except (TaskStateError, WorkEntryError, KnowledgeError, ContextProjectionError) as exc:
         print(f"agent begin: {exc}", file=sys.stderr)
         return 2
@@ -1176,7 +1196,17 @@ def main_begin(root: Path, args: argparse.Namespace) -> int:
         print("  normal surface: " + " -> ".join(payload["normalSurface"]["commands"]))
         print("  advanced primitives are not routine: " + ", ".join(payload["normalSurface"]["advancedPrimitives"]))
         print("  canonical routine: work -> checkpoint -> complete")
-    return 0
+    if not args.json_output:
+        receipt = payload["recovery"].get("receipt") or {}
+        if transferred_history.get("status") == "not-included-legacy":
+            print("  recovery: legacy handoff did not include semantic history")
+        if receipt.get("pendingTaskBoundaries"):
+            print(f"  recovery: {receipt['pendingTaskBoundaries']} archived task(s) have pending work; context sanitize --preview")
+        elif receipt.get("status") == "unavailable" and receipt.get("reason") != "no valid current task":
+            print(f"  recovery: unavailable ({receipt.get('reason')}); do not assume context is complete")
+        if recovered_context is not None:
+            print(json.dumps(recovered_context, ensure_ascii=False, separators=(",", ":")))
+    return 2 if recovered_context is not None and recovered_context.get("status") != "ok" else 0
 
 
 def configure_work_parser(parser: argparse.ArgumentParser) -> None:
@@ -1388,6 +1418,8 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             atomic_json_write(task_state_path(root), task)
             payload["task"] = task
             payload["completionReview"] = review
+            from .context_recovery import boundary_receipt
+            payload["contextRecovery"] = boundary_receipt(root)
         elif args.work_command == "finish":
             payload = complete_work(root, summary=args.summary, run_verification=False)
             payload["format"] = "agent-devtools-work-finish"

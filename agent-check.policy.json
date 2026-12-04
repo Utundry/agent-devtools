@@ -94,7 +94,8 @@
         "agent_devtools/work/source_snapshot.py",
         "agent_devtools/work/sources.py",
         "agent_devtools/work/state.py",
-        "agent_devtools/work/task_history.py"
+        "agent_devtools/work/task_history.py",
+        "agent_devtools/work/history_transfer.py"
       ],
       "impact": [
         "core"
@@ -107,6 +108,7 @@
         "agent_devtools/work/context_accounting.py",
         "agent_devtools/work/context_projection.py",
         "agent_devtools/work/context_sanitation.py",
+        "agent_devtools/work/context_recovery.py",
         "agent_devtools/work/context_units.py",
         "agent_devtools/work/knowledge_compact.py",
         "agent_devtools/work/projection_delta.py",

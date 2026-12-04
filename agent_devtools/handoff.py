@@ -23,9 +23,13 @@ from agent_devtools.preserve import (
     restore_preservation,
 )
 from agent_devtools.work.brief import build_brief, render_brief
+from agent_devtools.work.history_transfer import (
+    MEMBER as HISTORY_MEMBER, HistoryTransferError, decode_history, export_history,
+    guard_preservation, history_summary, merge_history,
+)
 
 HANDOFF_FORMAT = "agent-devtools-handoff"
-HANDOFF_VERSION = 1
+HANDOFF_VERSION = 2
 
 
 class HandoffError(RuntimeError):
@@ -77,7 +81,9 @@ def create_handoff(
     preservation_path = Path(preservation_temp.name) / "preservation.zip"
     try:
         preservation = create_preservation(root, out=preservation_path, include=include, max_bytes=max_bytes)
-    except PreserveError as exc:
+        guard_preservation(root, preservation_path)
+        history = export_history(root)
+    except (PreserveError, HistoryTransferError) as exc:
         preservation_temp.cleanup()
         raise HandoffError(str(exc)) from exc
 
@@ -99,6 +105,7 @@ def create_handoff(
         "preservationSha256": sha256_file(preservation_path),
         "briefIncluded": True,
         "preservationIncluded": True,
+        "semanticHistory": history_summary(decode_history(history)),
     }
 
     payloads = {
@@ -111,11 +118,13 @@ def create_handoff(
         "brief.txt": (render_brief(brief) + "\n").encode("utf-8"),
         "HANDOFF.txt": (
             "AGENT DEVTOOLS HANDOFF\n\n"
-            "This bundle contains a profile-aware preservation artifact and a resume briefing.\n"
+            "This bundle contains a profile-aware preservation artifact, semantic history and a resume briefing.\n"
+            "Use a runtime supporting handoff format v2; history may contain sensitive project notes.\n"
             "With Agent DevTools installed in the target workspace, run:\n\n"
             "  python devtools/agent/agent.py handoff resume <this-file>\n"
         ).encode("utf-8"),
     }
+    payloads[HISTORY_MEMBER] = history
     payloads["MANIFEST.sha256"] = _manifest(
         {**{name: _sha(data) for name, data in payloads.items()}, "preservation.zip": sha256_file(preservation_path)}
     )
@@ -147,6 +156,7 @@ def create_handoff(
         "workingStateFingerprint": handoff["workingStateFingerprint"],
         "preservationSha256": handoff["preservationSha256"],
         "brief": brief,
+        "semanticHistory": handoff["semanticHistory"],
     }
 
 
@@ -162,17 +172,27 @@ def _read_handoff(path: Path):
             meta = json.loads(payloads["handoff.json"].decode("utf-8"))
             brief = json.loads(payloads["brief.json"].decode("utf-8"))
             if (not isinstance(meta, dict) or meta.get("format") != HANDOFF_FORMAT
-                    or int(meta.get("formatVersion") or 0) != HANDOFF_VERSION):
+                    or type(meta.get("formatVersion")) is not int
+                    or meta["formatVersion"] not in {1, HANDOFF_VERSION}):
                 raise HandoffError("unsupported handoff format/version")
             if not isinstance(brief, dict):
                 raise HandoffError("handoff brief must be a JSON object")
             if expected["preservation.zip"] != meta.get("preservationSha256"):
                 raise HandoffError("handoff preservation hash does not match metadata")
+            if ((HISTORY_MEMBER in members) != ("semanticHistory" in meta)
+                    or (meta["formatVersion"] == HANDOFF_VERSION) != (HISTORY_MEMBER in members)):
+                raise HandoffError("handoff semantic history member/metadata mismatch")
+            if HISTORY_MEMBER in members:
+                history = read_metadata(archive, members[HISTORY_MEMBER])
+                summary = history_summary(decode_history(history))
+                if meta["semanticHistory"] != summary:
+                    raise HandoffError("handoff semantic history counts do not match metadata")
+                payloads[HISTORY_MEMBER] = history
             preserved = Path(td) / "preservation.zip"
             with archive.open(members["preservation.zip"]) as source, preserved.open("wb") as sink:
                 shutil.copyfileobj(source, sink, length=1024 * 1024)
             yield meta, payloads, preserved
-    except (ArchiveSafetyError, ValueError, UnicodeDecodeError) as exc:
+    except (ArchiveSafetyError, HistoryTransferError, ValueError, UnicodeDecodeError) as exc:
         raise HandoffError(str(exc)) from exc
 
 
@@ -197,6 +217,7 @@ def inspect_handoff(path: Path) -> dict[str, Any]:
         "kind": meta.get("preservationKind"),
         "workingStateFingerprint": meta.get("workingStateFingerprint"),
         "preservation": preservation,
+        "semanticHistory": meta.get("semanticHistory", {"status": "not-included-legacy"}),
         "brief": json.loads(payloads["brief.json"].decode("utf-8")),
     }
 
@@ -215,8 +236,14 @@ def resume_handoff(
     destination = (target or root).expanduser().resolve()
     with _read_handoff(path) as (meta, payloads, preserved):
         try:
-            restored = restore_preservation(destination, preserved, target=destination, force=force)
-        except PreserveError as exc:
+            if HISTORY_MEMBER in payloads:
+                guard_preservation(destination, preserved)
+                with merge_history(destination, payloads[HISTORY_MEMBER], preserve_outgoing=force) as history_result:
+                    restored = restore_preservation(destination, preserved, target=destination, force=force)
+            else:
+                history_result = {"status": "not-included-legacy"}
+                restored = restore_preservation(destination, preserved, target=destination, force=force)
+        except (PreserveError, HistoryTransferError) as exc:
             raise HandoffError(str(exc)) from exc
 
     fresh = build_brief(
@@ -231,6 +258,7 @@ def resume_handoff(
         "target": str(destination),
         "kind": meta.get("preservationKind"),
         "restored": restored,
+        "semanticHistory": history_result,
         "originalWorkingStateFingerprint": meta.get("workingStateFingerprint"),
         "currentWorkingStateFingerprint": fresh.get("workingStateFingerprint"),
         "brief": fresh,

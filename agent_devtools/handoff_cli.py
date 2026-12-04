@@ -88,4 +88,9 @@ def main(root: Path, args: argparse.Namespace) -> int:
     else:
         print(f"PASS: handoff resume · {payload['kind']} -> {payload['target']}")
         print(payload["briefText"])
+        history = payload.get("semanticHistory") or {}
+        if history.get("status") == "not-included-legacy":
+            print("  semantic history: not included in legacy handoff; recover missing context separately")
+        elif history.get("status") == "merged":
+            print(f"  semantic history: +{history['eventsAdded']} events, +{history['taskSnapshotsAdded']} task snapshots")
     return 0

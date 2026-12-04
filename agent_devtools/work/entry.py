@@ -114,6 +114,7 @@ def enter_work(
                 "kind": resumed.get("kind"),
                 "originalWorkingStateFingerprint": resumed.get("originalWorkingStateFingerprint"),
                 "currentWorkingStateFingerprint": resumed.get("currentWorkingStateFingerprint"),
+                "semanticHistory": resumed.get("semanticHistory"),
             },
         }
 

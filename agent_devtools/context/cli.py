@@ -50,6 +50,9 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     unit = sub.add_parser("unit", help="resolve a typed context unit reference; exact revision if supplied")
     unit.add_argument("reference")
     unit.add_argument("--content", action="store_true", help="include the full resolved source")
+    rehydrate = sub.add_parser("rehydrate", help="recover a bounded batch of exact context-unit revisions")
+    rehydrate.add_argument("references", nargs="+")
+    rehydrate.add_argument("--max-bytes", type=int, default=256 * 1024)
     ensure = sub.add_parser("ensure", help="create/update the disposable local context index")
     ensure.add_argument("--rebuild", action="store_true")
     ensure.add_argument("--config", type=Path, default=None)
@@ -170,6 +173,14 @@ def main(root: Path, args: argparse.Namespace) -> int:
                 if not payload["snapshots"]:
                     print("No preserved task boundaries.")
             return 0
+        if args.context_command == "rehydrate":
+            from agent_devtools.work.context_recovery import rehydrate
+            try:
+                payload = rehydrate(root, args.references, max_bytes=args.max_bytes)
+            except ValueError as exc:
+                raise ContextProjectionError(str(exc)) from exc
+            print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+            return 0 if payload["status"] == "ok" else 2
         if args.context_command == "unit":
             from agent_devtools.work.context_units import resolve_unit
             try:

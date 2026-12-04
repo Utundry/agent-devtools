@@ -62,33 +62,39 @@ def _decode(task_id: str, digest: str, body: str) -> dict[str, Any]:
         raise TaskHistoryError(f"invalid archived task {task_id}@{digest}: {exc}") from exc
 
 
+def archive_in_transaction(conn: sqlite3.Connection, state: dict[str, Any], *, reason: str) -> str:
+    """Use the caller's write transaction; never commit independently."""
+    from .state import validate_task_state, utc_now
+    if reason not in {"replace", "clear"}:
+        raise ValueError("unsupported task boundary reason")
+    state = validate_task_state(state)
+    task_id = state.get("taskId")
+    if not valid_id(task_id):
+        raise ValueError("task has no valid stable ID; preserve it explicitly before replacement")
+    body, digest = _json(state), fingerprint(state)
+    _schema(conn)
+    row = conn.execute("SELECT body FROM task_boundary_snapshots WHERE task_id=? AND digest=?",
+                       (task_id, digest)).fetchone()
+    if row is not None:
+        _decode(task_id, digest, row[0])
+        if row[0] != body:
+            raise ValueError("conflicting archive content")
+    else:
+        conn.execute("INSERT INTO task_boundary_snapshots "
+                     "(task_id,digest,body,reason,captured_at_utc) VALUES (?,?,?,?,?)",
+                     (task_id, digest, body, reason, utc_now()))
+    return f"task:{task_id}@{digest}"
+
+
 def archive_task(root: Path, state: dict[str, Any], *, reason: str) -> str:
     """Commit before replacement; retries with identical content are idempotent."""
-    from .state import validate_task_state, TaskStateError, utc_now
+    from .state import TaskStateError
     try:
-        if reason not in {"replace", "clear"}:
-            raise ValueError("unsupported task boundary reason")
-        state = validate_task_state(state)
-        task_id = state.get("taskId")
-        if not valid_id(task_id):
-            raise ValueError("task has no valid stable ID; preserve it explicitly before replacement")
-        body, digest = _json(state), fingerprint(state)
         path = journal_path(root)
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(path, timeout=5)) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
-            _schema(conn)
-            row = conn.execute("SELECT body FROM task_boundary_snapshots WHERE task_id=? AND digest=?",
-                               (task_id, digest)).fetchone()
-            if row is not None:
-                _decode(task_id, digest, row[0])
-                if row[0] != body:
-                    raise ValueError("conflicting archive content")
-            else:
-                conn.execute("INSERT INTO task_boundary_snapshots "
-                             "(task_id,digest,body,reason,captured_at_utc) VALUES (?,?,?,?,?)",
-                             (task_id, digest, body, reason, utc_now()))
-        return f"task:{task_id}@{digest}"
+            return archive_in_transaction(conn, state, reason=reason)
     except (OSError, sqlite3.Error, ValueError, TypeError, TaskStateError) as exc:
         raise TaskHistoryError(f"cannot preserve outgoing task: {exc}") from exc
 
