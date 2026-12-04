@@ -15,6 +15,8 @@ from typing import Any
 from .journal import ALLOWED_KINDS, _connect, journal_path
 from .task_history import TaskHistoryError, _decode, _schema, archive_in_transaction, valid_digest, valid_id
 
+from .context_residency import TABLE as RETAINED_TABLE, COLUMNS as RETAINED_COLUMNS, decode_row, schema as retained_schema
+
 MEMBER = "semantic-history.json"
 MAX_BYTES = 8 * 1024 * 1024
 MAX_ROWS = 50_000
@@ -22,6 +24,7 @@ FORMAT = "agent-devtools-semantic-history-transfer"
 _TABLES = {
     "events": ("semantic_events", ("seq", "id", "task_id", "kind", "text", "subject", "metadata_json", "created_at_utc")),
     "snapshots": ("task_boundary_snapshots", ("seq", "task_id", "digest", "body", "reason", "captured_at_utc")),
+    "retained": (RETAINED_TABLE, RETAINED_COLUMNS),
 }
 
 
@@ -34,13 +37,14 @@ def _json(value: Any) -> bytes:
 
 
 def _validate(payload: Any) -> dict[str, Any]:
-    if (not isinstance(payload, dict) or set(payload) != {"format", "formatVersion", *_TABLES}
-            or payload["format"] != FORMAT or type(payload["formatVersion"]) is not int
-            or payload["formatVersion"] != 1):
+    if (not isinstance(payload, dict) or payload.get("format") != FORMAT
+            or type(payload.get("formatVersion")) is not int or payload["formatVersion"] not in (1, 2)
+            or set(payload) != ({"format", "formatVersion", "events", "snapshots"}
+                                if payload["formatVersion"] == 1 else {"format", "formatVersion", *_TABLES})):
         raise HistoryTransferError("unsupported semantic history format/version")
     count = 0
     for name, (_, columns) in _TABLES.items():
-        rows = payload[name]
+        rows = payload.get(name, [])
         if not isinstance(rows, list):
             raise HistoryTransferError(f"invalid history {name}")
         count += len(rows)
@@ -63,12 +67,15 @@ def _validate(payload: Any) -> dict[str, Any]:
                     raise HistoryTransferError("invalid semantic event metadata")
                 _json(metadata)  # Reject NaN and non-UTF-8 values before transfer.
                 key = ident
-            else:
+            elif name == "snapshots":
                 _, task, digest, body, reason, stamp = row
                 if not valid_id(task) or not valid_digest(digest) or reason not in {"replace", "clear"} or not stamp:
                     raise HistoryTransferError("invalid task snapshot identity/content")
                 _decode(task, digest, body)
                 key = (task, digest)
+            else:
+                decode_row(*row[1:])
+                key = (row[1], row[2])
             if key in seen:
                 raise HistoryTransferError(f"duplicate {name} identity")
             seen.add(key)
@@ -85,7 +92,7 @@ def decode_history(data: bytes) -> dict[str, Any]:
 
 
 def _read_rows(conn: sqlite3.Connection) -> dict[str, Any]:
-    payload = {"format": FORMAT, "formatVersion": 1, "events": [], "snapshots": []}
+    payload = {"format": FORMAT, "formatVersion": 2, "events": [], "snapshots": [], "retained": []}
     size = 0
     count = 0
     for name, (table, columns) in _TABLES.items():
@@ -98,6 +105,9 @@ def _read_rows(conn: sqlite3.Connection) -> dict[str, Any]:
             if size > MAX_BYTES or count > MAX_ROWS:
                 raise HistoryTransferError("semantic history exceeds transfer limit; no truncation")
             payload[name].append(item)
+    if not payload["retained"]:
+        del payload["retained"]
+        payload["formatVersion"] = 1
     return payload
 
 
@@ -121,7 +131,10 @@ def export_history(root: Path) -> bytes:
 
 
 def history_summary(payload: dict[str, Any]) -> dict[str, Any]:
-    return {"status": "included", "events": len(payload["events"]), "taskSnapshots": len(payload["snapshots"])}
+    result = {"status": "included", "events": len(payload["events"]), "taskSnapshots": len(payload["snapshots"])}
+    if payload.get("formatVersion") == 2:
+        result["retainedKnowledge"] = len(payload["retained"])
+    return result
 
 
 @contextmanager
@@ -139,7 +152,7 @@ def merge_history(root: Path, data: bytes, *, preserve_outgoing: bool = False):
         outgoing = load_task_state(root) if preserve_outgoing else None
     except (OSError, ValueError, RuntimeError) as exc:
         raise HistoryTransferError(f"cannot preserve outgoing task: {exc}") from exc
-    if not incoming["events"] and not incoming["snapshots"] and outgoing is None:
+    if not incoming["events"] and not incoming["snapshots"] and not incoming.get("retained") and outgoing is None:
         # No new state, no journal creation. Do not claim destination is complete.
         yield counts
         return
@@ -148,15 +161,19 @@ def merge_history(root: Path, data: bytes, *, preserve_outgoing: bool = False):
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
                 _schema(conn)
+                if incoming.get("retained"):
+                    retained_schema(conn)
                 local = _validate(_read_rows(conn))
                 for name, (table, columns) in _TABLES.items():
-                    before, source = local[name], incoming[name]
+                    before, source = local.get(name, []), incoming.get(name, [])
                     common = min(len(before), len(source))
                     if before[:common] != source[:common]:
                         raise HistoryTransferError(f"divergent semantic history ({name}); restore into a compatible workspace; --force does not override history")
                     suffix = source[common:] if len(source) > common else []
-                    conn.executemany(f"INSERT INTO {table} ({','.join(columns)}) VALUES ({','.join('?' for _ in columns)})", suffix)
-                    counts["eventsAdded" if name == "events" else "taskSnapshotsAdded"] = len(suffix)
+                    if suffix:
+                        conn.executemany(f"INSERT INTO {table} ({','.join(columns)}) VALUES ({','.join('?' for _ in columns)})", suffix)
+                    if name != "retained" or source or before:
+                        counts[{"events": "eventsAdded", "snapshots": "taskSnapshotsAdded", "retained": "retainedKnowledgeAdded"}[name]] = len(suffix)
                 if outgoing is not None:
                     counts["outgoingTaskReference"] = archive_in_transaction(conn, outgoing, reason="replace")
                 yield counts

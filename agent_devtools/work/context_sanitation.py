@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 from itertools import chain
 import json
+from pathlib import Path
 from typing import Any, Iterable
 
 from .agent_context_view import agent_view
@@ -74,7 +75,9 @@ def build_sanitation(*, baseline: dict[str, Any], records: list[dict[str, Any]],
                      state: dict[str, Any] | None, closeout: dict[str, Any] | None,
                      pending_tasks: list[dict[str, Any]] | None,
                      mapping: Any = None, protected_budget: int = 4000,
-                     defer: Iterable[str] = (), include_preview: bool = False) -> dict[str, Any]:
+                     defer: Iterable[str] = (), include_preview: bool = False,
+                     residency_root: Path | None = None,
+                     residency_matches: set[str] | None = None) -> dict[str, Any]:
     """Use the SAME loaded record snapshot as canonical retrieval; no cache evidence.
 
     This is deliberately not a replacement context projection. Mask mismatch only
@@ -88,6 +91,10 @@ def build_sanitation(*, baseline: dict[str, Any], records: list[dict[str, Any]],
     errors: list[str] = []
     if type(protected_budget) is not int or protected_budget < 128:
         errors.append("protected budget must be at least 128 approximate tokens")
+    if residency_root is not None and (not include_preview or defer):
+        errors.append("retained residency requires preview and cannot be combined with legacy deferrals")
+    if residency_root is not None and not isinstance(residency_matches, set):
+        errors.append("retained residency requires complete pre-budget retrieval match identities")
     view = agent_view(baseline)
     task_id = view["taskId"]
     if not task_id or not isinstance(state, dict) or state.get("taskId") != task_id:
@@ -142,9 +149,25 @@ def build_sanitation(*, baseline: dict[str, Any], records: list[dict[str, Any]],
         if key in state:
             candidate["task"][key] = deepcopy(state[key])
     candidate["operational"]["requiredPromotions"] = deepcopy(closeout["requiredPromotions"])
-    candidate["protectedKnowledge"] = [protected[i] for i in sorted(protected)]
+    reserve_ids: set[str] = set()
+    if residency_root is not None:
+        from .context_residency import ResidencyError, plan_residency
+        try:
+            placement = plan_residency(residency_root, protected=protected, active=active,
+                                       baseline=baseline, state=state, pending_tasks=pending_tasks,
+                                       linked=linked, mapping=mapping, matched_ids=residency_matches)
+        except (ResidencyError, ValueError, TypeError) as exc:
+            return {**result, "errors": [f"retained residency unavailable: {exc}"]}
+        reserve_ids = {parse_reference(row["reference"])[1][0] for row in placement["reserve"]}
+        candidate["protectedReserve"] = placement["reserve"]
+        candidate["restoreWhen"] = placement["restoreWhen"]
+        result["residency"] = {"basis": placement["basis"], "protectedDeferred": len(reserve_ids),
+                               "protectedResident": len(protected) - len(reserve_ids),
+                               "retainedButResident": placement["retainedResident"],
+                               "changesHostContext": False}
+    candidate["protectedKnowledge"] = [protected[i] for i in sorted(set(protected) - reserve_ids)]
     candidate["pendingTaskBoundaries"] = deepcopy(pending_tasks)
-    protected_volume = _volume({k: candidate[k] for k in ("task", "operational", "protectedKnowledge", "pendingTaskBoundaries")})
+    protected_volume = _volume({k: candidate[k] for k in ("task", "operational", "protectedKnowledge", "pendingTaskBoundaries", "protectedReserve", "restoreWhen") if k in candidate})
     result["protected"] = {"records": len(protected), "volume": protected_volume,
                            "budget": protected_budget, "overflow": protected_volume["estimatedTokens"] > protected_budget,
                            "unrepresentedRequiredEvents": len(closeout["requiredPromotions"]),
@@ -196,18 +219,19 @@ def build_sanitation(*, baseline: dict[str, Any], records: list[dict[str, Any]],
     candidate["deferredReferences"] = sorted(deferred.values())
     candidate["format"] = "agent-devtools-sanitized-working-set-preview"
     candidate["formatVersion"] = 1
-    retained = set(protected) | {row["id"] for name in ("knowledge", "possiblyRelated") for row in candidate[name]}
-    missing = set(rows) - retained - set(deferred)
+    retained = (set(protected) - reserve_ids) | {row["id"] for name in ("knowledge", "possiblyRelated") for row in candidate[name]}
+    missing = set(rows) - retained - set(deferred) - reserve_ids
     if missing:
         errors.append("unaccounted selection losses: " + ", ".join(sorted(missing)))
     before, after = _volume(view), _volume(candidate)
-    result.update(counts={"baselineSelected": len(rows), "protectedAdded": len(set(protected) - set(rows)),
+    result.update(counts={"baselineSelected": len(rows), "protectedAdded": len(set(protected) - reserve_ids - set(rows)),
                           "retainedBaseline": len(set(rows) & retained), "explicitlyDeferred": len(deferred),
                           "unaccountedLosses": len(missing)},
                   volumes={"baselineAgentViewJson": before, "candidateWorkingSetJson": after,
                            "utf8BytesSaved": before["utf8Bytes"] - after["utf8Bytes"]},
                   measurementBasis="compact-json-not-actual-model-tokens",
-                  recoveryBasis="same-validated-record-snapshot-not-future-retention")
+                  recoveryBasis=("retained-local-exact-revisions-not-backup-or-host-delivery" if residency_root is not None
+                                 else "same-validated-record-snapshot-not-future-retention"))
     if errors:
         return {**result, "errors": errors}
     result["status"] = "ok"

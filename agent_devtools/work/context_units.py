@@ -92,6 +92,16 @@ def resolve_unit(root: Path, reference: str, *, include_content: bool = False) -
                               "placement": None, "protection": "unassessed"}
     try:
         payload, info = _resolve(root, kind, ids, expected)
+        retained = None
+        if kind == "knowledge" and expected is not None:
+            from .context_residency import lookup_retained
+            retained = lookup_retained(root, [(ids[0], expected)]).get(reference)
+            if retained is not None and (payload is None or fingerprint(payload) != expected):
+                # A historical snapshot is evidence of old content, not current applicability.
+                payload = retained["record"]
+                info = {"source": "retained-knowledge", "scope": retained["scope"],
+                        "validity": "historical-retained-revision", "scopeOrigin": "retained-revision",
+                        "kind": payload["kind"]}
         if payload is None:
             return {**result, "status": "missing", "recovery": "unavailable"}
         digest = fingerprint(payload)
@@ -99,7 +109,7 @@ def resolve_unit(root: Path, reference: str, *, include_content: bool = False) -
             # Never silently substitute the current revision for historical content.
             return {**result, "status": "revision-mismatch", "recovery": "unavailable",
                     "currentReference": f"{base}@{digest}"}
-        result.update(info, status="ok", recovery="verified", digest=digest,
+        result.update(info, status="ok", recovery="retained" if retained else "verified", digest=digest,
                       reference=f"{base}@{digest}")
         if include_content:
             result["content"] = payload

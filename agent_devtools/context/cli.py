@@ -33,7 +33,11 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     sanitize.add_argument("--protected-budget", type=int, default=4000, help="separate protected-context budget")
     sanitize.add_argument("--preview", action="store_true", help="include experimental working set; no host reset")
     sanitize.add_argument("--defer", action="append", default=[], help="explicit exact knowledge:<id>@SHA256 reference; preview only")
+    sanitize.add_argument("--residency", action="store_true", help="opt-in retained protected reserve; requires --preview")
     sanitize.add_argument("--json", action="store_true", dest="json_output")
+    retain = sub.add_parser("retain", help="retain exact scoped decisions/requirements and attest applicability coverage")
+    retain.add_argument("references", nargs="+")
+    retain.add_argument("--reason", required=True, help="why declared scopes cover applicability; explicit agent attestation")
     current = sub.add_parser("current", help="show the structured current-task and operational projection without knowledge retrieval")
     current.add_argument("--stage", choices=context_stage_choices(), default=None)
     current.add_argument("--json", action="store_true", dest="json_output")
@@ -133,10 +137,19 @@ def _print_results(results: tuple[SearchResult, ...] | list[SearchResult]) -> No
 
 def main(root: Path, args: argparse.Namespace) -> int:
     try:
+        if args.context_command == "retain":
+            from agent_devtools.work.context_residency import ResidencyError, retain_knowledge
+            try:
+                payload = retain_knowledge(root, args.references, reason=args.reason)
+            except ResidencyError as exc:
+                raise ContextProjectionError(str(exc)) from exc
+            print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+            return 0
         if args.context_command == "sanitize":
             report = prepare_context(root, budget=args.budget, sanitation={
                 "protected_budget": args.protected_budget, "defer": args.defer,
                 "include_preview": args.preview,
+                "residency_root": root if getattr(args, "residency", False) else None,
             })
             if args.json_output or args.preview:
                 print(json.dumps(report, ensure_ascii=False, separators=(",", ":")))

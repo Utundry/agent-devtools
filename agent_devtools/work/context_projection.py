@@ -877,6 +877,9 @@ def prepare_context(
             pending_tasks = pending_boundaries(root, current_task_id=task_id)
         except TaskHistoryError:
             pending_tasks = None
+        if sanitation.get("residency_root") is not None:
+            sanitation = dict(sanitation)
+            sanitation["residency_matches"] = {item["record"]["id"] for item in (*candidates, *related_candidates)}
         return build_sanitation(baseline=payload, records=records, lifecycle=lifecycle,
                                 statuses=semantic_status, state=state, closeout=closeout,
                                 pending_tasks=pending_tasks, mapping=prepared.mapping, **sanitation)
