@@ -325,7 +325,14 @@ def _main_impl(argv: list[str] | None = None) -> int:
         print(hint, file=sys.stderr)
         return 2
     cli_parser = parser()
-    args = cli_parser.parse_args(raw_argv)
+    try:
+        args = cli_parser.parse_args(raw_argv)
+    except SystemExit as exc:
+        if exc.code == 2 and raw_argv[:1] == ["cognition"]:
+            print("Choose a semantic type, e.g. agent cognition observation 'Note'; "
+                  "for multiple typed events use agent cognition batch --stdin (JSON array).",
+                  file=sys.stderr)
+        raise
     if args.command == "bootstrap":
         try:
             payload = (

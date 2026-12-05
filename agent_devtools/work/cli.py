@@ -473,6 +473,11 @@ def _compact_arguments(args: argparse.Namespace) -> dict | None:
 
 
 def configure_cognition_parser(parser: argparse.ArgumentParser) -> None:
+    parser.epilog = (
+        "Examples: agent cognition decision 'Keep stable IDs' --subject architecture; "
+        "agent cognition batch --from-file events.json; "
+        "agent cognition checkpoint --promote-required (after reviewing required candidates)."
+    )
     sub = parser.add_subparsers(dest="cognition_command", required=True)
     for name in ("observation", "decision", "finding", "assumption", "requirement", "open-question", "evidence", "blocker"):
         cmd = sub.add_parser(name, help=f"record one {name} in current task state")
@@ -489,6 +494,9 @@ def configure_cognition_parser(parser: argparse.ArgumentParser) -> None:
     batch_source = batch.add_mutually_exclusive_group(required=True)
     batch_source.add_argument("--stdin", action="store_true", dest="stdin_input", help="read a UTF-8 JSON event array from stdin")
     batch_source.add_argument("--from-file", type=Path, help="read a UTF-8 JSON event array from a file")
+    batch.add_argument("--promote-required", action="store_true",
+                       help="also promote all reviewed REQUIRED candidates of the current task; "
+                            "advisory events stay unpromoted")
     batch.add_argument("--json", action="store_true", dest="json_output")
 
     resolve = sub.add_parser("resolve-blocker", help="resolve an exact recorded blocker; robust UTF-8 text transports are supported")
@@ -528,7 +536,8 @@ def _cognition_text(root: Path, args: argparse.Namespace) -> str:
     ]
     if sum(1 for selected in sources if selected) != 1:
         raise TaskStateError(
-            "provide cognition text either positionally or with --text, or use exactly one of --stdin/--from-file; choose exactly one source"
+            "provide cognition text either positionally or with --text, or use exactly one of --stdin/--from-file; "
+            "choose exactly one source, e.g. agent cognition finding 'Observed behavior'"
         )
     if stdin_requested:
         value = sys.stdin.read()
@@ -859,10 +868,49 @@ def _tool_failure_recovery(root: Path, args: argparse.Namespace) -> tuple[dict, 
     }, state
 
 
+def _promote_checkpoint_required(root: Path, promoted: list[dict]) -> dict:
+    """One canonical promotion path for an explicitly reviewed current task."""
+    before = semantic_checkpoint(root)
+    for item in before["requiredPromotions"]:
+        promoted.append(remember_knowledge(root, event_id=str(item["eventId"])))
+    after = semantic_checkpoint(root) if promoted else before
+    return {**after, "promotion": {
+        "mode": "required-explicit",
+        "beforeRequired": len(before["requiredPromotions"]),
+        "promoted": [record["id"] for record in promoted],
+    }}
+
+
+def _batch_promotion(root: Path, payload: dict) -> int:
+    # Capture has already succeeded. Never tell the caller to replay the batch
+    # after a partial promotion: the journal is the source of truth.
+    promoted: list[dict] = []
+    try:
+        report = _promote_checkpoint_required(root, promoted)
+        pending = len(report["requiredPromotions"])
+        payload["promotion"] = {
+            **report["promotion"], "status": "pending" if pending else "ok",
+            "remainingRequired": pending,
+        }
+        code = 1 if pending else 0
+    except (TaskStateError, SemanticJournalError, KnowledgeError, VerificationError, OSError, ValueError) as exc:
+        payload["promotion"] = {
+            "mode": "required-explicit", "status": "blocked",
+            "promoted": [record["id"] for record in promoted],
+            "error": str(exc),
+        }
+        code = 2
+    payload["captureCommitted"] = True
+    if code:
+        payload["promotion"]["nextCommand"] = "agent cognition checkpoint"
+    return code
+
+
 def main_cognition(root: Path, args: argparse.Namespace) -> int:
     try:
         if args.cognition_command == "batch":
             payload = _record_cognition_batch(root, args)
+            code = _batch_promotion(root, payload) if getattr(args, "promote_required", False) else 0
             if args.json_output:
                 print(json.dumps(payload, ensure_ascii=False, indent=2))
             else:
@@ -870,7 +918,14 @@ def main_cognition(root: Path, args: argparse.Namespace) -> int:
                 print(f"recorded: {payload['count']} cognition events" + (f" · {by_kind}" if by_kind else ""))
                 for warning in payload.get("knowledgeWarnings", []):
                     print(f"KNOWLEDGE WARNING {warning['recordId']} · {warning['subject']} · {warning['statement']}")
-            return 0
+                if "promotion" in payload:
+                    promotion = payload["promotion"]
+                    print(f"Required promotion: {promotion['status']} · promoted={len(promotion['promoted'])}")
+                    if promotion.get("error"):
+                        print(f"Promotion error: {promotion['error']}")
+                    if code:
+                        print("Capture committed; do not replay batch. Next: agent cognition checkpoint")
+            return code
         if args.cognition_command == "tool-failure":
             payload, state = _tool_failure_recovery(root, args)
             if args.json_output:
@@ -897,18 +952,11 @@ def main_cognition(root: Path, args: argparse.Namespace) -> int:
                     print(f"Next command: {command}")
             return 1 if payload["blocking"] else 0
         if args.cognition_command == "checkpoint":
-            payload = semantic_checkpoint(root)
             promoted = []
             if bool(getattr(args, "promote_required", False)):
-                before = payload
-                for item in before["requiredPromotions"]:
-                    promoted.append(remember_knowledge(root, event_id=str(item["eventId"])))
+                payload = _promote_checkpoint_required(root, promoted)
+            else:
                 payload = semantic_checkpoint(root)
-                payload["promotion"] = {
-                    "mode": "required-explicit",
-                    "beforeRequired": len(before["requiredPromotions"]),
-                    "promoted": [record["id"] for record in promoted],
-                }
             from .context_recovery import boundary_receipt
             payload["contextRecovery"] = boundary_receipt(root)
             payload["guidance"] = {
@@ -1257,11 +1305,19 @@ def configure_work_parser(parser: argparse.ArgumentParser) -> None:
     status.add_argument("--no-context", action="store_true")
     status.add_argument("--json", action="store_true", dest="json_output")
 
-    complete = sub.add_parser("complete", help="adaptively verify, close semantic requirements, and finish")
+    complete = sub.add_parser("complete", help="reuse current check evidence or verify, then finish")
+    complete.epilog = (
+        "For configured development suites use agent check run --profile affected while working, "
+        "or let work complete perform the needed checks. Do not separately repeat a current check. "
+        "Raw verify run evidence is not a native check report."
+    )
     complete.add_argument("--summary")
-    complete.add_argument("--knowledge-review", choices=("updated", "unchanged", "pending"))
-    complete.add_argument("--acceptance-review", choices=("accepted", "pending", "not-applicable"))
-    complete.add_argument("--review-note", default="")
+    complete.add_argument("--knowledge-review", choices=("updated", "unchanged", "pending"),
+                          help="explicit durable-knowledge review outcome (required)")
+    complete.add_argument("--acceptance-review", choices=("accepted", "pending", "not-applicable"),
+                          help="user-visible acceptance outcome; pending for untested/delegated scenarios (required)")
+    complete.add_argument("--review-note", default="",
+                          help="specific evidence, reason or delegated-test reference (required)")
     complete.add_argument("--no-cache", action="store_true", help="force selected checks to execute even when current PASS exists")
     complete.add_argument("--resume", action="store_true", help="resume compatible development verification chunks")
     complete.add_argument("--verify", action="store_true", help="execute the command after `--` before adaptive completion")
@@ -1376,15 +1432,21 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
                 if ux.get("risks"):
                     expectations.append("UX risks: " + str(ux["risks"]))
                 context = ("\n" + "\n".join(expectations) + "\n") if expectations else "\n"
+                missing = []
+                if not knowledge_review:
+                    missing.append("--knowledge-review 'updated|unchanged|pending'")
+                if not acceptance_review:
+                    missing.append("--acceptance-review 'accepted|pending|not-applicable'")
+                if not review_note:
+                    missing.append("--review-note 'specific evidence or reason'")
                 raise TaskStateError(
-                    "WORK COMPLETION: REVIEW REQUIRED (task is still active)." + context +
+                    "WORK COMPLETION: REVIEW REQUIRED (task state unchanged; no checks executed)." + context +
                     "Agent: compare the requested outcome with delivered behavior and current durable knowledge. "
                     "If user-visible acceptance cannot be tested, delegate exact steps, expected results "
                     "and failure-report guidance to the user; do not claim PASS. "
                     "Capture missing reusable decisions with cognition before checkpoint.\n"
-                    "Next: retry `agent work complete --knowledge-review <updated|unchanged|pending> "
-                    "--acceptance-review <accepted|pending|not-applicable> "
-                    "--review-note <specific evidence, reason, or delegated-test reference>`. "
+                    "Next: retry `agent work complete` with the original options and add/correct: "
+                    + " ".join(missing) + ". Select one listed value; put review options before any command argv separator. "
                     "Review states are agent attestations, not automatically inferred facts."
                 )
             verify_argv = list(args.verify_argv or [])
