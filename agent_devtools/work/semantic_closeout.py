@@ -37,6 +37,32 @@ def _represented(
         if str(record.get("statement") or "") != str(event.get("text") or ""):
             continue
         record_id = str(record.get("id") or "")
+        # Supersession retires the content, not its durable representation.
+        # Follow only explicit same-kind/subject relations to an accepted
+        # active successor; never resurrect a represented historical event.
+        if lifecycle.get(record_id) == "superseded":
+            pending = [record_id]
+            visited: set[str] = set()
+            while pending:
+                previous = pending.pop()
+                if previous in visited:
+                    continue
+                visited.add(previous)
+                for successor in records:
+                    if previous not in successor.get("supersedes", []):
+                        continue
+                    if successor.get("kind") != target_kind or successor.get("subject") != subject:
+                        continue
+                    successor_id = str(successor.get("id") or "")
+                    successor_lifecycle = lifecycle.get(successor_id, "active")
+                    successor_status = statuses.get(successor_id, str(successor.get("status") or ""))
+                    if successor_lifecycle == "active" and successor_status in {"active", "open", "confirmed"}:
+                        return True
+                    # Explicitly rejected/historical records are not a bridge.
+                    if successor_lifecycle == "superseded" and successor_status in {
+                        "active", "open", "confirmed", "superseded"
+                    }:
+                        pending.append(successor_id)
         if lifecycle.get(record_id, "active") != "active":
             continue
         if statuses.get(record_id, str(record.get("status") or "")) in {
