@@ -40,8 +40,8 @@ class ScopeMapping:
         if type(self.dependency_depth) is not int or not 0 <= self.dependency_depth <= 3:
             raise ShadowConfigError("dependencyDepth must be an integer from 0 to 3")
         self.selection_mode = raw.get("selectionMode", "shadow")
-        if self.selection_mode not in ("shadow", "prefer"):
-            raise ShadowConfigError("selectionMode must be shadow or prefer")
+        if self.selection_mode not in ("shadow", "prefer", "applicable"):
+            raise ShadowConfigError("selectionMode must be shadow, prefer or applicable")
         self.persist_index = raw.get("persistIndex", False)
         if type(self.persist_index) is not bool:
             raise ShadowConfigError("persistIndex must be a boolean")
@@ -223,6 +223,7 @@ def record_shadow(
     related_candidates: list[dict[str, Any]],
     prepared: Any = None,
     legacy_selected: list[dict[str, Any]] | None = None,
+    legacy_related: list[dict[str, Any]] | None = None,
     preference_error: str | None = None,
     preference_elapsed_ms: float = 0.0,
 ) -> None:
@@ -267,7 +268,7 @@ def record_shadow(
                 candidate_ids={str(item["record"]["id"]) for item in candidates},
                 related_ids={str(item["record"]["id"]) for item in related_candidates},
                 selected_ids={str(item["id"]) for item in (legacy_selected if legacy_selected is not None else projection["knowledge"])},
-                selected_related_ids={str(item["id"]) for item in projection["possiblyRelated"]},
+                selected_related_ids={str(item["id"]) for item in (legacy_related if legacy_related is not None else projection["possiblyRelated"])},
                 classify_record=index.record,
             ))
             actual = projection["knowledge"]
@@ -275,13 +276,16 @@ def record_shadow(
             baseline_ids = {str(item["id"]) for item in baseline}
             actual_ids = {str(item["id"]) for item in actual}
             report.update(mode=mapping.selection_mode, selectionMode=mapping.selection_mode,
-                          changesRetrieval=baseline != actual,
+                          changesRetrieval=(baseline != actual or (legacy_related is not None
+                                            and legacy_related != projection["possiblyRelated"])),
                           actualSelectedIds=[str(item["id"]) for item in actual],
                           displacedLegacySelectedIds=sorted(baseline_ids - actual_ids),
                           addedSelectedIds=sorted(actual_ids - baseline_ids),
                           preferenceError=preference_error,
                           prepareMs=round(prepared.elapsed_ms, 3),
                           preferenceMs=round(preference_elapsed_ms, 3))
+            if mapping.selection_mode == "applicable":
+                report["actualSelectedRelatedIds"] = [str(item["id"]) for item in projection["possiblyRelated"]]
             if projection.get("paths"):
                 report["pathHints"] = path_hints(mapping, projection["paths"])
             report["status"] = "ok"

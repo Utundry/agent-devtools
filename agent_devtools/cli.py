@@ -599,6 +599,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         exit_code = _main_impl(raw_argv)
         return exit_code
+    except SystemExit as exc:
+        exit_code = exc.code if isinstance(exc.code, int) else 0 if exc.code is None else 1
+        raise
     finally:
         sys.stdout = target
         sys.stderr = error_target

@@ -1,7 +1,7 @@
-"""Optional relevance preference over already eligible legacy candidates.
+"""Optional relevance preference and additive applicability over current knowledge.
 
-No hard gate: all prior candidates, including UNKNOWN, remain available.
-The original score and order are preserved within equal preference classes.
+No hard exclusion: lexical candidates, including UNKNOWN, remain available.
+The applicable mode can also admit records independently of lexical matching.
 """
 from __future__ import annotations
 
@@ -60,6 +60,47 @@ def prefer_candidates(mapping: ScopeMapping, scopes: Iterable[str],
         return (-float(item["score"]), rank, str(record["id"]))
 
     return sorted(candidates, key=key)
+
+
+def applicable_candidates(mapping: ScopeMapping, scopes: Iterable[str],
+                          eligible: list[dict[str, Any]],
+                          primary: list[dict[str, Any]], related: list[dict[str, Any]],
+                          ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Admit direct/global matches, retain lexical candidates, add indirect cues.
+
+    ``eligible`` contains scored, lifecycle-eligible records, including those
+    rejected by lexical retrieval. The mapping is declarative applicability,
+    not a claim that disjoint or unknown records can safely be excluded.
+    No persistent index is trusted as the classification authority here.
+    """
+    from .relevance_index import RelevanceIndex
+    task = mapping.classify(scopes)
+    expanded = mapping.expand(task)
+    index = RelevanceIndex(mapping)
+    primary_by_id = {item["record"]["id"]: item for item in primary}
+    related_by_id = {item["record"]["id"]: item for item in related}
+    for item in eligible:
+        record = item["record"]
+        ident = record["id"]
+        value = index.record(record)
+        match = relation(task, value)
+        if match in {"direct", "global"}:
+            primary_by_id[ident] = {**item, "applicability": match,
+                                   "reason": [*item["reason"], f"applicability:{match}"]}
+            related_by_id.pop(ident, None)
+        elif match == "disjoint" and expanded & value.mask and ident not in primary_by_id:
+            previous = related_by_id.get(ident, item)
+            related_by_id[ident] = {**previous, "applicability": "related",
+                                    "reason": [*previous["reason"], "applicability:related"]}
+
+    def primary_key(item: dict[str, Any]) -> tuple[int, float, str]:
+        record = item["record"]
+        direct = item.get("applicability") in {"direct", "global"}
+        # Direct constraints must not compete on lexical score alone.
+        rank = (0 if record["kind"] in {"decision", "requirement"} else 1) if direct else 2
+        return rank, -float(item["score"]), str(record["id"])
+
+    return sorted(primary_by_id.values(), key=primary_key), list(related_by_id.values())
 
 
 def path_hints(mapping: ScopeMapping, paths: Iterable[str]) -> dict[str, Any]:

@@ -1103,6 +1103,31 @@ def configure_begin_parser(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", action="store_true", dest="json_output")
 
 
+def _render_begin_knowledge(projection: dict) -> None:
+    from .agent_context_view import render_item
+    primary = projection.get("knowledge", [])
+    related = projection.get("possiblyRelated", [])
+    catalogue = projection.get("entryCatalogue", [])
+    if not primary:
+        omitted = projection.get("omitted", {})
+        print("  durable context: none selected (no eligible match or budget exhausted)")
+        if omitted.get("irrelevant"):
+            print(f"  {omitted['irrelevant']} active record(s) did not match; scope may improve retrieval.")
+    for rows, label in ((primary, "durable context"),
+                        (related, "possibly related (weaker cues)"),
+                        (catalogue, "active catalogue (applicability not established)")):
+        if rows:
+            print(f"  {label}: {len(rows)}")
+            for item in rows:
+                print(render_item(item))
+    omitted_count = (projection.get("omitted", {}).get("contextBudget", 0)
+                     + projection.get("entryCatalogueOmitted", 0))
+    if omitted_count:
+        print(f"  budget omitted {omitted_count} candidate/catalogue record(s).")
+    if any(item.get("mode") != "full" for item in [*primary, *related, *catalogue]):
+        print("  Expand a cue: context expand <id>.")
+
+
 def main_begin(root: Path, args: argparse.Namespace) -> int:
     try:
         current_profile = load_profile(root)
@@ -1147,6 +1172,7 @@ def main_begin(root: Path, args: argparse.Namespace) -> int:
                 stage="orient",
                 scope=task.get("scope", []) or args.scope,
                 budget=args.budget,
+                entry_catalogue=True,
             )
         canonical_routine = ["begin", "work", "checkpoint", "complete"]
         resumed_active = entry.get("action") == "resumed" and not str(args.goal or "").strip()
@@ -1210,6 +1236,8 @@ def main_begin(root: Path, args: argparse.Namespace) -> int:
             f"alignment={'ready' if entry['alignmentReady'] else 'pending'} · "
             f"knowledge={payload['knowledge']['records']} · context={context_summary}"
         )
+        if projection is not None:
+            _render_begin_knowledge(projection)
         if payload["recovery"]["mode"] == "active-task-resume":
             print("  interruption recovery: active task resumed from project state")
             print("  project task state is authoritative; do not reconstruct progress from chat memory")
@@ -1221,22 +1249,7 @@ def main_begin(root: Path, args: argparse.Namespace) -> int:
             f"knowledge={payload['knowledge']['records']}"
         )
         if projection is not None:
-            if projection["selectedRecords"]:
-                print(
-                    f"  durable context: {projection['selectedRecords']} selected · "
-                    f"stage={projection['stage']} · ~{projection['estimatedTokens']}/{projection['budget']} tokens"
-                )
-                for item in projection.get("knowledge", []):
-                    print(f"  [{item['kind']}] {item['subject']} · {item['expandRef']}")
-            else:
-                print("  durable context: none selected")
-            if projection.get("possiblyRelated"):
-                print(
-                    f"  possibly related: {projection['possiblyRelatedRecords']} cue(s) · "
-                    f"~{projection['relatedEstimatedTokens']} separate tokens"
-                )
-                for item in projection["possiblyRelated"]:
-                    print(f"  [? {item['kind']}] {item['subject']} · {item['expandRef']}")
+            _render_begin_knowledge(projection)
         if payload["recovery"]["mode"] == "active-task-resume":
             print("  interruption recovery: active task resumed from project state")
             print("  project task state is authoritative; do not reconstruct progress from chat memory")

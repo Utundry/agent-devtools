@@ -15,7 +15,7 @@ from .context_accounting import account_projection, accounting_status, empty_acc
 from .knowledge import effective_lifecycle_statuses, effective_statuses, explain, load_records
 from .knowledge_compact import compact_cue, qualifiers
 from .relevance_shadow import record_shadow
-from .relevance_preference import prepare_relevance, prefer_candidates
+from .relevance_preference import applicable_candidates, prepare_relevance, prefer_candidates
 from .semantic_closeout import semantic_checkpoint
 from .state import load_task_state, utc_now
 
@@ -293,9 +293,22 @@ def _score_record(
             lexical_match = len(overlap) >= 2 and bool(query_tokens & source_goal_tokens)
         else:
             lexical_match = len(overlap) >= 2
+        # A specific subject is an address, not the goal of the task that
+        # happened to discover it. Split composite leaf identifiers without
+        # changing the established lexical/dedup tokenization of all text.
+        leaf = str(record.get("subject") or "").replace("\\", "/").rsplit("/", 1)[-1]
+        subject_terms = {word.casefold() for word in re.findall(r"[^\W_]+", leaf)
+                         if len(word) >= 4}
+        query_address_terms = {word.casefold() for word in re.findall(r"[^\W_]+", query)}
+        address_overlap = sorted(subject_terms & query_address_terms)
+        address_match = bool(address_overlap and len(overlap) >= 3)
+        if address_match:
+            lexical_match = True
+            score += 12
+            reasons.append("subject:corroborated:" + ",".join(address_overlap[:4]))
         if lexical_match:
             reasons.append("terms:" + ",".join(overlap[:5]) + f"+{term_score}")
-            if cross_task:
+            if cross_task and query_tokens & source_goal_tokens:
                 reasons.append("cross-task-source-goal")
             matched = True
         else:
@@ -388,7 +401,9 @@ def _dedupe(items: list[dict[str, Any]], threshold: float) -> tuple[list[dict[st
     kept: list[dict[str, Any]] = []
     omitted = 0
     for item in items:
-        if any(_jaccard(item["record"], existing["record"]) >= threshold for existing in kept):
+        constraint = (item.get("applicability") in {"direct", "global"}
+                      and item["record"].get("kind") in {"decision", "requirement"})
+        if not constraint and any(_jaccard(item["record"], existing["record"]) >= threshold for existing in kept):
             omitted += 1
             continue
         kept.append(item)
@@ -399,7 +414,7 @@ def _estimate_tokens(value: Any) -> int:
     return max(1, (len(json.dumps(value, ensure_ascii=False, sort_keys=True)) + 3) // 4)
 
 
-def _cue(item: dict[str, Any], *, full: bool) -> dict[str, Any]:
+def _cue(item: dict[str, Any], *, full: bool, cue_limit: int = 180) -> dict[str, Any]:
     record = item["record"]
     base = {
         "id": record["id"],
@@ -419,7 +434,7 @@ def _cue(item: dict[str, Any], *, full: bool) -> dict[str, Any]:
         base["sourceRefs"] = list(record.get("sourceRefs", []))
         base.update(qualifiers(record))
     else:
-        base.update(compact_cue(record, 180))
+        base.update(compact_cue(record, cue_limit))
     return base
 
 
@@ -702,27 +717,83 @@ def _select_primary(candidates: list[dict[str, Any]], *, budget: int,
     selected: list[dict[str, Any]] = []
     estimated = 0
     budget_omitted = 0
+    # Reserve room for other directly applicable constraints before upgrading
+    # one of them to full text. This is a priority within the existing budget,
+    # not a proof of complete coverage or a new protected-context mechanism.
+    constraint_cues = {
+        index: _cue(item, full=False, cue_limit=300)
+        for index, item in enumerate(deduped)
+        if item.get("applicability") in {"direct", "global"}
+        and item["record"].get("kind") in {"requirement", "decision"}
+    }
+    reserved = sum(_estimate_tokens(cue) for cue in constraint_cues.values())
     for index, item in enumerate(deduped):
         record = item["record"]
-        full = bool(
-            index < 4
-            and record.get("kind") in {"requirement", "decision"}
-            and float(item["score"]) >= 35
-        )
-        projected = _cue(item, full=full)
-        cost = _estimate_tokens(projected)
-        if selected and estimated + cost > budget:
-            budget_omitted += 1
-            continue
-        if not selected and cost > budget:
-            projected = _cue(item, full=False)
+        if index in constraint_cues:
+            cue = constraint_cues[index]
+            reserved -= _estimate_tokens(cue)
+            full_item = _cue(item, full=True)
+            # Never truncate an authored summary or its qualifiers to fit.
+            if estimated + _estimate_tokens(full_item) + reserved <= budget:
+                projected = full_item
+            else:
+                projected = cue
             cost = _estimate_tokens(projected)
+        else:
+            full = bool(index < 4 and record.get("kind") in {"requirement", "decision"}
+                        and float(item["score"]) >= 35)
+            projected = _cue(item, full=full)
+            cost = _estimate_tokens(projected)
+            if selected and estimated + cost > budget:
+                budget_omitted += 1
+                continue
+            if not selected and cost > budget:
+                projected = _cue(item, full=False)
+                cost = _estimate_tokens(projected)
         if estimated + cost > budget:
             budget_omitted += 1
             continue
         selected.append(projected)
         estimated += cost
     return selected, estimated, budget_omitted, duplicate_omitted
+
+
+def _select_related(candidates: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    ordered = sorted(candidates, key=lambda item: (
+        0 if item.get("applicability") == "related" else 1,
+        -len(item["reason"]), -float(item["score"]), str(item["record"]["id"])))
+    selected: list[dict[str, Any]] = []
+    estimated = 0
+    for item in ordered:
+        if len(selected) >= 3:
+            break
+        projected = _related_cue(item)
+        cost = _estimate_tokens(projected)
+        if estimated + cost <= 240:
+            selected.append(projected)
+            estimated += cost
+    return selected, estimated
+
+
+def _entry_catalogue(eligible: list[dict[str, Any]], budget: int) -> tuple[list[dict[str, Any]], int]:
+    """Bounded discovery, not a relevance assertion. Do not rank using guesses."""
+    selected: list[dict[str, Any]] = []
+    estimated = 0
+    ordered = sorted(eligible, key=lambda item: (
+        item["record"]["kind"] not in {"decision", "requirement"},
+        item["record"]["subject"], item["record"]["id"]))
+    for item in ordered:
+        projected = _cue(item, full=False, cue_limit=240)
+        # A catalogue is not a scored selection; don't spend its budget on
+        # ranking metadata or describe its entries as relevance matches.
+        projected.pop("score", None)
+        projected.pop("reason", None)
+        projected["mode"] = "catalogue-cue"
+        cost = _estimate_tokens(projected)
+        if estimated + cost <= budget:
+            selected.append(projected)
+            estimated += cost
+    return selected, estimated
 
 
 def prepare_context(
@@ -736,6 +807,7 @@ def prepare_context(
     dedup_threshold: float = DEFAULT_DEDUP_THRESHOLD,
     include_historical: bool = False,
     sanitation: dict[str, Any] | None = None,
+    entry_catalogue: bool = False,
 ) -> dict[str, Any]:
     if sanitation is not None and include_historical:
         raise ContextProjectionError("sanitation does not accept historical retrieval")
@@ -756,6 +828,7 @@ def prepare_context(
     lifecycle = effective_lifecycle_statuses(records)
     semantic_status = effective_statuses(records)
     eligible_records: list[dict[str, Any]] = []
+    scored_records: list[dict[str, Any]] = []
     candidates: list[dict[str, Any]] = []
     related_candidates: list[dict[str, Any]] = []
     lifecycle_omitted = 0
@@ -788,6 +861,8 @@ def prepare_context(
             paths=query_paths,
             task_id=task_id,
         )
+        item = {"record": record, "score": score, "reason": reasons, "lifecycle": life}
+        scored_records.append(item)
         if not matched:
             related, related_reasons = _possibly_related(record, query=query, task_id=task_id)
             if related:
@@ -800,13 +875,16 @@ def prepare_context(
             else:
                 relevance_omitted += 1
             continue
-        candidates.append({"record": record, "score": score, "reason": reasons, "lifecycle": life})
+        candidates.append(item)
     candidates.sort(key=lambda item: (-float(item["score"]), str(item["record"]["id"])))
     prepared = prepare_relevance(root)
     selected, estimated, budget_omitted, duplicate_omitted = _select_primary(
         candidates, budget=budget, dedup_threshold=dedup_threshold,
     )
     legacy_selected = selected
+    legacy_candidates = candidates
+    legacy_related_candidates = related_candidates
+    legacy_related, _ = _select_related(related_candidates)
     preference_error = None
     preference_elapsed_ms = 0.0
     if prepared.mapping is not None and prepared.mapping.selection_mode == "prefer":
@@ -822,20 +900,35 @@ def prepare_context(
             preference_error = f"{type(exc).__name__}: {exc}"
         preference_elapsed_ms = (perf_counter() - preference_started) * 1000
 
-    related_candidates.sort(
-        key=lambda item: (-len(item["reason"]), -float(item["score"]), str(item["record"]["id"]))
-    )
-    possibly_related: list[dict[str, Any]] = []
-    related_estimated = 0
-    for item in related_candidates:
-        if len(possibly_related) >= 3:
-            break
-        projected = _related_cue(item)
-        cost = _estimate_tokens(projected)
-        if related_estimated + cost > 240:
-            continue
-        possibly_related.append(projected)
-        related_estimated += cost
+    if (prepared.mapping is not None and prepared.mapping.selection_mode == "applicable"
+            and not include_historical):
+        preference_started = perf_counter()
+        try:
+            proposed, related = applicable_candidates(prepared.mapping, query_scopes,
+                                                        scored_records, candidates, related_candidates)
+            selected, estimated, budget_omitted, duplicate_omitted = _select_primary(
+                proposed, budget=budget, dedup_threshold=dedup_threshold)
+            candidates, related_candidates = proposed, related
+            relevance_omitted = len(eligible_records) - len(candidates) - len(related_candidates)
+        except Exception as exc:
+            preference_error = f"{type(exc).__name__}: {exc}"
+        preference_elapsed_ms = (perf_counter() - preference_started) * 1000
+
+    possibly_related, related_estimated = _select_related(related_candidates)
+    # The entry call may offer a tiny catalogue when no useful primary item
+    # fits/is found. Never mark catalogue entries as relevance matches or
+    # feed them into protected context sanitation. Keep one primary budget.
+    catalogue: list[dict[str, Any]] = []
+    catalogue_estimated = 0
+    if (entry_catalogue and not selected and not include_historical and sanitation is None
+            and 0 < len(scored_records) <= 12):
+        catalogue, catalogue_estimated = _entry_catalogue(scored_records, budget)
+        # Avoid showing the same record as both a catalogue and a related cue.
+        catalogue_ids = {item["id"] for item in catalogue}
+        possibly_related, related_estimated = _select_related([
+            item for item in related_candidates if item["record"]["id"] not in catalogue_ids])
+        legacy_related, _ = _select_related([
+            item for item in legacy_related_candidates if item["record"]["id"] not in catalogue_ids])
 
     payload = {
         "format": PROJECTION_FORMAT,
@@ -864,6 +957,10 @@ def prepare_context(
         "canonicalDurableStore": ".agent-knowledge",
         "runtimeProjectionState": ".agent-work",
     }
+    if catalogue:
+        payload["entryCatalogue"] = catalogue
+        payload["entryCatalogueEstimatedTokens"] = catalogue_estimated
+        payload["entryCatalogueOmitted"] = len(scored_records) - len(catalogue)
     if sanitation is not None:
         # Experimental report/preview, not a delivered canonical projection.
         # Do not publish it to the last-projection, usage or delta caches.
@@ -909,10 +1006,11 @@ def prepare_context(
         report_path=last_projection_path(root).with_name("last-relevance-shadow.json"),
         projection=payload,
         records=eligible_records,
-        candidates=candidates,
-        related_candidates=related_candidates,
+        candidates=legacy_candidates,
+        related_candidates=legacy_related_candidates,
         prepared=prepared,
         legacy_selected=legacy_selected,
+        legacy_related=legacy_related,
         preference_error=preference_error,
         preference_elapsed_ms=preference_elapsed_ms,
     )

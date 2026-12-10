@@ -38,8 +38,11 @@ def account_projection(payload: dict[str, Any]) -> dict[str, Any]:
     body = {k: v for k, v in payload.items() if k not in {"efficiency", "runtimeWarnings"}}
     task = body.get("task", {})
     operational = body.get("operational", {})
+    # Entry-only catalogue cues are knowledge content, not retrieval metadata.
+    # Keep historical fingerprints identical for ordinary projections.
+    sections = (*_SECTIONS, "entryCatalogue") if "entryCatalogue" in body else _SECTIONS
     knowledge = {key: [{k: v for k, v in row.items() if k not in _DIAGNOSTIC_FIELDS}
-                       for row in body.get(key, [])] for key in _SECTIONS}
+                       for row in body.get(key, [])] for key in sections}
     task_size = _size(task) if "task" in body else (0, 0)
     op_size = _size(operational) if "operational" in body else (0, 0)
     rows = [_size(row) for values in knowledge.values() for row in values]
