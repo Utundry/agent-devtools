@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import unicodedata
 import uuid
 from contextlib import closing
 from pathlib import Path
@@ -77,6 +78,24 @@ def _strings(values: Iterable[str] | None) -> list[str]:
 
 def _tokens(value: str) -> set[str]:
     return {item.lower() for item in _TOKEN_RE.findall(value) if len(item) > 1}
+
+
+# Retrieval-only stop terms. Keep the legacy tokenizer for duplicate overlap
+# and historical projection accounting; never reinterpret an explicit scope.
+_LEXICAL_STOP = frozenset("""
+a an the and or of to in on at for from by with as is are be was were
+this that these those it its not we you our your implement implemented
+implementing make create add change need task project
+на в во с со к ко по за из от до для при о об и или но а не ни
+это этот эта эти того что как так чтобы который которые уже еще ещё
+реализовать реализуем реализация сделать добавить изменить исправить
+обновить необходимо нужно задача проект
+""".split())
+
+
+def _lexical_terms(value: str) -> set[str]:
+    return {item.casefold() for item in _TOKEN_RE.findall(unicodedata.normalize("NFC", value))
+            if len(item) > 1} - _LEXICAL_STOP
 
 
 def _scope_parts(value: str) -> tuple[str, ...]:
@@ -276,12 +295,12 @@ def _score_record(
             " ".join(str(x) for x in record.get("scope", [])),
         ]
     )
-    query_tokens = _tokens(query)
-    record_tokens = _tokens(haystack)
+    query_tokens = _lexical_terms(query)
+    record_tokens = _lexical_terms(haystack)
     overlap = sorted(query_tokens & record_tokens)
     session = record.get("sourceSession") if isinstance(record.get("sourceSession"), dict) else {}
     source_task_id = str(session.get("taskId") or "")
-    source_goal_tokens = _tokens(str(session.get("taskGoal") or ""))
+    source_goal_tokens = _lexical_terms(str(session.get("taskGoal") or ""))
     same_task = bool(task_id and source_task_id and source_task_id == task_id)
     cross_task = bool(task_id and source_task_id and source_task_id != task_id)
     if overlap:
@@ -299,8 +318,8 @@ def _score_record(
         # changing the established lexical/dedup tokenization of all text.
         leaf = str(record.get("subject") or "").replace("\\", "/").rsplit("/", 1)[-1]
         subject_terms = {word.casefold() for word in re.findall(r"[^\W_]+", leaf)
-                         if len(word) >= 4}
-        query_address_terms = {word.casefold() for word in re.findall(r"[^\W_]+", query)}
+                         if len(word) >= 4 and word.casefold() not in _LEXICAL_STOP}
+        query_address_terms = {word.casefold() for word in re.findall(r"[^\W_]+", query)} - _LEXICAL_STOP
         address_overlap = sorted(subject_terms & query_address_terms)
         address_match = bool(address_overlap and len(overlap) >= 3)
         if address_match:
@@ -350,16 +369,14 @@ def _possibly_related(
     task_id: str,
 ) -> tuple[bool, list[str]]:
     """Return a bounded cross-task relevance hint without weakening primary selection."""
-    query_tokens = _tokens(query)
+    query_tokens = _lexical_terms(query)
     if not query_tokens:
         return False, []
     session = record.get("sourceSession") if isinstance(record.get("sourceSession"), dict) else {}
     source_task_id = str(session.get("taskId") or "")
     if not source_task_id or not task_id or source_task_id == task_id:
         return False, []
-    source_goal_tokens = _tokens(str(session.get("taskGoal") or ""))
-    if not source_goal_tokens:
-        return False, []
+    source_goal_tokens = _lexical_terms(str(session.get("taskGoal") or ""))
     source_overlap = sorted(query_tokens & source_goal_tokens)
     record_text = " ".join([
         str(record.get("subject") or ""),
@@ -367,11 +384,12 @@ def _possibly_related(
         " ".join(str(x) for x in record.get("scope", [])),
         " ".join(str(x) for x in record.get("anchors", [])),
     ])
-    record_overlap = sorted(query_tokens & _tokens(record_text))
-    related = len(source_overlap) >= 2 or (bool(source_overlap) and bool(record_overlap))
+    record_overlap = sorted(query_tokens & _lexical_terms(record_text))
+    related = (len(source_overlap) >= 2 or (bool(source_overlap) and bool(record_overlap))
+               or len(record_overlap) >= 2)
     if not related:
         return False, []
-    reasons = ["related:source-task-goal:" + ",".join(source_overlap[:5])]
+    reasons = ["related:source-task-goal:" + ",".join(source_overlap[:5])] if source_overlap else []
     if record_overlap:
         reasons.append("related:record:" + ",".join(record_overlap[:5]))
     return True, reasons
@@ -776,7 +794,12 @@ def _select_primary(candidates: list[dict[str, Any]], *, budget: int,
 def _select_related(candidates: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
     ordered = sorted(candidates, key=lambda item: (
         0 if item.get("applicability") == "related" else 1,
-        -len(item["reason"]), -float(item["score"]), str(item["record"]["id"])))
+        -sum(len(reason.split(":", 2)[-1].split(",")) for reason in item["reason"]
+             if reason.startswith("related:record:")),
+        -sum(len(reason.split(":", 2)[-1].split(",")) for reason in item["reason"]
+             if reason.startswith("related:source-task-goal:")),
+        0 if (item["record"].get("compactKnowledge") or {}).get("summary") else 1,
+        -float(item["score"]), str(item["record"]["id"])))
     selected: list[dict[str, Any]] = []
     estimated = 0
     for item in ordered:
@@ -905,6 +928,11 @@ def prepare_context(
         candidates.append(item)
     candidates.sort(key=lambda item: (-float(item["score"]), str(item["record"]["id"])))
     prepared = prepare_relevance(root)
+    # Alias matches are derived hints, not edits to the task's declared scope.
+    alias_matches = (prepared.mapping.match_query_aliases(query)
+                     if prepared.mapping is not None and not query_scopes else [])
+    alias_scopes = sorted({scope for match in alias_matches for scope in match["scopes"]})
+    selection_scopes = query_scopes or alias_scopes
     selected, estimated, budget_omitted, duplicate_omitted = _select_primary(
         candidates, budget=budget, dedup_threshold=dedup_threshold,
     )
@@ -931,8 +959,12 @@ def prepare_context(
             and not include_historical):
         preference_started = perf_counter()
         try:
-            proposed, related = applicable_candidates(prepared.mapping, query_scopes,
+            proposed, related = applicable_candidates(prepared.mapping, selection_scopes,
                                                         scored_records, candidates, related_candidates)
+            if alias_scopes:
+                for item in (*proposed, *related):
+                    if item.get("applicability") in {"direct", "related"}:
+                        item["reason"] = [*item["reason"], "applicability:query-alias"]
             selected, estimated, budget_omitted, duplicate_omitted = _select_primary(
                 proposed, budget=budget, dedup_threshold=dedup_threshold)
             candidates, related_candidates = proposed, related
@@ -989,30 +1021,66 @@ def prepare_context(
         from agent_devtools.core.hashing import stable_fingerprint
         payload["knowledgeRevisionFingerprint"] = stable_fingerprint({
             "schema": "agent-devtools-project-knowledge-v2", "records": sorted(records, key=lambda row: row["id"])})
-        # Facts, not an assessment of unobserved historical work.
-        quality = []
-        if not records:
-            quality.append("KNOWLEDGE_INSUFFICIENT: no records in configured sources; cause unknown")
-        elif not selected:
-            quality.append("KNOWLEDGE_INSUFFICIENT: no primary selection; review applicability, sources and budget")
-        if budget_omitted:
-            quality.append("PROJECTION_LIMIT: candidates omitted by budget")
-        if not selected and prepared.mapping is not None:
-            task_class = prepared.mapping.classify(query_scopes)
-            unknown = sum(prepared.mapping.record(r).state == "UNKNOWN" for r in eligible_records)
-            if task_class.state == "UNKNOWN" or unknown:
-                quality.append(f"CLASSIFICATION_GAP: task={task_class.state}, unknown eligible records={unknown}; not proof of irrelevance")
-        if prepared.configured and (prepared.error or preference_error):
-            quality.append("RETRIEVAL_CONFIGURATION: applicability unavailable; canonical fallback used")
-        direct_omitted = [item["record"]["id"] for item in candidates
-                          if item.get("applicability") in {"direct", "global"}
-                          and item["record"]["kind"] in {"decision", "requirement"}
-                          and item["record"]["id"] not in {r["id"] for r in selected}]
-        if direct_omitted:
-            quality.append("Applicable constraints not delivered: " + ", ".join(direct_omitted[:8]) +
-                           (f" (+{len(direct_omitted)-8})" if len(direct_omitted) > 8 else ""))
-        if quality:
-            payload["knowledgeDiagnostics"] = quality
+    coverage = {"jsonRecords": len(records) if inventory is None else
+                sum(loc["kind"] == "json" for loc in sources.values()),
+                "markdownConfigured": inventory is not None}
+    if inventory is not None:
+        marked_paths = {loc["relativePath"] for loc in sources.values() if loc["kind"] == "markdown"}
+        coverage.update(markdownFiles=len(inventory.sections), markdownFilesWithKnowledge=len(marked_paths),
+                        markdownRecords=sum(loc["kind"] == "markdown" for loc in sources.values()))
+    payload["knowledgeCoverage"] = coverage
+    facts = {"eligibleRecords": len(eligible_records), "primaryCandidates": len(candidates),
+             "relatedCandidates": len(related_candidates), "budgetOmitted": budget_omitted,
+             "hasScope": bool(query_scopes), "hasPaths": bool(query_paths),
+             "eligibleWithoutScope": sum(not r.get("scope") for r in eligible_records),
+             "queryTerms": len(_lexical_terms(query)),
+             "aliasMatches": alias_matches, "aliasScopesUsed": alias_scopes if (
+                 prepared.mapping is not None and prepared.mapping.selection_mode == "applicable"
+                 and not preference_error and not include_historical) else []}
+    if not selected:
+        facts["emptyPrimaryReason"] = ("no-records" if not records else
+            "no-lifecycle-eligible-records" if not eligible_records else
+            "no-primary-candidates" if not candidates else
+            "budget" if budget_omitted else "selection-filtered")
+    payload["retrievalDiagnostics"] = facts
+    quality = []
+    if not selected:
+        cause = {"no-records": "no records in configured sources",
+                 "no-lifecycle-eligible-records": "no lifecycle/status-eligible records",
+                 "no-primary-candidates": "no primary candidates (budget was not the cause)",
+                 "budget": "primary candidates exist but do not fit the budget",
+                 "selection-filtered": "primary candidates were filtered"}[facts["emptyPrimaryReason"]]
+        if relevance_omitted:
+            cause += f"; {relevance_omitted} active record(s) did not match"
+        if facts["emptyPrimaryReason"] == "no-primary-candidates" and facts["eligibleWithoutScope"]:
+            cause += f"; {facts['eligibleWithoutScope']} eligible record(s) without scope"
+        if not query_scopes and not query_paths and not facts["aliasScopesUsed"] and eligible_records:
+            cause += "; no task scope/paths supplied; use known scope or native source search"
+        quality.append("KNOWLEDGE_INSUFFICIENT: " + cause)
+    if budget_omitted:
+        quality.append("PROJECTION_LIMIT: candidates omitted by budget")
+    if inventory is not None and not coverage["markdownRecords"]:
+        if coverage["markdownFiles"]:
+            quality.append(f"SEMANTIC_COVERAGE_GAP: Markdown configured, {coverage['markdownFiles']} file(s), 0 knowledge records; when editing reusable facts, mark the canonical section, do not mirror it into JSON")
+        else:
+            quality.append("SEMANTIC_COVERAGE_GAP: Markdown configured, no source files matched; check include patterns if documentation is expected")
+    if not selected and prepared.mapping is not None:
+        task_class = prepared.mapping.classify(query_scopes or facts["aliasScopesUsed"])
+        unknown = sum(prepared.mapping.record(r).state == "UNKNOWN" for r in eligible_records)
+        facts.update(taskClassification=task_class.state, unknownEligibleRecords=unknown)
+        if eligible_records and (task_class.state == "UNKNOWN" or unknown):
+            quality.append(f"CLASSIFICATION_GAP: task={task_class.state}, unknown eligible records={unknown}; not proof of irrelevance")
+    if prepared.configured and (prepared.error or preference_error):
+        quality.append("RETRIEVAL_CONFIGURATION: applicability unavailable; canonical fallback used")
+    direct_omitted = [item["record"]["id"] for item in candidates
+                      if item.get("applicability") in {"direct", "global"}
+                      and item["record"]["kind"] in {"decision", "requirement"}
+                      and item["record"]["id"] not in {r["id"] for r in selected}]
+    if direct_omitted:
+        quality.append("Applicable constraints not delivered: " + ", ".join(direct_omitted[:8]) +
+                       (f" (+{len(direct_omitted)-8})" if len(direct_omitted) > 8 else ""))
+    if quality:
+        payload["knowledgeDiagnostics"] = quality
     if catalogue:
         payload["entryCatalogue"] = catalogue
         payload["entryCatalogueEstimatedTokens"] = catalogue_estimated

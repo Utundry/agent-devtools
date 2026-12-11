@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import hashlib
+import re
+import unicodedata
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,7 +36,7 @@ class ScopeMapping:
     def __init__(self, policy: Any, raw: Any):
         if not isinstance(raw, dict) or type(raw.get("version")) is not int or raw["version"] != 1:
             raise ShadowConfigError("knowledgeRelevance requires version=1")
-        if set(raw) - {"version", "scopeMap", "dependencyDepth", "persistIndex", "selectionMode"}:
+        if set(raw) - {"version", "scopeMap", "dependencyDepth", "persistIndex", "selectionMode", "queryAliases"}:
             raise ShadowConfigError("unknown knowledgeRelevance field")
         self.dependency_depth = raw.get("dependencyDepth", 1)
         if type(self.dependency_depth) is not int or not 0 <= self.dependency_depth <= 3:
@@ -62,12 +64,34 @@ class ScopeMapping:
                 raise ShadowConfigError(f"invalid feature list for scope {prefix!r}")
             canonical[key] = sorted(features)
             self.rules[key] = policy.mask_for(features)
+        aliases = raw.get("queryAliases", {})
+        if not isinstance(aliases, dict) or len(aliases) > 256:
+            raise ShadowConfigError("knowledgeRelevance.queryAliases must be an object with at most 256 phrases")
+        self.query_aliases: dict[tuple[str, ...], tuple[str, ...]] = {}
+        for phrase, scopes in aliases.items():
+            words = self._query_words(phrase) if isinstance(phrase, str) else ()
+            if (not words or len(words) > 8 or len(phrase) > 128 or words in self.query_aliases
+                    or not isinstance(scopes, list) or not scopes or len(scopes) > 16
+                    or any(not isinstance(scope, str) or self.classify([scope]).state != "SCOPED" for scope in scopes)):
+                raise ShadowConfigError(f"invalid or duplicate query alias: {phrase!r}")
+            self.query_aliases[words] = tuple(sorted({_scope(scope) for scope in scopes}))
         self.fingerprint = hashlib.sha256(json.dumps({
             "version": 1,
             "featureBits": policy.feature_bits,
             "affects": {k: sorted(v) for k, v in policy.features.items()},
             "scopeMap": canonical,
         }, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _query_words(value: str) -> tuple[str, ...]:
+        return tuple(re.findall(r"[^\W_]+", unicodedata.normalize("NFC", value).casefold()))
+
+    def match_query_aliases(self, query: str) -> list[dict[str, Any]]:
+        # Exact token sequences; no substring, stemming, translation, or implicit global scope.
+        words = self._query_words(query)
+        return [{"phrase": " ".join(phrase), "scopes": list(scopes)}
+                for phrase, scopes in sorted(self.query_aliases.items())
+                if any(words[i:i + len(phrase)] == phrase for i in range(len(words) - len(phrase) + 1))]
 
     def classify(self, scopes: Iterable[str]) -> Classification:
         mask = 0
@@ -261,6 +285,8 @@ def record_shadow(
 
             state = ShadowState.load(report_path.with_name("relevance-shadow-state.json"))
             index = RelevanceIndex(mapping, state.cache if mapping.persist_index else None)
+            report["queryAliasHints"] = (projection.get("retrievalDiagnostics") or {}).get("aliasMatches", [])
+            report["aliasScopesUsed"] = (projection.get("retrievalDiagnostics") or {}).get("aliasScopesUsed", [])
             report.update(compare_projection(
                 mapping,
                 scopes=projection.get("scope", []),

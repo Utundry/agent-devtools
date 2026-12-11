@@ -1130,13 +1130,20 @@ def _render_begin_knowledge(projection: dict) -> None:
     primary = projection.get("knowledge", [])
     related = projection.get("possiblyRelated", [])
     catalogue = projection.get("entryCatalogue", [])
-    if not primary:
-        omitted = projection.get("omitted", {})
-        print("  durable context: none selected (no eligible match or budget exhausted)")
-        if omitted.get("irrelevant"):
-            print(f"  {omitted['irrelevant']} active record(s) did not match; scope may improve retrieval.")
-    for warning in projection.get("knowledgeDiagnostics", []):
+    diagnostics = projection.get("knowledgeDiagnostics", [])
+    if not primary and not any(w.startswith("KNOWLEDGE_INSUFFICIENT:") for w in diagnostics):
+        print("  durable context: none selected (selection details unavailable)")
+    for warning in diagnostics:
+        if warning.startswith("PROJECTION_LIMIT:"):
+            continue  # The numerical budget omission below is more specific.
         print(f"  {warning}")
+    coverage = projection.get("knowledgeCoverage", {})
+    if coverage.get("markdownRecords"):
+        print(f"  sources: JSON={coverage['jsonRecords']}; Markdown={coverage['markdownRecords']} "
+              f"records in {coverage['markdownFilesWithKnowledge']}/{coverage['markdownFiles']} files")
+    facts = projection.get("retrievalDiagnostics", {})
+    if facts.get("aliasScopesUsed"):
+        print("  query aliases (derived scope, not task declaration): " + ", ".join(facts["aliasScopesUsed"]))
     for rows, label in ((primary, "durable context"),
                         (related, "possibly related (weaker cues)"),
                         (catalogue, "active catalogue (applicability not established)")):
@@ -1144,6 +1151,11 @@ def _render_begin_knowledge(projection: dict) -> None:
             print(f"  {label}: {len(rows)}")
             for item in rows:
                 print(render_item(item))
+                if label == "possibly related (weaker cues)":
+                    # Show why a weak cue was delivered, not a claim of relevance.
+                    matches = [r for r in item.get("reason", []) if r.startswith(("related:", "applicability:"))]
+                    if matches:
+                        print("  match: " + "; ".join(matches))
     omitted_count = (projection.get("omitted", {}).get("contextBudget", 0)
                      + projection.get("entryCatalogueOmitted", 0))
     if omitted_count:
@@ -1294,7 +1306,7 @@ def main_begin(root: Path, args: argparse.Namespace) -> int:
         if transferred_history.get("status") == "not-included-legacy":
             print("  recovery: legacy handoff did not include semantic history")
         if receipt.get("pendingTaskBoundaries"):
-            print(f"  recovery: {receipt['pendingTaskBoundaries']} archived task(s) have pending work; context sanitize --preview")
+            print(f"  recovery: {receipt['pendingTaskBoundaries']} archived task(s) pending; relevance to this task not established (context sanitize --preview if needed)")
         elif receipt.get("status") == "unavailable" and receipt.get("reason") != "no valid current task":
             print(f"  recovery: unavailable ({receipt.get('reason')}); do not assume context is complete")
         if recovered_context is not None:
