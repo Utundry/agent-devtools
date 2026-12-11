@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from .chunks import Chunk, ChunkError, chunk_text, semantic_chunk
 from .config import ContextConfig
-from .index import ContextIndexError, discover_files
+from .index import ContextIndexError, discover_files, _configured_knowledge
 from .semantic_map import SemanticMapError, load_semantic_map, resolve_mapping
 
 _STABLE_PREFIXES = ("symbol:", "semantic:", "struct:", "heading:")
@@ -66,6 +66,13 @@ def _stable_chunks(config: ContextConfig) -> dict[str, SemanticState]:
         raise ContextIndexError(str(exc)) from exc
 
     result: dict[str, SemanticState] = {}
+    knowledge_by_path, _ = _configured_knowledge(config, files)
+    for path, rows in knowledge_by_path.items():
+        for record, locator, metadata in rows:
+            if locator["kind"] == "markdown":
+                ident = "knowledge:" + record["id"]
+                _add_state(result, SemanticState(ident, path, "knowledge-section", locator["heading"], ident,
+                                                 locator["startLine"], locator["endLine"], locator["revision"]))
     for rel, info in files.items():
         if not info.is_text:
             continue

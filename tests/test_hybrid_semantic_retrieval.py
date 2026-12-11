@@ -59,7 +59,7 @@ class HybridSemanticRetrievalTests(unittest.TestCase):
             self.make_project(root)
             config = load_context_config(root)
             report = ensure_index(config)
-            self.assertEqual(3, index_stats(config)["schemaVersion"])
+            self.assertEqual(4, index_stats(config)["schemaVersion"])
             self.assertTrue(report["fts5"])
 
             result = query_context(config, "runtime state synchronization multi-agent", limit=5, budget=1000)

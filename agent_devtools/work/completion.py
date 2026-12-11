@@ -153,6 +153,8 @@ def _run_development_verification(root: Path, *, no_cache: bool, resume: bool) -
 def _promote_required_semantics(root: Path) -> tuple[dict[str, Any], list[str]]:
     report = semantic_checkpoint(root)
     promoted: list[str] = []
+    if any(item.get("representationReview") for item in report["requiredPromotions"]):
+        raise TaskStateError("stale knowledge representation; re-attest exact current revision before promotion")
     for item in report["requiredPromotions"]:
         record = remember_knowledge(root, event_id=str(item["eventId"]))
         promoted.append(str(record["id"]))
@@ -201,7 +203,7 @@ def complete_work(
     knowledge = validate_knowledge(root)
     if not knowledge.get("ok"):
         raise TaskStateError(
-            "cannot complete work while durable knowledge has conflicts or dangling supersedes"
+            "cannot complete work while durable knowledge has conflicts or dangling supersedes; run knowledge validate to inspect source diagnostics"
         )
 
     adaptive = bool(verification_command)
@@ -257,7 +259,7 @@ def complete_work(
         knowledge = validate_knowledge(root)
         if not knowledge.get("ok"):
             raise TaskStateError(
-                "cannot complete work while durable knowledge has conflicts or dangling supersedes"
+                "cannot complete work while durable knowledge has conflicts or dangling supersedes; run knowledge validate to inspect source diagnostics"
             )
 
     if profile.verification_mode == "check":
@@ -310,6 +312,12 @@ def complete_work(
                   "then retry `agent work complete`."
             ) from exc
 
+    # A native document edit during an executed check must not invalidate closeout.
+    if "sourceDiagnostics" in knowledge:
+        knowledge = validate_knowledge(root)
+        if not knowledge.get("ok"):
+            raise TaskStateError("unified knowledge changed or became invalid during verification; run knowledge validate")
+        semantic = require_semantic_closeout(root)
     task = complete_task(root, summary=summary)
     return {
         "format": "agent-devtools-work-complete",

@@ -13,6 +13,7 @@ from agent_devtools.core.io import atomic_json_write
 from agent_devtools.core.workspace import default_work_root
 from .context_accounting import account_projection, accounting_status, empty_accounting, record_accounting
 from .knowledge import effective_lifecycle_statuses, effective_statuses, explain, load_records
+from .knowledge_inventory import require_project_inventory
 from .knowledge_compact import compact_cue, qualifiers
 from .relevance_shadow import record_shadow
 from .relevance_preference import applicable_candidates, prepare_relevance, prefer_candidates
@@ -386,6 +387,7 @@ def _related_cue(item: dict[str, Any]) -> dict[str, Any]:
         **compact_cue(record, 120),
         "expandRef": f"knowledge:{record['id']}",
         "mode": "related-cue",
+        **_source_fields(item),
     }
 
 
@@ -403,7 +405,9 @@ def _dedupe(items: list[dict[str, Any]], threshold: float) -> tuple[list[dict[st
     for item in items:
         constraint = (item.get("applicability") in {"direct", "global"}
                       and item["record"].get("kind") in {"decision", "requirement"})
-        if not constraint and any(_jaccard(item["record"], existing["record"]) >= threshold for existing in kept):
+        if not constraint and not (item.get("source") or {}).get("kind") == "markdown" and any(
+                (existing.get("source") or {}).get("kind") != "markdown"
+                and _jaccard(item["record"], existing["record"]) >= threshold for existing in kept):
             omitted += 1
             continue
         kept.append(item)
@@ -412,6 +416,16 @@ def _dedupe(items: list[dict[str, Any]], threshold: float) -> tuple[list[dict[st
 
 def _estimate_tokens(value: Any) -> int:
     return max(1, (len(json.dumps(value, ensure_ascii=False, sort_keys=True)) + 3) // 4)
+
+
+def _source_fields(item: dict[str, Any]) -> dict[str, Any]:
+    source = item.get("source")
+    if not source or source.get("kind") != "markdown":
+        return {}
+    path = source["relativePath"]
+    return {"source": {"path": path, "anchor": source.get("anchor"),
+                       "startLine": source["startLine"], "endLine": source["endLine"]},
+            "revisionRef": source["reference"]}
 
 
 def _cue(item: dict[str, Any], *, full: bool, cue_limit: int = 180) -> dict[str, Any]:
@@ -426,6 +440,7 @@ def _cue(item: dict[str, Any], *, full: bool, cue_limit: int = 180) -> dict[str,
         "confidence": record.get("confidence"),
         "expandRef": f"knowledge:{record['id']}",
         "mode": "full" if full else "cue",
+        **_source_fields(item),
     }
     statement = str(record.get("statement") or "")
     if full:
@@ -824,7 +839,13 @@ def prepare_context(
     query_paths = _strings([*((state or {}).get("changedFiles", []) if isinstance(state, dict) else []), *paths])
     task_id = str((state or {}).get("taskId") or "") if isinstance(state, dict) else ""
 
-    records = load_records(root)
+    from .knowledge import KnowledgeError
+    try:
+        inventory = require_project_inventory(root)
+    except KnowledgeError as exc:
+        raise ContextProjectionError(str(exc)) from exc
+    records = list(inventory.records) if inventory is not None else load_records(root)
+    sources = inventory.sources if inventory is not None else {}
     lifecycle = effective_lifecycle_statuses(records)
     semantic_status = effective_statuses(records)
     eligible_records: list[dict[str, Any]] = []
@@ -861,7 +882,12 @@ def prepare_context(
             paths=query_paths,
             task_id=task_id,
         )
-        item = {"record": record, "score": score, "reason": reasons, "lifecycle": life}
+        source = sources.get(record["id"])
+        if source and source.get("kind") == "markdown" and source["relativePath"] in query_paths:
+            score += 30
+            reasons.append("path:markdown-source+30")
+            matched = True
+        item = {"record": record, "score": score, "reason": reasons, "lifecycle": life, "source": source}
         scored_records.append(item)
         if not matched:
             related, related_reasons = _possibly_related(record, query=query, task_id=task_id)
@@ -871,6 +897,7 @@ def prepare_context(
                     "score": score,
                     "reason": related_reasons,
                     "lifecycle": life,
+                    "source": source,
                 })
             else:
                 relevance_omitted += 1
@@ -957,6 +984,25 @@ def prepare_context(
         "canonicalDurableStore": ".agent-knowledge",
         "runtimeProjectionState": ".agent-work",
     }
+    if inventory is not None:
+        payload["canonicalDurableStore"] = "project JSON and configured Markdown"
+        # Facts, not an assessment of unobserved historical work.
+        quality = []
+        if not records:
+            quality.append("KNOWLEDGE_INSUFFICIENT: no records in configured sources; cause unknown")
+        elif not selected:
+            quality.append("KNOWLEDGE_INSUFFICIENT: no primary selection; review applicability, sources and budget")
+        if budget_omitted:
+            quality.append("PROJECTION_LIMIT: candidates omitted by budget")
+        direct_omitted = [item["record"]["id"] for item in candidates
+                          if item.get("applicability") in {"direct", "global"}
+                          and item["record"]["kind"] in {"decision", "requirement"}
+                          and item["record"]["id"] not in {r["id"] for r in selected}]
+        if direct_omitted:
+            quality.append("Applicable constraints not delivered: " + ", ".join(direct_omitted[:8]) +
+                           (f" (+{len(direct_omitted)-8})" if len(direct_omitted) > 8 else ""))
+        if quality:
+            payload["knowledgeDiagnostics"] = quality
     if catalogue:
         payload["entryCatalogue"] = catalogue
         payload["entryCatalogueEstimatedTokens"] = catalogue_estimated
@@ -1058,4 +1104,22 @@ def expand_context(root: Path, reference: str) -> dict[str, Any]:
         value = value.split(":", 1)[1]
     if not value:
         raise ContextProjectionError("context expand requires a knowledge id or knowledge:<id> reference")
-    return explain(root, value)
+    from .task_history import valid_digest
+    if "@" in value and valid_digest(value.rsplit("@", 1)[1]):
+        from .context_units import resolve_unit
+        try:
+            resolved = resolve_unit(root, "knowledge:" + value, include_content=True)
+        except ValueError as exc:
+            raise ContextProjectionError(str(exc)) from exc
+        if resolved["status"] != "ok":
+            raise ContextProjectionError("exact knowledge revision unavailable: " + resolved["status"])
+        return {"format": "agent-devtools-knowledge-explanation", "formatVersion": 1,
+                "record": resolved["content"], "effectiveLifecycleStatus": resolved["validity"],
+                "reference": resolved["reference"], "source": resolved.get("sourceLocator"),
+                "scope": resolved.get("scope", []),
+                "evidenceRefs": resolved["content"].get("evidenceRefs", [])}
+    from .knowledge import KnowledgeError
+    try:
+        return explain(root, value)
+    except KnowledgeError as exc:
+        raise ContextProjectionError(str(exc)) from exc

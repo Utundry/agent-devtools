@@ -70,7 +70,9 @@ def _resolve(root: Path, kind: str, ids: list[str], expected: str | None) -> tup
                      "scopeOrigin": "event-task" if isinstance(scope, list) else "unknown",
                      "validity": "recorded-event-not-current-truth", "kind": row.get("kind")}
     from .knowledge import load_records, effective_statuses, effective_lifecycle_statuses
-    records = load_records(root)
+    from .knowledge_inventory import require_project_inventory
+    inv = require_project_inventory(root)
+    records = list(inv.records) if inv is not None else load_records(root)
     matches = [row for row in records if row.get("id") == ids[0]]
     if len(matches) > 1:
         raise TaskHistoryError("ambiguous knowledge identity")
@@ -78,7 +80,8 @@ def _resolve(root: Path, kind: str, ids: list[str], expected: str | None) -> tup
         return None, {}
     row = matches[0]
     provenance = row.get("scopeProvenance") or {}
-    return row, {"source": "durable-knowledge", "scope": row.get("scope", []),
+    return row, {"source": "durable-knowledge",
+                 **({"sourceLocator": inv.sources[ids[0]]} if inv is not None else {}), "scope": row.get("scope", []),
                  "scopeOrigin": provenance.get("origin", "unknown"), "kind": row.get("kind"),
                  "validity": effective_lifecycle_statuses(records).get(ids[0]),
                  "semanticStatus": effective_statuses(records).get(ids[0])}

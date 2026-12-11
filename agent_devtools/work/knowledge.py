@@ -274,7 +274,9 @@ def promote(
     if confidence_value is not None and confidence_value not in _ALLOWED_CONFIDENCE:
         raise KnowledgeError("knowledge confidence must be low, medium or high")
     supersedes_ids = _strings(supersedes)
-    existing_records = load_records(root)
+    from .knowledge_inventory import require_project_inventory
+    inventory = require_project_inventory(root, allow_conflicts=True)
+    existing_records = list(inventory.records) if inventory is not None else load_records(root)
     existing = {item["id"]: item for item in existing_records}
     missing = [item for item in supersedes_ids if item not in existing]
     if missing:
@@ -292,7 +294,8 @@ def promote(
                            text=text, subject=subject, event_id=_event_id)
     if _event_id is not None and event is None:
         raise KnowledgeError("cannot recover the selected source event")
-    scope_values, scope_provenance = resolve_scope(scope, state, event)
+    explicit_scope = _strings(scope)
+    scope_values, scope_provenance = resolve_scope(explicit_scope, state, event)
     if compact is None and event is not None:
         metadata = event.get("metadata")
         if isinstance(metadata, dict):
@@ -305,6 +308,19 @@ def promote(
     evidence_values = _strings(evidence_refs)
     lifecycle = effective_lifecycle_statuses(existing_records)
     if not supersedes_ids:
+        if inventory is not None:
+            for item in existing_records:
+                if (inventory.sources[item["id"]]["kind"] == "markdown"
+                        and lifecycle[item["id"]] == "active"
+                        and item["status"] in {"active", "open", "confirmed"}
+                        and item["kind"] == kind and item["subject"] == subject
+                        and item["statement"] == text):
+                    supplied = {"anchors": anchor_values, "sourceRefs": source_ids,
+                                "evidenceRefs": evidence_values, "confidence": confidence_value,
+                                "scope": explicit_scope, COMPACT_KEY: compact}
+                    if any(value and value != item.get(key) for key, value in supplied.items()):
+                        raise KnowledgeError("knowledge is already documented; edit its Markdown source to change metadata")
+                    return item
         for item in existing_records:
             if (lifecycle.get(item["id"], "active") == "active"
                     and item["status"] == _default_status(kind)
@@ -411,6 +427,10 @@ def set_lifecycle(root: Path, *, record_id: str, lifecycle_status: str) -> dict[
     lifecycle_status = lifecycle_status.strip().lower()
     if lifecycle_status not in {"active", "historical", "rejected"}:
         raise KnowledgeError("explicit lifecycle status must be active, historical or rejected; superseded is relation-derived")
+    from .knowledge_inventory import require_project_inventory
+    inv = require_project_inventory(root, allow_conflicts=True)
+    if inv is not None and inv.sources.get(record_id, {}).get("kind") == "markdown":
+        raise KnowledgeError("edit lifecycleStatus in the canonical Markdown source")
     records = load_records(root)
     record = next((item for item in records if item["id"] == record_id), None)
     if record is None:
@@ -458,7 +478,11 @@ def _supersession_cycles(records: list[dict[str, Any]]) -> list[list[str]]:
 def supersede(root: Path, *, older_id: str, newer_id: str) -> dict[str, Any]:
     if older_id == newer_id:
         raise KnowledgeError("knowledge record cannot supersede itself")
-    records = load_records(root)
+    from .knowledge_inventory import require_project_inventory
+    inv = require_project_inventory(root, allow_conflicts=True)
+    if inv is not None and inv.sources.get(newer_id, {}).get("kind") == "markdown":
+        raise KnowledgeError("edit supersedes in the canonical Markdown source")
+    records = list(inv.records) if inv is not None else load_records(root)
     by_id = {item["id"]: item for item in records}
     if older_id not in by_id or newer_id not in by_id:
         missing = [item for item in (older_id, newer_id) if item not in by_id]
@@ -479,7 +503,9 @@ def supersede(root: Path, *, older_id: str, newer_id: str) -> dict[str, Any]:
 
 
 def explain(root: Path, record_id: str) -> dict[str, Any]:
-    records = load_records(root)
+    from .knowledge_inventory import require_project_inventory
+    inv = require_project_inventory(root)
+    records = list(inv.records) if inv is not None else load_records(root)
     by_id = {item["id"]: item for item in records}
     record = by_id.get(record_id)
     if record is None:
@@ -500,6 +526,7 @@ def explain(root: Path, record_id: str) -> dict[str, Any]:
         "format": "agent-devtools-knowledge-explanation",
         "formatVersion": 1,
         "record": record,
+        **({"source": inv.sources[record_id]} if inv is not None else {}),
         "effectiveLifecycleStatus": lifecycle[record_id],
         "supersedes": list(record.get("supersedes", [])),
         "supersededBy": superseded_by,
@@ -517,7 +544,9 @@ def soft_contradictions(root: Path, *, kind: str, text: str, subject: str, super
     text = str(text or "").strip()
     if not subject or not text:
         return []
-    records = load_records(root)
+    from .knowledge_inventory import require_project_inventory
+    inv = require_project_inventory(root, allow_conflicts=True)
+    records = list(inv.records) if inv is not None else load_records(root)
     statuses = effective_statuses(records)
     lifecycle = effective_lifecycle_statuses(records)
     supersedes_ids = set(_strings(supersedes))
@@ -565,7 +594,9 @@ def _conflicts_for_records(records: list[dict[str, Any]]) -> list[dict[str, Any]
 
 
 def conflicts(root: Path) -> list[dict[str, Any]]:
-    return _conflicts_for_records(load_records(root))
+    from .knowledge_inventory import project_inventory
+    inv = project_inventory(root)
+    return _conflicts_for_records(list(inv.records) if inv is not None else load_records(root))
 
 
 def validate_records(records: list[dict[str, Any]]) -> dict[str, Any]:
@@ -598,11 +629,15 @@ def validate_records(records: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def validate_knowledge(root: Path) -> dict[str, Any]:
-    return validate_records(load_records(root))
+    from .knowledge_inventory import project_inventory
+    inv = project_inventory(root)
+    return inv.validation if inv is not None else validate_records(load_records(root))
 
 
 def knowledge_status(root: Path) -> dict[str, Any]:
-    records = load_records(root)
+    from .knowledge_inventory import project_inventory
+    inv = project_inventory(root)
+    records = list(inv.records) if inv is not None else load_records(root)
     statuses = effective_statuses(records)
     lifecycle = effective_lifecycle_statuses(records)
     by_kind: dict[str, int] = {}
@@ -615,20 +650,21 @@ def knowledge_status(root: Path) -> dict[str, Any]:
         by_kind[kind] = by_kind.get(kind, 0) + 1
         by_status[status] = by_status.get(status, 0) + 1
         by_lifecycle[life] = by_lifecycle.get(life, 0) + 1
-    validation = validate_knowledge(root)
+    validation = inv.validation if inv is not None else validate_records(records)
     return {
         "format": "agent-devtools-knowledge-status",
         "formatVersion": 2,
         "records": len(records),
-        "canonicalStore": ".agent-knowledge",
+        "canonicalStore": "project JSON and configured Markdown" if inv is not None else ".agent-knowledge",
+        **({"sourceDiagnostics": inv.diagnostics} if inv is not None else {}),
         "sqliteDurableStore": False,
         "byKind": dict(sorted(by_kind.items())),
         "byEffectiveStatus": dict(sorted(by_status.items())),
         "byLifecycleStatus": dict(sorted(by_lifecycle.items())),
-        "conflicts": validation["conflicts"],
-        "danglingSupersedes": validation["danglingSupersedes"],
-        "invalidSupersedes": validation["invalidSupersedes"],
-        "supersessionCycles": validation["supersessionCycles"],
+        "conflicts": validation.get("conflicts", []),
+        "danglingSupersedes": validation.get("danglingSupersedes", []),
+        "invalidSupersedes": validation.get("invalidSupersedes", []),
+        "supersessionCycles": validation.get("supersessionCycles", []),
         "ok": validation["ok"],
     }
 

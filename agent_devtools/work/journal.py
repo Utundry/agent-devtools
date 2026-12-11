@@ -23,6 +23,7 @@ ALLOWED_KINDS = {
     "blocker",
     "boundary-disposition",
     "applicability-revocation",
+    "knowledge-representation",
 }
 
 

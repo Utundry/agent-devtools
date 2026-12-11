@@ -5,13 +5,14 @@ Markdown renderer. The caller supplies already-authorized source paths.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import stat
 import unicodedata
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -51,6 +52,7 @@ class MarkdownResult:
     sections: tuple[Section, ...]
     knowledge: tuple[ParsedKnowledge, ...]
     diagnostics: tuple[dict[str, Any], ...]
+    source_sha256: str | None = None
 
 
 def _diag(path: str, line: int, code: str, message: str, *, severity: str = 'error') -> dict[str, Any]:
@@ -311,6 +313,7 @@ def read_markdown(root: Path, relative: str, *, defaults=None) -> MarkdownResult
             raise ValueError('source changed during read; retry')
         if len(data) > MAX_BYTES:
             raise ValueError('source exceeds byte limit')
-        return parse_markdown(data.decode('utf-8'), path=relative, defaults=defaults)
+        return replace(parse_markdown(data.decode('utf-8'), path=relative, defaults=defaults),
+                       source_sha256=hashlib.sha256(data).hexdigest())
     except (OSError, ValueError, UnicodeError, RecursionError) as exc:
         return MarkdownResult((), (), (_diag(str(relative), 1, 'source-unavailable', str(exc)),))

@@ -5,11 +5,11 @@ import os
 import re
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from agent_devtools.core.files import iter_paths
-from agent_devtools.core.hashing import sha256_file
+from agent_devtools.core.hashing import sha256_file, stable_fingerprint
 from agent_devtools.core.pathmatch import matches_any, matches_pattern
 
 from .chunks import ChunkError, chunk_text, semantic_chunk
@@ -17,7 +17,7 @@ from .config import ContextConfig
 from .relations import build_definition_index, extract_relations
 from .semantic_map import SemanticMapError, load_semantic_map, resolve_mapping
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 class ContextIndexError(RuntimeError):
@@ -130,6 +130,7 @@ def _create_schema(
     config_fingerprint: str,
     semantic_map_fingerprint: str,
     semantic_map_targets: tuple[str, ...],
+    knowledge_signatures: dict[str, str],
 ) -> None:
     conn.executescript("""
         CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -161,7 +162,8 @@ def _create_schema(
         CREATE INDEX chunks_label_idx ON chunks(label);
         CREATE INDEX chunks_anchor_idx ON chunks(anchor);
         CREATE TABLE knowledge_semantics (
-            path TEXT PRIMARY KEY REFERENCES files(path) ON DELETE CASCADE,
+            path TEXT NOT NULL REFERENCES files(path) ON DELETE CASCADE,
+            chunk_id TEXT NOT NULL DEFAULT '',
             record_id TEXT NOT NULL,
             knowledge_kind TEXT NOT NULL,
             subject TEXT NOT NULL,
@@ -169,7 +171,8 @@ def _create_schema(
             scope_text TEXT NOT NULL,
             anchors_text TEXT NOT NULL,
             status TEXT NOT NULL,
-            lifecycle_status TEXT NOT NULL
+            lifecycle_status TEXT NOT NULL,
+            PRIMARY KEY(path, chunk_id)
         );
         CREATE INDEX knowledge_semantics_kind_idx ON knowledge_semantics(knowledge_kind);
         CREATE INDEX knowledge_semantics_lifecycle_idx ON knowledge_semantics(lifecycle_status);
@@ -189,6 +192,7 @@ def _create_schema(
         ("semantic_map_fingerprint", semantic_map_fingerprint),
         ("semantic_map_targets", json.dumps(list(semantic_map_targets), sort_keys=True)),
         ("fts5", "1" if use_fts else "0"),
+        ("knowledge_signatures", json.dumps(knowledge_signatures, sort_keys=True)),
     ])
     conn.commit()
 
@@ -223,6 +227,10 @@ def _knowledge_metadata(rel: str, text: str | None) -> dict[str, str] | None:
         return None
     if not isinstance(payload, dict) or payload.get("format") != "agent-devtools-project-knowledge":
         return None
+    return _metadata_from_record(payload)
+
+
+def _metadata_from_record(payload: dict) -> dict[str, str]:
     def joined(key: str) -> str:
         value = payload.get(key, [])
         if not isinstance(value, list):
@@ -240,14 +248,14 @@ def _knowledge_metadata(rel: str, text: str | None) -> dict[str, str] | None:
     }
 
 
-def _insert_knowledge_semantics(conn: sqlite3.Connection, rel: str, metadata: dict[str, str]) -> None:
+def _insert_knowledge_semantics(conn: sqlite3.Connection, rel: str, metadata: dict[str, str], *, chunk_id: str = "") -> None:
     conn.execute(
-        "INSERT INTO knowledge_semantics(path,record_id,knowledge_kind,subject,statement,scope_text,anchors_text,status,lifecycle_status) VALUES (?,?,?,?,?,?,?,?,?)",
-        (rel, metadata["record_id"], metadata["knowledge_kind"], metadata["subject"], metadata["statement"],
+        "INSERT INTO knowledge_semantics(path,chunk_id,record_id,knowledge_kind,subject,statement,scope_text,anchors_text,status,lifecycle_status) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (rel, chunk_id, metadata["record_id"], metadata["knowledge_kind"], metadata["subject"], metadata["statement"],
          metadata["scope_text"], metadata["anchors_text"], metadata["status"], metadata["lifecycle_status"]),
     )
 
-def _insert_chunk(conn: sqlite3.Connection, chunk, info: FileInfo, use_fts: bool) -> None:
+def _insert_chunk(conn: sqlite3.Connection, chunk, info: FileInfo, use_fts: bool, *, search_label: str | None = None) -> None:
     try:
         conn.execute(
             "INSERT INTO chunks(chunk_id,path,kind,label,anchor,selector,start_line,end_line,content,content_sha256,source_kind,weight,priority) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -264,12 +272,14 @@ def _insert_chunk(conn: sqlite3.Connection, chunk, info: FileInfo, use_fts: bool
     if use_fts:
         conn.execute(
             "INSERT INTO chunks_fts(chunk_id,path,label,content) VALUES (?,?,?,?)",
-            (chunk.chunk_id, chunk.path, chunk.label, chunk.content),
+            (chunk.chunk_id, chunk.path, search_label or chunk.label, chunk.content),
         )
 
 
-def _index_file(conn: sqlite3.Connection, config: ContextConfig, info: FileInfo, use_fts: bool, semantic_map) -> int:
+def _index_file(conn: sqlite3.Connection, config: ContextConfig, info: FileInfo, use_fts: bool, semantic_map, knowledge_rows=()) -> int:
     text = _read_text(config.root / info.path) if info.is_text else None
+    if knowledge_rows and (text is None or sha256_file(config.root / info.path) != info.sha256):
+        raise ContextIndexError(f"knowledge source changed during indexing: {info.path}; retry")
     regular = []
     if text is not None:
         try:
@@ -297,11 +307,31 @@ def _index_file(conn: sqlite3.Connection, config: ContextConfig, info: FileInfo,
         (info.path, info.sha256, info.size, info.source_kind, info.weight, info.priority),
     )
     knowledge_metadata = _knowledge_metadata(info.path, text)
+    json_rows = [metadata for record, loc, metadata in knowledge_rows if loc["kind"] == "json"]
+    if json_rows:
+        knowledge_metadata = json_rows[0]
     if knowledge_metadata is not None:
         _insert_knowledge_semantics(conn, info.path, knowledge_metadata)
     all_chunks = [*regular, *mapped]
     for chunk in all_chunks:
         _insert_chunk(conn, chunk, info, use_fts)
+    for record, locator, metadata in knowledge_rows:
+        if locator["kind"] != "markdown":
+            continue
+        # Same normalized record as work retrieval, not a second Markdown parser.
+        ident = "knowledge:" + record["id"]
+        chunk = replace(semantic_chunk(info.path, record["id"], ident,
+                                      record["statement"], locator["startLine"], locator["endLine"]),
+                        chunk_id=ident, anchor=None, kind="knowledge-section", label=locator["heading"])
+        historic = metadata["lifecycle_status"] != "active"
+        typed_info = replace(info, source_kind="history" if historic else "knowledge",
+                             weight=0.25 if historic else 1.35,
+                             priority="low" if historic else info.priority)
+        _insert_chunk(conn, chunk, typed_info, use_fts,
+                      search_label=" ".join((chunk.label, record["id"], metadata["subject"],
+                                             metadata["scope_text"], metadata["anchors_text"])))
+        _insert_knowledge_semantics(conn, info.path, metadata, chunk_id=ident)
+        all_chunks.append(chunk)
     synopsis_parts = [info.path, info.source_kind]
     if knowledge_metadata is not None:
         synopsis_parts.extend((
@@ -309,6 +339,10 @@ def _index_file(conn: sqlite3.Connection, config: ContextConfig, info: FileInfo,
             knowledge_metadata["scope_text"], knowledge_metadata["anchors_text"], knowledge_metadata["status"],
             knowledge_metadata["lifecycle_status"],
         ))
+    for _record, locator, metadata in knowledge_rows:
+        if locator["kind"] == "markdown":
+            synopsis_parts.extend((metadata["record_id"], metadata["knowledge_kind"], metadata["subject"],
+                                   metadata["scope_text"], metadata["anchors_text"], metadata["lifecycle_status"]))
     for chunk in all_chunks:
         synopsis_parts.extend((chunk.kind, chunk.label))
         if chunk.anchor:
@@ -351,7 +385,44 @@ def _rebuild_relations(conn: sqlite3.Connection, config: ContextConfig, files: d
                 )
 
 
-def _rebuild(config: ContextConfig, files: dict[str, FileInfo], *, use_fts: bool, semantic_map) -> dict:
+def _configured_knowledge(config: ContextConfig, files: dict[str, FileInfo]):
+    from agent_devtools.work.knowledge import KnowledgeError, effective_lifecycle_statuses, effective_statuses
+    from agent_devtools.work.knowledge_inventory import require_project_inventory
+    try:
+        inv = require_project_inventory(config.root)
+    except KnowledgeError as exc:
+        raise ContextIndexError(str(exc)) from exc
+    if inv is None:
+        return {}, {}
+    records = list(inv.records)
+    statuses = effective_statuses(records)
+    lifecycle = effective_lifecycle_statuses(records)
+    by_path = {}
+    for record in records:
+        ident = record["id"]
+        locator = inv.sources[ident]
+        rel = locator["relativePath"]
+        if rel not in files and locator["kind"] == "markdown":
+            info = _file_info(config, config.root / rel, rel, force=True)
+            if info is not None and info.is_text:
+                files[rel] = info
+        if rel not in files:
+            continue
+        if locator["kind"] == "markdown" and files[rel].sha256 != locator.get("sourceSha256"):
+            raise ContextIndexError(f"knowledge source changed during indexing: {rel}; retry")
+        metadata = _metadata_from_record(record)
+        metadata["status"] = statuses[ident]
+        metadata["lifecycle_status"] = lifecycle[ident]
+        if locator["kind"] == "json" and lifecycle[ident] != "active":
+            files[rel] = replace(files[rel], source_kind="history", weight=0.25, priority="low")
+        by_path.setdefault(rel, []).append((record, locator, metadata))
+    signatures = {rel: stable_fingerprint([(r["id"], loc["revision"], meta["status"], meta["lifecycle_status"])
+                                          for r, loc, meta in rows]) for rel, rows in by_path.items()}
+    return by_path, signatures
+
+
+def _rebuild(config: ContextConfig, files: dict[str, FileInfo], *, use_fts: bool, semantic_map,
+             knowledge_by_path, knowledge_signatures) -> dict:
     started = time.monotonic()
     db = config.database
     db.parent.mkdir(parents=True, exist_ok=True)
@@ -365,10 +436,11 @@ def _rebuild(config: ContextConfig, files: dict[str, FileInfo], *, use_fts: bool
             config_fingerprint=config.fingerprint,
             semantic_map_fingerprint=semantic_map.fingerprint,
             semantic_map_targets=semantic_map.target_files,
+            knowledge_signatures=knowledge_signatures,
         )
         chunks = 0
         for info in files.values():
-            chunks += _index_file(conn, config, info, use_fts, semantic_map)
+            chunks += _index_file(conn, config, info, use_fts, semantic_map, knowledge_by_path.get(info.path, ()))
         _rebuild_relations(conn, config, files)
         conn.commit()
         integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
@@ -396,13 +468,15 @@ def ensure_index(config: ContextConfig, *, rebuild: bool = False, force_no_fts: 
         files = discover_files(config)
     except SemanticMapError as exc:
         raise ContextIndexError(str(exc)) from exc
+    knowledge_by_path, knowledge_signatures = _configured_knowledge(config, files)
     use_fts = fts5_available() and not force_no_fts
     db = config.database
     building = db.with_name(db.name + ".building")
     if building.exists() and not db.exists():
         building.unlink(missing_ok=True)
     if rebuild or not db.is_file():
-        return _rebuild(config, files, use_fts=use_fts, semantic_map=semantic_map)
+        return _rebuild(config, files, use_fts=use_fts, semantic_map=semantic_map,
+                        knowledge_by_path=knowledge_by_path, knowledge_signatures=knowledge_signatures)
 
     conn = None
     try:
@@ -416,11 +490,22 @@ def ensure_index(config: ContextConfig, *, rebuild: bool = False, force_no_fts: 
         if not valid:
             conn.close()
             conn = None
-            return _rebuild(config, files, use_fts=use_fts, semantic_map=semantic_map)
+            return _rebuild(config, files, use_fts=use_fts, semantic_map=semantic_map,
+                        knowledge_by_path=knowledge_by_path, knowledge_signatures=knowledge_signatures)
 
         previous = {row["path"]: row["sha256"] for row in conn.execute("SELECT path, sha256 FROM files")}
         removed = sorted(set(previous) - set(files))
         changed_set = {rel for rel, info in files.items() if previous.get(rel) != info.sha256}
+        try:
+            old_signatures = json.loads(meta.get("knowledge_signatures", "{}"))
+            if not isinstance(old_signatures, dict):
+                raise ValueError("invalid knowledge signatures")
+        except (ValueError, TypeError):
+            conn.close()
+            conn = None
+            return _rebuild(config, files, use_fts=use_fts, semantic_map=semantic_map,
+                            knowledge_by_path=knowledge_by_path, knowledge_signatures=knowledge_signatures)
+        changed_set.update(rel for rel in files if old_signatures.get(rel) != knowledge_signatures.get(rel))
         semantic_map_changed = meta.get("semantic_map_fingerprint") != semantic_map.fingerprint
         if semantic_map_changed:
             try:
@@ -434,13 +519,17 @@ def ensure_index(config: ContextConfig, *, rebuild: bool = False, force_no_fts: 
             with conn:
                 for rel in removed:
                     _delete_file(conn, rel, use_fts)
+                # Remove all previous identities first: moving a section to an
+                # earlier-sorted file must not collide with its old location.
                 for rel in changed:
                     if rel in previous:
                         _delete_file(conn, rel, use_fts)
-                    _index_file(conn, config, files[rel], use_fts, semantic_map)
+                for rel in changed:
+                    _index_file(conn, config, files[rel], use_fts, semantic_map, knowledge_by_path.get(rel, ()))
                 _rebuild_relations(conn, config, files)
                 conn.execute("UPDATE meta SET value=? WHERE key='semantic_map_fingerprint'", (semantic_map.fingerprint,))
                 conn.execute("UPDATE meta SET value=? WHERE key='semantic_map_targets'", (json.dumps(list(semantic_map.target_files), sort_keys=True),))
+                conn.execute("UPDATE meta SET value=? WHERE key='knowledge_signatures'", (json.dumps(knowledge_signatures, sort_keys=True),))
         counts = conn.execute("SELECT (SELECT COUNT(*) FROM files), (SELECT COUNT(*) FROM chunks)").fetchone()
         return {
             "mode": "incremental",
@@ -467,7 +556,8 @@ def ensure_index(config: ContextConfig, *, rebuild: bool = False, force_no_fts: 
             except Exception:
                 pass
             conn = None
-        return _rebuild(config, files, use_fts=use_fts, semantic_map=semantic_map)
+        return _rebuild(config, files, use_fts=use_fts, semantic_map=semantic_map,
+                        knowledge_by_path=knowledge_by_path, knowledge_signatures=knowledge_signatures)
     finally:
         if conn is not None:
             try:
@@ -482,7 +572,10 @@ def validate_context(config: ContextConfig) -> dict:
         files = discover_files(config)
     except SemanticMapError as exc:
         raise ContextIndexError(str(exc)) from exc
-    identities: dict[str, str] = {}
+    knowledge_by_path, _ = _configured_knowledge(config, files)
+    identities: dict[str, str] = {"knowledge:" + record["id"]: path
+                                 for path, rows in knowledge_by_path.items()
+                                 for record, locator, _metadata in rows if locator["kind"] == "markdown"}
     explicit = 0
     structural = 0
     mapped = 0

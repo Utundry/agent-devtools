@@ -252,7 +252,7 @@ def _candidate_file_rows(
                    k.anchors_text AS knowledge_anchors,
                    k.lifecycle_status AS knowledge_lifecycle
             FROM files f
-            LEFT JOIN knowledge_semantics k ON k.path=f.path
+            LEFT JOIN knowledge_semantics k ON k.path=f.path AND k.chunk_id=''
         """)
         if str(row["path"]) not in excluded_paths
     ]
@@ -278,7 +278,7 @@ def _candidate_chunk_rows(
         return []
     placeholders = ",".join("?" for _ in paths)
     knowledge_join = """
-        LEFT JOIN knowledge_semantics k ON k.path=c.path
+        LEFT JOIN knowledge_semantics k ON k.path=c.path AND (k.chunk_id='' OR k.chunk_id=c.chunk_id)
     """
     knowledge_columns = """
         k.knowledge_kind AS knowledge_kind,
@@ -389,7 +389,7 @@ def query_context(
         if required_identity_set:
             placeholders = ",".join("?" for _ in required_identity_set)
             exact_rows = list(conn.execute(
-                f"SELECT c.*, k.knowledge_kind AS knowledge_kind, k.subject AS knowledge_subject, k.statement AS knowledge_statement, k.scope_text AS knowledge_scope, k.anchors_text AS knowledge_anchors, k.lifecycle_status AS knowledge_lifecycle, 0.0 AS fts_rank FROM chunks c LEFT JOIN knowledge_semantics k ON k.path=c.path WHERE c.chunk_id IN ({placeholders}) OR c.anchor IN ({placeholders}) ORDER BY c.path,c.start_line,c.chunk_id",
+                f"SELECT c.*, k.knowledge_kind AS knowledge_kind, k.subject AS knowledge_subject, k.statement AS knowledge_statement, k.scope_text AS knowledge_scope, k.anchors_text AS knowledge_anchors, k.lifecycle_status AS knowledge_lifecycle, 0.0 AS fts_rank FROM chunks c LEFT JOIN knowledge_semantics k ON k.path=c.path AND (k.chunk_id='' OR k.chunk_id=c.chunk_id) WHERE c.chunk_id IN ({placeholders}) OR c.anchor IN ({placeholders}) ORDER BY c.path,c.start_line,c.chunk_id",
                 (*sorted(required_identity_set), *sorted(value.removeprefix("semantic:") for value in required_identity_set)),
             ))
             for row in exact_rows:
@@ -403,7 +403,7 @@ def query_context(
             if any(str(row["path"]) == path for row in candidates):
                 continue
             direct = list(conn.execute(
-                "SELECT c.*, k.knowledge_kind AS knowledge_kind, k.subject AS knowledge_subject, k.statement AS knowledge_statement, k.scope_text AS knowledge_scope, k.anchors_text AS knowledge_anchors, k.lifecycle_status AS knowledge_lifecycle, 0.0 AS fts_rank FROM chunks c LEFT JOIN knowledge_semantics k ON k.path=c.path WHERE c.path=? ORDER BY CASE WHEN c.kind='window' THEN 1 ELSE 0 END,c.start_line,c.chunk_id LIMIT 8",
+                "SELECT c.*, k.knowledge_kind AS knowledge_kind, k.subject AS knowledge_subject, k.statement AS knowledge_statement, k.scope_text AS knowledge_scope, k.anchors_text AS knowledge_anchors, k.lifecycle_status AS knowledge_lifecycle, 0.0 AS fts_rank FROM chunks c LEFT JOIN knowledge_semantics k ON k.path=c.path AND (k.chunk_id='' OR k.chunk_id=c.chunk_id) WHERE c.path=? ORDER BY CASE WHEN c.kind='window' THEN 1 ELSE 0 END,c.start_line,c.chunk_id LIMIT 8",
                 (path,),
             ))
             for row in direct:

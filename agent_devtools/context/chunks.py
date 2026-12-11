@@ -19,7 +19,6 @@ except ImportError:  # pragma: no cover
 _COMMENT_PREFIX = r"(?:/{2,}|#+|--+|;|/\*+|\*+|<!--)"
 _BEGIN_RE = re.compile(rf"^\s*{_COMMENT_PREFIX}\s*@semantic-begin\s+([A-Za-z][A-Za-z0-9_.:-]*)")
 _END_RE = re.compile(rf"^\s*{_COMMENT_PREFIX}\s*@semantic-end\s+([A-Za-z][A-Za-z0-9_.:-]*)")
-_MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _DECL_RE = re.compile(
     r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:class|interface|trait|function)\s+([A-Za-z_$][A-Za-z0-9_$]*)"
 )
@@ -137,11 +136,11 @@ def _slug(value: str) -> str:
 
 
 def _markdown_chunks(lines: list[str], path: str) -> list[Chunk]:
-    headings: list[tuple[int, str]] = []
-    for lineno, line in enumerate(lines, start=1):
-        match = _MD_HEADING_RE.match(line)
-        if match:
-            headings.append((lineno, match.group(2).strip()))
+    # Reuse the bounded reader's navigation scanner. Keep existing heading
+    # chunk identities and immediate-next-heading boundaries for compatibility.
+    from agent_devtools.work.knowledge_markdown import parse_markdown
+    parsed = parse_markdown("\n".join(lines), path=path)
+    headings = [(section.start_line, section.title) for section in parsed.sections]
     counts: dict[str, int] = {}
     result: list[Chunk] = []
     for index, (start, label) in enumerate(headings):

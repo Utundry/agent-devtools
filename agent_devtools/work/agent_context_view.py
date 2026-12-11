@@ -32,7 +32,7 @@ _LABELS = {
     "omitted": "Omitted", "runtimeWarnings": "Warnings",
 }
 _ITEM_FIELDS = ("id", "kind", "subject", "mode", "statement", "summary", "summarySource",
-                "constraints", "exceptions", "scope", "confidence", "evidenceRefs", "sourceRefs")
+                "constraints", "exceptions", "scope", "confidence", "evidenceRefs", "sourceRefs", "source", "revisionRef")
 
 
 def _json(value: Any) -> str:
@@ -52,6 +52,8 @@ def agent_view(projection: dict[str, Any]) -> dict[str, Any]:
     context = {"stage": projection.get("stage"), "paths": projection.get("paths", []),
                "omitted": {k: v for k, v in (projection.get("omitted") or {}).items() if v},
                "runtimeWarnings": projection.get("runtimeWarnings", [])}
+    if projection.get("knowledgeDiagnostics"):
+        context["knowledgeDiagnostics"] = projection["knowledgeDiagnostics"]
     if projection.get("query") != task.get("currentObjective"):
         context["query"] = projection.get("query")
     if projection.get("scope") != task.get("activeScope"):
@@ -98,6 +100,13 @@ def render_item(item: dict[str, Any]) -> str:
     for field in ("constraints", "exceptions", "scope", "confidence", "evidenceRefs", "sourceRefs"):
         if item.get(field):
             lines.append(_field("activeScope" if field == "scope" else field, item[field]))
+    source = item.get("source")
+    if source:
+        path = source["path"]
+        anchor = source.get("anchor")
+        lines.append(f"Source: {path}#{anchor}" if anchor else f"Source: {path}")
+        lines.append(f"Lines: {path}:{source['startLine']}-{source['endLine']}")
+        lines.append(f"Revision: {item['revisionRef']}")
     return "\n".join(lines)
 
 

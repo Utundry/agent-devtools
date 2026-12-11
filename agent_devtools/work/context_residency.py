@@ -208,14 +208,15 @@ def retain_knowledge(root: Path, references: Iterable[str], *, reason: str) -> d
     Validate the whole batch before writing; an identical retry is a no-op.
     """
     from .context_units import parse_reference
-    from .knowledge import load_records, effective_statuses, effective_lifecycle_statuses
+    from .knowledge import effective_statuses, effective_lifecycle_statuses
+    from .knowledge_inventory import project_records
     from .state import utc_now
     refs = list(dict.fromkeys(references))
     if not 1 <= len(refs) <= MAX_BATCH or not isinstance(reason, str) or not reason.strip() or len(reason) > 1024:
         raise ResidencyError("provide 1..32 exact knowledge references and a nonempty scope-attestation reason (max 1024 characters)")
     reason = reason.strip()
     try:
-        records = load_records(root)
+        records = project_records(root)
         index = {r["id"]: r for r in records}
         statuses, lifecycle = effective_statuses(records), effective_lifecycle_statuses(records)
         planned = []

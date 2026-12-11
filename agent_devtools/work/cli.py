@@ -13,9 +13,10 @@ from .state import task_state_path
 from .entry import WorkEntryError, enter_work
 from .checkpoint import CheckpointError, create_checkpoint, inspect_checkpoint, restore_checkpoint
 from .state import TaskStateError, align_task, clear_task, complete_task, load_task_state, start_task, update_task, utc_now
-from .knowledge import KnowledgeError, conflicts as knowledge_conflicts, effective_lifecycle_statuses, effective_statuses, explain as explain_knowledge, knowledge_status, load_records as load_knowledge_records, promote as promote_knowledge, remember as remember_knowledge, set_lifecycle as set_knowledge_lifecycle, supersede as supersede_knowledge, validate_knowledge, soft_contradictions
+from .knowledge_inventory import project_records as load_knowledge_records
+from .knowledge import KnowledgeError, conflicts as knowledge_conflicts, effective_lifecycle_statuses, effective_statuses, explain as explain_knowledge, knowledge_status, promote as promote_knowledge, remember as remember_knowledge, set_lifecycle as set_knowledge_lifecycle, supersede as supersede_knowledge, validate_knowledge, soft_contradictions
 from .journal import SemanticJournalError, append_event, events_for_task, journal_status, possible_stale_cognition
-from .semantic_closeout import semantic_checkpoint
+from .semantic_closeout import semantic_checkpoint, attest_representations
 from .verification import RESEARCH_CHECKS, VerificationError, latest_verification, record_verification, verification_history, verification_record, verification_status, record_research_bundle, run_verification_command
 from .sources import SourceError, add_source, list_sources
 from agent_devtools.profiles import ProfileError, load_profile
@@ -509,6 +510,8 @@ def configure_cognition_parser(parser: argparse.ArgumentParser) -> None:
     status.add_argument("--json", action="store_true", dest="json_output")
     checkpoint = sub.add_parser("checkpoint", help="classify current semantic journal for closeout; optionally promote required durable candidates explicitly")
     checkpoint.add_argument("--promote-required", action="store_true", help="promote every required durable candidate through knowledge remember, then re-run the checkpoint")
+    checkpoint.add_argument("--represented-by", action="append", default=[], metavar="EVENT_ID=KNOWLEDGE_REF",
+                            help="attest existing event is represented by exact active knowledge revision; no promotion")
     checkpoint.add_argument("--json", action="store_true", dest="json_output")
 
     tool_failure = sub.add_parser("tool-failure", help="record one observed external-tool failure; equivalent retry count is derived from the semantic journal")
@@ -871,6 +874,8 @@ def _tool_failure_recovery(root: Path, args: argparse.Namespace) -> tuple[dict, 
 def _promote_checkpoint_required(root: Path, promoted: list[dict]) -> dict:
     """One canonical promotion path for an explicitly reviewed current task."""
     before = semantic_checkpoint(root)
+    if any(item.get("representationReview") for item in before["requiredPromotions"]):
+        raise TaskStateError("stale knowledge representation; re-attest exact current revision before promotion")
     for item in before["requiredPromotions"]:
         promoted.append(remember_knowledge(root, event_id=str(item["eventId"])))
     after = semantic_checkpoint(root) if promoted else before
@@ -952,6 +957,8 @@ def main_cognition(root: Path, args: argparse.Namespace) -> int:
                     print(f"Next command: {command}")
             return 1 if payload["blocking"] else 0
         if args.cognition_command == "checkpoint":
+            if getattr(args, "represented_by", []):
+                attest_representations(root, args.represented_by)
             promoted = []
             if bool(getattr(args, "promote_required", False)):
                 payload = _promote_checkpoint_required(root, promoted)
@@ -983,6 +990,8 @@ def main_cognition(root: Path, args: argparse.Namespace) -> int:
                 if promoted:
                     for record in promoted:
                         print(f"PROMOTED {record['kind']} · {record['subject']} · {record['id']}")
+                for diagnostic in payload.get("representationDiagnostics", []):
+                    print(f"STALE REPRESENTATION {diagnostic['eventId']} · {diagnostic['knowledgeRef']}")
                 for item in payload["requiredPromotions"]:
                     print(f"REQUIRED {item['kind']} · {item['subject']} · {item['text']}")
                 for item in payload["advisoryCandidates"]:
@@ -991,6 +1000,8 @@ def main_cognition(root: Path, args: argparse.Namespace) -> int:
                     print(f"STALE? {item['kind']} · {item['olderSubject']} -> {item['newerSubject']} · {item['olderText']} -> {item['newerText']}")
                 if payload["requiredPromotions"]:
                     print("Next:")
+                    if any(item.get("representationReview") for item in payload["requiredPromotions"]):
+                        print("  re-attest corrected exact revision with checkpoint --represented-by EVENT_ID=KNOWLEDGE_REF")
                     print("  review REQUIRED candidates")
                     print("  agent cognition checkpoint --promote-required")
                     print("  agent work complete")
@@ -1113,6 +1124,8 @@ def _render_begin_knowledge(projection: dict) -> None:
         print("  durable context: none selected (no eligible match or budget exhausted)")
         if omitted.get("irrelevant"):
             print(f"  {omitted['irrelevant']} active record(s) did not match; scope may improve retrieval.")
+    for warning in projection.get("knowledgeDiagnostics", []):
+        print(f"  {warning}")
     for rows, label in ((primary, "durable context"),
                         (related, "possibly related (weaker cues)"),
                         (catalogue, "active catalogue (applicability not established)")):
@@ -1457,7 +1470,7 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
                     "Agent: compare the requested outcome with delivered behavior and current durable knowledge. "
                     "If user-visible acceptance cannot be tested, delegate exact steps, expected results "
                     "and failure-report guidance to the user; do not claim PASS. "
-                    "Capture missing reusable decisions with cognition before checkpoint.\n"
+                    "Capture missing reusable decisions in canonical Markdown or with cognition before checkpoint; do not duplicate documented knowledge.\n"
                     "Next: retry `agent work complete` with the original options and add/correct: "
                     + " ".join(missing) + ". Select one listed value; put review options before any command argv separator. "
                     "Review states are agent attestations, not automatically inferred facts."
@@ -1502,7 +1515,7 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             payload = _work_report(root)
         else:
             return 2
-    except (TaskStateError, WorkEntryError, VerificationError) as exc:
+    except (TaskStateError, WorkEntryError, VerificationError, KnowledgeError) as exc:
         print(f"agent work: {exc}")
         return 2
     if args.json_output:
@@ -1731,7 +1744,7 @@ def main_knowledge(root: Path, args: argparse.Namespace) -> int:
         elif args.knowledge_command == "status":
             print(
                 f"knowledge: {payload['records']} records · "
-                f"{len(payload['conflicts'])} conflicts · "
+                f"{len(payload.get('conflicts', []))} conflicts · "
                 f"{len(payload['danglingSupersedes'])} dangling · "
                 f"{'PASS' if payload['ok'] else 'RECONCILE'}"
             )
@@ -1742,7 +1755,7 @@ def main_knowledge(root: Path, args: argparse.Namespace) -> int:
                 print("  lifecycle: " + ", ".join(f"{key}={value}" for key, value in payload["byLifecycleStatus"].items()))
         elif args.knowledge_command == "validate":
             print(
-                f"knowledge: {payload['records']} records · {len(payload['conflicts'])} conflicts · "
+                f"knowledge: {payload['records']} records · {len(payload.get('conflicts', []))} conflicts · "
                 f"{len(payload.get('invalidSupersedes', []))} invalid supersedes · "
                 f"{len(payload.get('supersessionCycles', []))} cycles · "
                 f"{'PASS' if payload['ok'] else 'RECONCILE'}"
@@ -1757,6 +1770,9 @@ def main_knowledge(root: Path, args: argparse.Namespace) -> int:
                     f"{item['id']} {item['kind']} {item.get('effectiveLifecycleStatus', 'active')} · "
                     f"{item['subject']} · {item['statement']}"
                 )
+    if not getattr(args, "json_output", False) and args.knowledge_command in {"validate", "status"}:
+        for diagnostic in payload.get("sourceDiagnostics", []):
+            print(f"  {diagnostic['severity'].upper()} {diagnostic['code']}: {diagnostic.get('path', diagnostic.get('id', ''))} · {diagnostic['message']}")
     if args.knowledge_command == "validate" and not payload.get("ok", True):
         return 1
     return 0

@@ -1,7 +1,7 @@
-"""Unified read-only inventory pilot; legacy JSON owner writes remain unchanged.
+"""Unified read-only inventory with opt-in project source discovery.
 
-Callers must supply authorized Markdown paths. No automatic discovery, cache,
-CLI or workflow changes are introduced by this module.
+Canonical Markdown remains editable by native tools; JSON owner writes remain
+managed. Locators are sidecar data, not revision content.
 """
 from __future__ import annotations
 
@@ -82,7 +82,7 @@ def read_inventory(root: Path, markdown_paths: Iterable[str] = (), *,
                 continue
             locator = {'kind': 'markdown', 'relativePath': path, 'heading': sec.title,
                        'startLine': sec.start_line, 'endLine': sec.end_line,
-                       'anchor': sec.anchor}
+                       'anchor': sec.anchor, 'sourceSha256': parsed.source_sha256}
             candidates.append((record, locator))
 
     by_id: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {}
@@ -118,3 +118,106 @@ def read_inventory(root: Path, markdown_paths: Iterable[str] = (), *,
     validation = {**validation, 'sourceDiagnostics': diagnostics,
                   'ok': validation['ok'] and not any(d['severity'] == 'error' for d in diagnostics)}
     return KnowledgeInventory(tuple(records), sources, sections, tuple(diagnostics), validation)
+
+
+def project_inventory(root: Path) -> KnowledgeInventory | None:
+    """Opt-in project source policy; use existing context exclusions and limits.
+
+    No scan for legacy workspaces. Literal missing sources fail explicitly;
+    wildcard patterns may legitimately match no documents yet.
+    """
+    import json
+    from dataclasses import replace
+    from pathlib import PurePosixPath
+    from agent_devtools.context.config import load_context_config, ContextConfigError
+    from agent_devtools.core.files import iter_paths
+    from agent_devtools.core.pathmatch import matches_any
+    from .knowledge import KnowledgeError
+
+    root = root.resolve()
+    config_path = root / 'agent-tools.json'
+    if not config_path.is_file():
+        return None
+    try:
+        raw = json.loads(config_path.read_text(encoding='utf-8'))
+        sources = raw.get('knowledgeSources', {}) if isinstance(raw, dict) else {}
+        if not isinstance(sources, dict):
+            raise ValueError('knowledgeSources must be an object')
+        if 'markdown' not in sources:
+            return None
+        settings = sources['markdown']
+        if not isinstance(settings, dict) or set(settings) - {'include'}:
+            raise ValueError('knowledgeSources.markdown requires an object with include')
+        patterns = settings.get('include', [])
+        if not isinstance(patterns, list) or len(patterns) > MAX_SOURCES:
+            raise ValueError('markdown.include must be a bounded array of paths/globs')
+        for pattern in patterns:
+            if (not isinstance(pattern, str) or not pattern or '\\' in pattern or ':' in pattern
+                    or PurePosixPath(pattern).is_absolute() or '..' in PurePosixPath(pattern).parts
+                    or PurePosixPath(pattern).as_posix() != pattern or not pattern.lower().endswith('.md')):
+                raise ValueError('markdown.include requires project-relative POSIX .md paths/globs')
+        config = load_context_config(root)
+    except (OSError, ValueError, UnicodeError, ContextConfigError) as exc:
+        raise KnowledgeError(f'invalid knowledge source policy: {exc}') from exc
+    exclusions = (*config.exclude, '.agent-knowledge/**', '.agent-updates/**', 'devtools/agent/**')
+    paths: set[str] = set()
+    diagnostics = []
+    def add(path: str, *, explicit: bool = False) -> None:
+        target = root / path
+        parents = [PurePosixPath(path), *PurePosixPath(path).parents]
+        if any(matches_any(p.as_posix(), exclusions) for p in parents if p.as_posix() != '.'):
+            if explicit:
+                diagnostics.append({'code': 'source-excluded', 'severity': 'error', 'path': path,
+                                    'message': 'explicit canonical source conflicts with project exclusions'})
+            return
+        if len(paths) >= MAX_SOURCES and path not in paths:
+            raise KnowledgeError('too many Markdown sources; narrow knowledgeSources.markdown.include')
+        if not any((root / p).is_symlink() for p in parents) and target.is_file() and target.stat().st_size > config.max_file_bytes:
+            diagnostics.append({'code': 'source-too-large', 'severity': 'error', 'path': path,
+                                'message': 'source exceeds context.maxFileBytes'})
+            return
+        paths.add(path)
+    try:
+        # iter_paths accepts fixed glob prefixes; reject traversal through a
+        # symlink even when the symlink is an intermediate prefix component.
+        for pattern in patterns:
+            prefix = root
+            for part in PurePosixPath(pattern).parts:
+                if any(ch in part for ch in '*?['):
+                    break
+                prefix /= part
+                if prefix.is_symlink():
+                    raise KnowledgeError(f'Markdown source prefix is a symlink: {pattern}')
+            if not any(ch in pattern for ch in '*?['):
+                add(pattern, explicit=True)
+        for path in iter_paths(root, patterns, exclude=exclusions):
+            if path.suffix.lower() == '.md':
+                add(path.relative_to(root).as_posix())
+    except OSError as exc:
+        raise KnowledgeError(f'Markdown source discovery failed: {exc}') from exc
+    inv = read_inventory(root, sorted(paths))
+    if diagnostics:
+        all_diagnostics = (*inv.diagnostics, *diagnostics)
+        inv = replace(inv, diagnostics=all_diagnostics,
+                      validation={**inv.validation, 'ok': False, 'sourceDiagnostics': list(all_diagnostics)})
+    return inv
+
+
+def require_project_inventory(root: Path, *, allow_conflicts: bool = False) -> KnowledgeInventory | None:
+    from .knowledge import KnowledgeError
+    inv = project_inventory(root)
+    if inv is not None and not inv.validation['ok'] and not (
+            allow_conflicts and inv.validation.get('conflicts')
+            and not any(inv.validation.get(k) for k in ('danglingSupersedes', 'invalidSupersedes', 'supersessionCycles'))
+            and not any(d['severity'] == 'error' for d in inv.diagnostics)):
+        errors = [f"{d.get('path', d.get('id', 'knowledge'))}: {d['message']}"
+                  for d in inv.diagnostics if d['severity'] == 'error']
+        raise KnowledgeError('unified knowledge invalid; run knowledge validate; ' +
+                             ('; '.join(errors[:4]) or 'conflict or invalid supersession'))
+    return inv
+
+
+def project_records(root: Path) -> list[dict[str, Any]]:
+    from .knowledge import load_records
+    inv = require_project_inventory(root)
+    return list(inv.records) if inv is not None else load_records(root)
