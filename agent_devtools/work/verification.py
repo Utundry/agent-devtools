@@ -51,6 +51,49 @@ def verification_record(root: Path, record_id: str) -> dict[str, Any]:
     raise VerificationError(f"verification record not found: {record_id}")
 
 
+def _criterion_status(root: Path, references: Iterable[str]) -> list[dict[str, str]]:
+    from .context_units import parse_reference
+    from .knowledge_inventory import project_records
+    from .knowledge import effective_statuses, effective_lifecycle_statuses
+    from .projection_delta import fingerprint
+
+    refs = list(dict.fromkeys(references))
+    if len(refs) > 32:
+        raise VerificationError("at most 32 criterion references per verification")
+    if not refs:
+        return []
+    try:
+        parsed = [parse_reference(ref) for ref in refs]
+    except (ValueError, TypeError) as exc:
+        raise VerificationError(f"invalid criterion reference: {exc}") from exc
+    if any(kind != "knowledge" or digest is None for kind, _, digest in parsed):
+        raise VerificationError("criteria require exact knowledge:<id>@<digest> references")
+    try:
+        records = project_records(root)
+    except (RuntimeError, ValueError, OSError, TypeError):
+        return [{"reference": ref, "status": "unavailable"} for ref in refs]
+    by_id = {r["id"]: r for r in records}
+    statuses, lifecycle = effective_statuses(records), effective_lifecycle_statuses(records)
+    result = []
+    for ref, (_, ids, digest) in zip(refs, parsed):
+        ident = ids[0]
+        record = by_id.get(ident)
+        status = ("unavailable" if record is None else
+                  "retired" if lifecycle[ident] != "active" or statuses[ident] != "active" else
+                  "invalid-kind" if record["kind"] != "requirement" else
+                  "stale" if fingerprint(record) != digest else "current")
+        result.append({"reference": ref, "status": status})
+    return result
+
+
+def _bind_criteria(root: Path, references: Iterable[str]) -> list[str]:
+    rows = _criterion_status(root, references)
+    for row in rows:
+        if row["status"] != "current":
+            raise VerificationError(f"criterion is not a current requirement: {row['reference']} ({row['status']})")
+    return [row["reference"] for row in rows]
+
+
 def record_verification(
     root: Path,
     *,
@@ -60,6 +103,8 @@ def record_verification(
     summary: str = "",
     verification_kind: str = "attestation",
     details: dict[str, Any] | None = None,
+    criteria: Iterable[str] = (),
+    _executed_criterion_binding: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     label = label.strip()
     status = status.strip().lower()
@@ -80,8 +125,16 @@ def record_verification(
         "verificationKind": verification_kind,
         "completedAtUtc": utc_now(),
     }
+    refs = _bind_criteria(root, criteria)
+    if refs:
+        record["criterionBinding"] = {"references": refs, "provenance": "explicit-attestation",
+                                      "changedDuringExecution": None}
+    if _executed_criterion_binding is not None:
+        if refs or verification_kind != "executed-command":
+            raise VerificationError("invalid executed criterion binding")
+        record["criterionBinding"] = _executed_criterion_binding
     if details:
-        overlap = set(record) & set(details)
+        overlap = (set(record) | {"criterionBinding", "criterionFreshness"}) & set(details)
         if overlap:
             raise VerificationError(
                 "verification details cannot replace core fields: " + ", ".join(sorted(overlap))
@@ -108,6 +161,7 @@ def record_verification(
                     "status": record["status"],
                     "evidence": record["evidence"],
                     "summary": record["summary"],
+                    **({"criterionBinding": record["criterionBinding"]} if "criterionBinding" in record else {}),
                     "fallbackForFailureFingerprint": (
                         str((record.get("fallbackFor") or {}).get("fingerprint") or "")
                         if isinstance(record.get("fallbackFor"), dict)
@@ -245,6 +299,19 @@ def _configured_command_relevance(root: Path, argv: list[str], source_state: dic
 
 def assess_verification_record(root: Path, record: dict[str, Any]) -> dict[str, Any]:
     item = dict(record)
+    criteria = item.get("criterionBinding")
+    if isinstance(criteria, dict):
+        try:
+            rows = _criterion_status(root, criteria.get("references", []))
+        except (VerificationError, TypeError):
+            rows = []
+        item["criterionFreshness"] = {
+            "status": ("unavailable" if not rows else "changed-during-execution" if criteria.get("changedDuringExecution") else
+                       "not-observed-after-execution" if criteria.get("unavailableDuringExecution") else
+                       "current" if all(row["status"] == "current" for row in rows) else "not-current"),
+            "criteria": rows,
+            "semanticSufficiency": "not-inferred",
+        }
     binding = item.get("sourceBinding")
     if not isinstance(binding, dict) or not binding.get("afterFingerprint"):
         item["sourceFreshness"] = "unknown"
@@ -323,6 +390,7 @@ def run_verification_command(
     timeout: float | None = None,
     output_limit: int = 1600,
     fallback_for: str = "",
+    criteria: Iterable[str] = (),
 ) -> dict[str, Any]:
     argv = [str(item) for item in command]
     if argv and argv[0] == "--":
@@ -335,6 +403,7 @@ def run_verification_command(
         raise VerificationError("verify run output limit cannot be negative")
     fallback_context = _fallback_failure_context(root, fallback_for)
 
+    refs = _bind_criteria(root, criteria)
     source_before = _verification_source_state(root)
     started = time.monotonic()
     timed_out = False
@@ -390,6 +459,13 @@ def run_verification_command(
     }
     if fallback_context is not None:
         details["fallbackFor"] = fallback_context
+    criterion_binding = None
+    if refs:
+        after = _criterion_status(root, refs)
+        criterion_binding = {"references": refs, "provenance": "explicit-test-to-criterion-attestation",
+                             "changedDuringExecution": any(row["status"] in {"stale", "retired", "invalid-kind"} for row in after),
+                             "unavailableDuringExecution": any(row["status"] == "unavailable" for row in after),
+                             "after": after}
     exit_evidence = "timeout" if timed_out else str(exit_code)
     record = record_verification(
         root,
@@ -403,6 +479,7 @@ def run_verification_command(
         summary=summary or "Command executed by Agent DevTools; full output represented by SHA-256 digests.",
         verification_kind="executed-command",
         details=details,
+        _executed_criterion_binding=criterion_binding,
     )
     if status == "pass" and fallback_context is not None:
         resolved = _resolve_fallback_blocker(root, str(fallback_context["fingerprint"]))

@@ -1,0 +1,225 @@
+"""Bounded, advisory-only contextual guidance. No commands or gates in rules.
+
+The runtime ships defaults; agent-tools.json holds deltas. Delivery state is
+local, disposable and never a source of project policy or semantic truth.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from agent_devtools.core.io import atomic_json_write
+from agent_devtools.core.workspace import default_work_root
+from .projection_delta import fingerprint
+from .task_history import valid_id
+
+CATALOG_VERSION = 1
+MAX_RULES = 32
+MAX_DELIVERY = 4
+RULES = {
+    'git.existing-changes': {'version': 1, 'stage': 'begin', 'fact': 'initialDirty', 'priority': 80,
+                             'repeat': 'once-per-task', 'minChangedFiles': 1,
+                             'message': 'Changes existed before task entry; preserve them and do not infer their authorship.'},
+    'git.branch-changed': {'version': 1, 'stage': 'begin', 'fact': 'branchChanged', 'priority': 90,
+                           'repeat': 'on-change',
+                           'message': 'The observed branch changed since the preceding entry; review task inputs and verification freshness.'},
+    'knowledge.review-no-observed-change': {'version': 1, 'stage': 'complete', 'fact': 'reviewWithoutChange',
+                                           'priority': 85, 'repeat': 'once-per-task',
+                                           'message': 'Knowledge Review says updated, but no change of normalized knowledge revisions was observed. Review the declaration/source coverage; this is not proof of missing knowledge.'},
+}
+
+
+def _path(root: Path) -> Path:
+    return default_work_root(root) / 'guidance-v1.json'
+
+
+def _load_state(root: Path) -> dict:
+    try:
+        value = json.loads(_path(root).read_text(encoding='utf-8'))
+        if (isinstance(value, dict) and value.get('version') == 1 and isinstance(value.get('task'), dict)
+                and isinstance(value.get('counts'), dict)):
+            return value
+    except (OSError, ValueError, UnicodeError):
+        pass
+    return {'version': 1, 'task': {}, 'counts': {}}
+
+
+def _settings(root: Path) -> tuple[dict, list[str]]:
+    diagnostics = []
+    rules = {key: {**rule, 'enabled': True} for key, rule in RULES.items()}
+    try:
+        path = root / 'agent-tools.json'
+        raw = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+        cfg = raw.get('guidance', {})
+        if not isinstance(cfg, dict) or set(cfg) - {'overrides', 'rules'}:
+            raise ValueError('guidance permits overrides and rules only')
+        overrides, project = cfg.get('overrides', {}), cfg.get('rules', {})
+        if not isinstance(overrides, dict) or not isinstance(project, dict) or len(project) > MAX_RULES:
+            raise ValueError('invalid guidance rule/override collection')
+        for ident, value in project.items():
+            if (not isinstance(ident, str) or not ident.startswith('project.') or not valid_id(ident)
+                    or not isinstance(value, dict) or set(value) - {'stage', 'scopeAny', 'knowledgeId', 'priority', 'repeat', 'enabled'}
+                    or value.get('stage') not in {'begin', 'complete'} or not valid_id(value.get('knowledgeId'))
+                    or not isinstance(value.get('scopeAny'), list) or not 1 <= len(value['scopeAny']) <= 32
+                    or any(not isinstance(x, str) or not x or len(x) > 160 for x in value['scopeAny'])):
+                diagnostics.append(f'invalid project guidance rule: {ident}')
+                continue
+            if not _valid_tuning(value):
+                diagnostics.append(f'invalid tuning for project guidance rule: {ident}')
+                continue
+            rules[ident] = {'version': 1, 'priority': 50, 'repeat': 'on-change', 'enabled': True,
+                            'fact': 'scopeAny', **value}
+        for ident, override in overrides.items():
+            allowed = {'enabled', 'priority', 'repeat'}
+            if ident == 'git.existing-changes':
+                allowed.add('minChangedFiles')
+            if ident not in rules:
+                diagnostics.append(f'unknown guidance override: {ident}')
+            elif (not isinstance(override, dict) or set(override) - allowed or not _valid_tuning(override)
+                  or ('minChangedFiles' in override and (type(override['minChangedFiles']) is not int
+                      or not 1 <= override['minChangedFiles'] <= 100000))):
+                diagnostics.append(f'invalid guidance override: {ident}; defaults retained')
+            else:
+                rules[ident].update(override)
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        diagnostics.append(f'guidance configuration unavailable: {exc}')
+    return rules, diagnostics
+
+
+def _valid_tuning(value: dict) -> bool:
+    return (('enabled' not in value or type(value['enabled']) is bool)
+            and ('priority' not in value or type(value['priority']) is int and 0 <= value['priority'] <= 100)
+            and ('repeat' not in value or value['repeat'] in ('once-per-task', 'on-change')))
+
+
+def _knowledge_cue(root: Path, ident: str) -> dict:
+    from .knowledge_inventory import require_project_inventory
+    from .knowledge import load_records, effective_statuses, effective_lifecycle_statuses
+    from .knowledge_compact import compact_cue
+    inv = require_project_inventory(root)
+    records = list(inv.records) if inv is not None else load_records(root)
+    by_id = {r['id']: r for r in records}
+    statuses, lifecycle = effective_statuses(records), effective_lifecycle_statuses(records)
+    if ident not in by_id:
+        raise ValueError(f'knowledge source missing: {ident}')
+    # Explicit, unique active successor only. No fuzzy equivalence.
+    todo, seen, active = [ident], set(), []
+    while todo:
+        key = todo.pop()
+        if key in seen:
+            continue
+        seen.add(key)
+        if lifecycle[key] == 'active' and statuses[key] in {'active', 'open', 'confirmed'}:
+            active.append(key)
+        elif lifecycle[key] == 'superseded':
+            todo.extend(r['id'] for r in records if key in r.get('supersedes', []))
+    if len(active) != 1:
+        raise ValueError(f'knowledge has no unique active resolution: {ident}')
+    key = active[0]
+    if not valid_id(key):
+        raise ValueError(f'knowledge successor has no exact-reference identity: {key}')
+    record = by_id[key]
+    ref = f'knowledge:{key}@{fingerprint(record)}'
+    # The cue is a pointer, not a protected requirement delivery or gate.
+    cue = compact_cue(record, 180)
+    return {'reference': ref, 'knowledgeId': key, 'message': cue['summary'][:500] + ('… (read exact source)' if len(cue['summary']) > 500 else ''),
+            **({'source': inv.sources[key]} if inv is not None else {})}
+
+
+def _observe(root: Path, *, stage: str, task: dict, git: dict | None = None,
+            entry_action: str = '', knowledge_fingerprint: str | None = None,
+            review: str | None = None, include_knowledge: bool = True) -> dict:
+    """Called at existing entry/completion boundaries. Fail open for guidance only."""
+    rules, diagnostics = _settings(root)
+    state = _load_state(root)
+    task_id = str(task.get('taskId') or '')
+    saved = state['task']
+    if saved.get('taskId') != task_id:
+        saved = {'taskId': task_id, 'seen': {}, 'initialGit': None, 'lastBranch': None,
+                 'knowledgeBaseline': None}
+    seen = saved.get('seen') if isinstance(saved.get('seen'), dict) else {}
+    git = git or {}
+    available = git.get('available') is True
+    branch = git.get('branch') if available else None
+    if stage == 'begin' and entry_action == 'started' and saved.get('initialGit') is None:
+        saved['initialGit'] = {'available': available, 'branch': branch, 'head': git.get('head'),
+                               'changedCount': len(git.get('changedFiles') or [])}
+        saved['knowledgeBaseline'] = knowledge_fingerprint
+    baseline = saved.get('knowledgeBaseline')
+    observation = ('not-observed' if not baseline or not knowledge_fingerprint else
+                   'unchanged' if baseline == knowledge_fingerprint else 'changed') if stage == 'complete' else None
+    facts = {'initialDirty': (saved.get('initialGit') or {}).get('changedCount', 0) if entry_action == 'started' and available else 0,
+             'branchChanged': branch if available and saved.get('lastBranch') is not None and branch != saved.get('lastBranch') else None,
+             'reviewWithoutChange': review == 'updated' and observation == 'unchanged',
+             'scopeAny': list(task.get('scope') or [])}
+    candidates = []
+    for ident, rule in rules.items():
+        if not rule['enabled'] or rule['stage'] != stage or ('knowledgeId' in rule and not include_knowledge):
+            continue
+        value = facts[rule['fact']]
+        if rule['fact'] == 'initialDirty':
+            match = value >= rule['minChangedFiles']
+        elif rule['fact'] == 'scopeAny':
+            match = bool(set(value) & set(rule['scopeAny']))
+        else:
+            match = bool(value)
+        if not match:
+            if rule['repeat'] == 'on-change' and rule['fact'] != 'branchChanged':
+                seen.pop(ident, None)
+            continue
+        row = {'id': ident, 'ruleVersion': rule['version'], 'severity': 'hint',
+               'priority': rule['priority'], 'message': rule.get('message', ''),
+               'provenance': 'observed-fact', 'fact': rule['fact']}
+        if 'knowledgeId' in rule:
+            try:
+                row.update(_knowledge_cue(root, rule['knowledgeId']))
+            except (RuntimeError, ValueError, OSError, TypeError) as exc:
+                diagnostics.append(f'{ident}: {exc}')
+                continue
+        token = fingerprint([rule, value, row.get('reference')])
+        if ident in seen and (rule['repeat'] == 'once-per-task' or seen[ident] == token):
+            continue
+        candidates.append((ident, token, row))
+    candidates.sort(key=lambda item: (-item[2]['priority'], item[0]))
+    delivered = []
+    counts = {key: val for key, val in state['counts'].items() if key in rules and type(val) is int and val >= 0}
+    for ident, token, row in candidates[:MAX_DELIVERY]:
+        seen[ident] = token
+        counts[ident] = counts.get(ident, 0) + 1
+        delivered.append(row)
+    if stage == 'complete':
+        saved['knowledgeReviewObservation'] = {'revisionChange': observation, 'attestation': review, 'completeness': 'not-inferred'}
+    if stage == 'begin' and available:
+        saved['lastBranch'] = branch
+    saved['seen'] = {key: val for key, val in seen.items() if key in rules}
+    state.update(task=saved, counts=counts)
+    try:
+        atomic_json_write(_path(root), state)
+    except (OSError, ValueError, TypeError) as exc:
+        diagnostics.append(f'guidance delivery state unavailable: {exc}')
+    result = {'catalogVersion': CATALOG_VERSION, 'hints': delivered,
+              'omitted': max(0, len(candidates) - len(delivered)), 'diagnostics': [d[:500] for d in diagnostics[:8]]}
+    if observation is not None:
+        result['knowledgeReviewObservation'] = {'revisionChange': observation, 'attestation': review,
+                                                'completeness': 'not-inferred'}
+    return result
+
+
+def observe(root: Path, **kwargs) -> dict:
+    # No advisory error may convert completed work into a failure or bypass a gate.
+    try:
+        return _observe(root, **kwargs)
+    except (OSError, ValueError, TypeError, RuntimeError, AttributeError, KeyError) as exc:
+        return {'catalogVersion': CATALOG_VERSION, 'hints': [], 'omitted': 0,
+                'diagnostics': [f'guidance unavailable: {str(exc)[:300]}'],
+                **({'knowledgeReviewObservation': {'revisionChange': 'not-observed',
+                    'attestation': kwargs.get('review'), 'completeness': 'not-inferred'}}
+                   if kwargs.get('stage') == 'complete' else {})}
+
+
+def status(root: Path) -> dict:
+    """Read-only counts, never infer usefulness from delivery or no feedback."""
+    state = _load_state(root)
+    return {'catalogVersion': CATALOG_VERSION, 'deliveryCounts': state['counts'], 'usefulness': 'not-evaluated',
+            'knowledgeReviewObservation': state['task'].get('knowledgeReviewObservation')}

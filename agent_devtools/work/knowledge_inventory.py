@@ -221,3 +221,42 @@ def project_records(root: Path) -> list[dict[str, Any]]:
     from .knowledge import load_records
     inv = require_project_inventory(root)
     return list(inv.records) if inv is not None else load_records(root)
+
+
+def preservation_sources(root: Path) -> dict[str, str] | None:
+    """Canonical source closure for opted-in hybrid handoffs, not a new store."""
+    from agent_devtools.core.hashing import sha256_file
+    from agent_devtools.workspace_snapshot import _excluded, _project_preserve_exclude
+    from .knowledge import KnowledgeError
+
+    root = root.resolve()
+    config_path = root / 'agent-tools.json'
+    before = sha256_file(config_path) if config_path.is_file() else None
+    inv = require_project_inventory(root)
+    if inv is None:
+        return None
+    if before != sha256_file(config_path):
+        raise KnowledgeError('knowledge source policy changed during handoff inventory; retry')
+    exclude = _project_preserve_exclude(root)
+    # A literal configured document must survive even if still unmarked;
+    # otherwise the restored policy would report a missing declared source.
+    import json
+    config = json.loads(config_path.read_text(encoding='utf-8'))
+    if not isinstance(config.get('knowledgeSources'), dict) or not isinstance(config['knowledgeSources'].get('markdown'), dict):
+        raise KnowledgeError('knowledge source policy changed during handoff inventory; retry')
+    literals = {p for p in config['knowledgeSources']['markdown'].get('include', [])
+                if not any(ch in p for ch in '*?[')}
+    paths = {'agent-tools.json', *literals, *(loc['relativePath'] for loc in inv.sources.values())}
+    result = {}
+    for rel in sorted(paths):
+        p = root / rel
+        if (_excluded(rel, exclude) or any(x.is_symlink() for x in (p, *p.parents) if x != root and root in x.parents)
+                or not p.is_file()):
+            raise KnowledgeError(f'canonical source excluded or unavailable for handoff: {rel}')
+        result[rel] = sha256_file(p)
+    if result['agent-tools.json'] != before:
+        raise KnowledgeError('knowledge source policy changed during handoff inventory; retry')
+    for loc in inv.sources.values():
+        if loc['kind'] == 'markdown' and result[loc['relativePath']] != loc['sourceSha256']:
+            raise KnowledgeError('canonical Markdown changed during handoff inventory; retry')
+    return result

@@ -986,6 +986,9 @@ def prepare_context(
     }
     if inventory is not None:
         payload["canonicalDurableStore"] = "project JSON and configured Markdown"
+        from agent_devtools.core.hashing import stable_fingerprint
+        payload["knowledgeRevisionFingerprint"] = stable_fingerprint({
+            "schema": "agent-devtools-project-knowledge-v2", "records": sorted(records, key=lambda row: row["id"])})
         # Facts, not an assessment of unobserved historical work.
         quality = []
         if not records:
@@ -994,6 +997,13 @@ def prepare_context(
             quality.append("KNOWLEDGE_INSUFFICIENT: no primary selection; review applicability, sources and budget")
         if budget_omitted:
             quality.append("PROJECTION_LIMIT: candidates omitted by budget")
+        if not selected and prepared.mapping is not None:
+            task_class = prepared.mapping.classify(query_scopes)
+            unknown = sum(prepared.mapping.record(r).state == "UNKNOWN" for r in eligible_records)
+            if task_class.state == "UNKNOWN" or unknown:
+                quality.append(f"CLASSIFICATION_GAP: task={task_class.state}, unknown eligible records={unknown}; not proof of irrelevance")
+        if prepared.configured and (prepared.error or preference_error):
+            quality.append("RETRIEVAL_CONFIGURATION: applicability unavailable; canonical fallback used")
         direct_omitted = [item["record"]["id"] for item in candidates
                           if item.get("applicability") in {"direct", "global"}
                           and item["record"]["kind"] in {"decision", "requirement"}

@@ -94,7 +94,15 @@ def resolve_unit(root: Path, reference: str, *, include_content: bool = False) -
                               "id": base, "sourceKind": kind, "requestedDigest": expected,
                               "placement": None, "protection": "unassessed"}
     try:
-        payload, info = _resolve(root, kind, ids, expected)
+        current_error = None
+        try:
+            payload, info = _resolve(root, kind, ids, expected)
+        except (OSError, RuntimeError, ValueError, TypeError) as exc:
+            if kind != "knowledge" or expected is None:
+                raise
+            # A damaged current inventory is not authority for current truth,
+            # but must not prevent recovery of a previously retained exact body.
+            payload, info, current_error = None, {}, str(exc)
         retained = None
         if kind == "knowledge" and expected is not None:
             from .context_residency import lookup_retained
@@ -106,6 +114,8 @@ def resolve_unit(root: Path, reference: str, *, include_content: bool = False) -
                         "validity": "historical-retained-revision", "scopeOrigin": "retained-revision",
                         "kind": payload["kind"]}
         if payload is None:
+            if current_error is not None:
+                return {**result, "status": "unavailable", "recovery": "unavailable", "error": current_error}
             return {**result, "status": "missing", "recovery": "unavailable"}
         digest = fingerprint(payload)
         if expected is not None and expected != digest:
@@ -114,6 +124,8 @@ def resolve_unit(root: Path, reference: str, *, include_content: bool = False) -
                     "currentReference": f"{base}@{digest}"}
         result.update(info, status="ok", recovery="retained" if retained else "verified", digest=digest,
                       reference=f"{base}@{digest}")
+        if current_error is not None:
+            result["currentSourceDiagnostic"] = current_error
         if retained and retained.get("revocation"):
             result["scopeAttestation"] = "revoked"
             result["applicabilityRevocation"] = retained["revocation"]

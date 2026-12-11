@@ -19,9 +19,10 @@ from agent_devtools.core.workspace import default_work_root
 
 from .brief import build_brief, git_state
 from .state import load_task_state, task_state_path
+from .verification import verification_path, VERIFY_FORMAT, VERIFY_VERSION
 
 CHECKPOINT_FORMAT = "agent-devtools-checkpoint"
-CHECKPOINT_VERSION = 1
+CHECKPOINT_VERSION = 2
 
 
 class CheckpointError(RuntimeError):
@@ -218,9 +219,20 @@ def create_checkpoint(
 
     task = load_task_state(root)
     brief = build_brief(root, mode="resume", budget=900, include_context=True)
+    verification = verification_path(root)
+    verification_data = None
+    if verification.is_file():
+        if total_bytes + verification.stat().st_size > max_bytes:
+            raise CheckpointError(f"checkpoint payload exceeds max bytes ({max_bytes})")
+        verification_data = verification.read_bytes()
+        total_bytes += len(verification_data)
+        if total_bytes > max_bytes:
+            raise CheckpointError(f"checkpoint payload exceeds max bytes ({max_bytes})")
+        _validate_verification_payload(verification_data)
     checkpoint = {
         "format": CHECKPOINT_FORMAT,
-        "formatVersion": CHECKPOINT_VERSION,
+        # Old readers must not silently drop a new managed-state member.
+        "formatVersion": CHECKPOINT_VERSION if verification_data is not None else 1,
         "toolVersion": __version__,
         "createdAtUtc": _utc_now(),
         "project": {"rootName": root.name},
@@ -233,6 +245,7 @@ def create_checkpoint(
         "files": files,
         "deleted": deleted_rows,
         "taskIncluded": task is not None,
+        **({"verificationIncluded": True} if verification_data is not None else {}),
         "briefIncluded": True,
         "workingStateFingerprint": brief.get("workingStateFingerprint"),
     }
@@ -240,6 +253,8 @@ def create_checkpoint(
     payloads["brief.json"] = (json.dumps(brief, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
     if task is not None:
         payloads["task.json"] = task_state_path(root).read_bytes()
+    if verification_data is not None:
+        payloads["verification.json"] = verification_data
     entries = {name: _sha(data) for name, data in payloads.items()}
     payloads["MANIFEST.sha256"] = _manifest_text(entries)
 
@@ -268,6 +283,18 @@ def create_checkpoint(
         "gitHead": git.get("head"),
         "workingStateFingerprint": checkpoint["workingStateFingerprint"],
     }
+
+
+def _validate_verification_payload(data: bytes) -> None:
+    try:
+        value = json.loads(data.decode("utf-8"))
+        if (not isinstance(value, dict) or value.get("format") != VERIFY_FORMAT
+                or type(value.get("formatVersion")) is not int or value["formatVersion"] != VERIFY_VERSION
+                or not isinstance(value.get("records"), list)
+                or any(not isinstance(row, dict) for row in value["records"])):
+            raise ValueError("unsupported verification log")
+    except (ValueError, UnicodeError) as exc:
+        raise CheckpointError(f"invalid verification payload: {exc}") from exc
 
 
 def _read_checkpoint(path: Path) -> tuple[dict[str, Any], dict[str, bytes]]:
@@ -303,8 +330,14 @@ def _read_checkpoint(path: Path) -> tuple[dict[str, Any], dict[str, bytes]]:
         meta = json.loads(payloads["checkpoint.json"].decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise CheckpointError(f"invalid checkpoint metadata: {exc}") from exc
-    if not isinstance(meta, dict) or meta.get("format") != CHECKPOINT_FORMAT or int(meta.get("formatVersion") or 0) != CHECKPOINT_VERSION:
+    if (not isinstance(meta, dict) or meta.get("format") != CHECKPOINT_FORMAT
+            or type(meta.get("formatVersion")) is not int or meta["formatVersion"] not in (1, CHECKPOINT_VERSION)):
         raise CheckpointError("unsupported checkpoint format/version")
+    included = "verification.json" in payloads
+    if included != (meta["formatVersion"] == CHECKPOINT_VERSION) or included != (meta.get("verificationIncluded") is True):
+        raise CheckpointError("checkpoint verification member/metadata mismatch")
+    if included:
+        _validate_verification_payload(payloads["verification.json"])
     return meta, payloads
 
 
@@ -320,6 +353,7 @@ def inspect_checkpoint(path: Path) -> dict[str, Any]:
         "files": len(meta.get("files") or []),
         "deleted": len(meta.get("deleted") or []),
         "taskIncluded": bool(meta.get("taskIncluded")),
+        "verificationIncluded": bool(meta.get("verificationIncluded")),
         "workingStateFingerprint": meta.get("workingStateFingerprint"),
     }
 
@@ -380,6 +414,13 @@ def restore_checkpoint(root: Path, path: Path, *, force: bool = False) -> dict[s
         current_task = task_target.read_bytes()
         if current_task != task_payload and not force:
             conflicts.append(str(task_target.relative_to(root) if task_target.is_relative_to(root) else task_target))
+    verify_payload = payloads.get("verification.json")
+    verify_target = verification_path(root)
+    if verify_payload is not None:
+        if verify_target.exists() and not verify_target.is_file():
+            raise CheckpointError("verification restore target is not a file")
+        if verify_target.is_file() and verify_target.read_bytes() != verify_payload and not force:
+            conflicts.append("verification.json (managed state)")
     if conflicts:
         raise CheckpointError("restore would overwrite divergent local state: " + ", ".join(sorted(conflicts)[:20]))
 
@@ -401,11 +442,17 @@ def restore_checkpoint(root: Path, path: Path, *, force: bool = False) -> dict[s
         temp.write_bytes(task_payload)
         os.replace(temp, task_target)
         task_restored = True
+    if verify_payload is not None:
+        verify_target.parent.mkdir(parents=True, exist_ok=True)
+        temp = verify_target.with_suffix(verify_target.suffix + ".tmp")
+        temp.write_bytes(verify_payload)
+        os.replace(temp, verify_target)
     return {
         "status": "pass",
         "checkpoint": str(path.expanduser().resolve()),
         "restoredFiles": len(writes),
         "deletedFiles": len(deletes),
         "taskRestored": task_restored,
+        "verificationRestored": verify_payload is not None,
         "workingStateFingerprint": meta.get("workingStateFingerprint"),
     }

@@ -231,3 +231,55 @@ def guard_preservation(root: Path, path: Path, *, require_knowledge: bool = Fals
                         check(row["path"])
     except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as exc:
         raise HistoryTransferError(f"cannot validate journal-safe preservation: {exc}") from exc
+
+
+def guard_knowledge_coverage(path: Path, sources: dict[str, str]) -> None:
+    """Verify actual inner artifact bytes against the hybrid source closure."""
+    import hashlib
+    from pathlib import PurePosixPath
+    from .task_history import valid_digest
+    from agent_devtools.core.archive import (_safe_name, _validate_infos, read_metadata, MAX_ARCHIVE_ENTRIES,
+                                             MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_TOTAL_BYTES)
+    if not isinstance(sources, dict) or 'agent-tools.json' not in sources or len(sources) > MAX_ARCHIVE_ENTRIES:
+        raise HistoryTransferError('invalid handoff knowledge coverage')
+    try:
+        with zipfile.ZipFile(path, 'r') as archive:
+            infos = _validate_infos(archive.infolist(), max_entries=MAX_ARCHIVE_ENTRIES,
+                                    max_entry_bytes=MAX_ARCHIVE_ENTRY_BYTES, max_total_bytes=MAX_ARCHIVE_TOTAL_BYTES)
+            members = {_safe_name(info.filename): info for info in infos}
+            prefix = 'artifacts/' if 'snapshot.json' in members else 'files/'
+            if prefix == 'files/':
+                if 'checkpoint.json' not in members:
+                    raise HistoryTransferError('invalid handoff preservation format')
+                meta = json.loads(read_metadata(archive, members['checkpoint.json']))
+                rows = meta.get('files', [])
+                restore_paths = {}
+                duplicates = set()
+                for row in rows:
+                    if isinstance(row, dict) and isinstance(row.get('path'), str):
+                        rel = row['path']
+                        if rel in restore_paths:
+                            duplicates.add(rel)
+                        restore_paths[rel] = row
+                deleted = {r.get('path') for r in meta.get('deleted', []) if isinstance(r, dict)}
+                for rel in sources:
+                    if rel not in restore_paths or rel in duplicates or rel in deleted:
+                        raise HistoryTransferError(f'handoff will not restore canonical source: {rel}')
+                    row = restore_paths[rel]
+                    if row.get('sha256') != sources[rel]:
+                        raise HistoryTransferError(f'handoff restore metadata hash mismatch: {rel}')
+            for rel, expected in sources.items():
+                if (not isinstance(rel, str) or not rel or '\\' in rel or ':' in rel or PurePosixPath(rel).is_absolute()
+                        or '..' in PurePosixPath(rel).parts or PurePosixPath(rel).as_posix() != rel or not valid_digest(expected)):
+                    raise HistoryTransferError('invalid handoff knowledge source address/hash')
+                info = members.get(prefix + rel)
+                if info is None:
+                    raise HistoryTransferError(f'handoff omits canonical source: {rel}')
+                digest = hashlib.sha256()
+                with archive.open(info) as handle:
+                    for block in iter(lambda: handle.read(1024 * 1024), b''):
+                        digest.update(block)
+                if digest.hexdigest() != expected:
+                    raise HistoryTransferError(f'handoff canonical source hash mismatch: {rel}')
+    except (OSError, ValueError, TypeError, AttributeError, zipfile.BadZipFile) as exc:
+        raise HistoryTransferError(f'cannot verify handoff knowledge coverage: {exc}') from exc

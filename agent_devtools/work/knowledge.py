@@ -669,30 +669,44 @@ def knowledge_status(root: Path) -> dict[str, Any]:
     }
 
 
+def _snapshot_inventory(root: Path):
+    from .knowledge_inventory import require_project_inventory
+    inv = require_project_inventory(root)
+    records = sorted(inv.records if inv is not None else load_records(root), key=lambda item: item["id"])
+    return records, inv
+
+
 def knowledge_fingerprint(root: Path) -> str:
     from agent_devtools.core.hashing import stable_fingerprint
-    records = sorted(load_records(root), key=lambda item: item["id"])
-    return stable_fingerprint({"schema": "agent-devtools-project-knowledge-v1", "records": records})
+    records, inv = _snapshot_inventory(root)
+    version = 2 if inv is not None else 1
+    return stable_fingerprint({"schema": f"agent-devtools-project-knowledge-v{version}", "records": records})
 
 
 def knowledge_snapshot(root: Path, *, release_version: str, source_fingerprint: str | None) -> dict[str, Any]:
-    records = sorted(load_records(root), key=lambda item: item["id"])
+    records, inv = _snapshot_inventory(root)
     from agent_devtools.core.hashing import stable_fingerprint
-    fingerprint = stable_fingerprint({"schema": "agent-devtools-project-knowledge-v1", "records": records})
+    version = 2 if inv is not None else 1
+    fingerprint = stable_fingerprint({"schema": f"agent-devtools-project-knowledge-v{version}", "records": records})
     return {
         "format": "agent-devtools-knowledge-snapshot",
-        "formatVersion": 1,
+        "formatVersion": version,
         "releaseVersion": release_version,
         "sourceFingerprint": source_fingerprint,
         "knowledgeFingerprint": fingerprint,
         "records": records,
         "recordCount": len(records),
+        **({"sources": inv.sources, "sourceInventoryFingerprint": stable_fingerprint(inv.sources),
+            "representation": "documentary-normalized-revisions"} if inv is not None else {}),
     }
 
 
 def verify_knowledge_snapshot(payload: Any) -> list[str]:
     from agent_devtools.core.hashing import stable_fingerprint
-    if not isinstance(payload, dict) or payload.get("format") != "agent-devtools-knowledge-snapshot" or int(payload.get("formatVersion") or 0) != 1:
+    if not isinstance(payload, dict) or payload.get("format") != "agent-devtools-knowledge-snapshot":
+        return ["unsupported knowledge snapshot format/version"]
+    version = payload.get("formatVersion")
+    if type(version) is not int or version not in (1, 2):
         return ["unsupported knowledge snapshot format/version"]
     records = payload.get("records")
     if not isinstance(records, list):
@@ -702,11 +716,50 @@ def verify_knowledge_snapshot(payload: Any) -> list[str]:
     for index, item in enumerate(records):
         try:
             clean.append(validate_record(item))
-        except KnowledgeError as exc:
+        except (KnowledgeError, ValueError, TypeError) as exc:
             failures.append(f"invalid knowledge record {index}: {exc}")
-    expected = stable_fingerprint({"schema": "agent-devtools-project-knowledge-v1", "records": sorted(clean, key=lambda item: item["id"])})
+    expected = stable_fingerprint({"schema": f"agent-devtools-project-knowledge-v{version}", "records": sorted(clean, key=lambda item: item["id"])})
     if str(payload.get("knowledgeFingerprint") or "") != expected:
         failures.append("knowledge fingerprint mismatch")
     if int(payload.get("recordCount") or 0) != len(records):
         failures.append("knowledge record count mismatch")
+    if version == 2:
+        failures.extend(_verify_snapshot_sources(payload, clean))
+    return failures
+
+
+def _verify_snapshot_sources(payload: dict, records: list[dict]) -> list[str]:
+    from pathlib import PurePosixPath
+    from agent_devtools.core.hashing import stable_fingerprint
+    from .task_history import valid_digest, valid_id
+
+    sources = payload.get("sources")
+    by_id = {r["id"]: r for r in records}
+    if len(by_id) != len(records) or not isinstance(sources, dict) or set(sources) != set(by_id):
+        return ["snapshot identity/source inventory mismatch"]
+    failures = []
+    if payload.get("representation") != "documentary-normalized-revisions":
+        failures.append("invalid snapshot representation")
+    if payload.get("sourceInventoryFingerprint") != stable_fingerprint(sources):
+        failures.append("source inventory fingerprint mismatch")
+    for ident, source in sources.items():
+        if not isinstance(source, dict):
+            failures.append(f"invalid source for {ident}")
+            continue
+        raw, kind = source.get("relativePath"), source.get("kind")
+        digest = stable_fingerprint(by_id[ident])
+        if (not isinstance(raw, str) or not raw or "\\" in raw or ":" in raw
+                or PurePosixPath(raw).is_absolute() or ".." in PurePosixPath(raw).parts
+                or PurePosixPath(raw).as_posix() != raw or kind not in {"json", "markdown"}
+                or source.get("revision") != digest
+                or source.get("reference") != (f"knowledge:{ident}@{digest}" if valid_id(ident) else None)):
+            failures.append(f"invalid source identity/revision for {ident}")
+        elif kind == "markdown" and (not raw.lower().endswith(".md") or not valid_digest(source.get("sourceSha256"))
+                or type(source.get("startLine")) is not int or type(source.get("endLine")) is not int
+                or not 1 <= source["startLine"] <= source["endLine"]):
+            failures.append(f"invalid Markdown source locator for {ident}")
+        elif kind == "json" and not (raw.startswith(".agent-knowledge/") and raw.endswith(".json")):
+            failures.append(f"invalid JSON source locator for {ident}")
+    if not failures and not validate_records(records)["ok"]:
+        failures.append("invalid unified knowledge relations")
     return failures

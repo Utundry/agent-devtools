@@ -88,6 +88,7 @@
         "agent_devtools/work/cli.py",
         "agent_devtools/work/completion.py",
         "agent_devtools/work/entry.py",
+        "agent_devtools/work/guidance.py",
         "agent_devtools/work/journal.py",
         "agent_devtools/work/knowledge.py",
         "agent_devtools/work/knowledge_inventory.py",

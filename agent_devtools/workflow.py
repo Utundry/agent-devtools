@@ -8,8 +8,8 @@ from typing import Any
 from . import __version__
 from .profiles import load_profile
 
-CLI_CONTRACT_VERSION = 44
-WORKFLOW_CONTRACT_VERSION = 26
+CLI_CONTRACT_VERSION = 45
+WORKFLOW_CONTRACT_VERSION = 27
 
 
 def workflow_contract(root: Path) -> dict[str, Any]:
@@ -32,7 +32,7 @@ def workflow_contract(root: Path) -> dict[str, Any]:
             "Use work complete for routine completion: reuse a successful check only after validating its current inputs, outputs, task identity and coverage; otherwise run the affected policy. Use check run --profile affected for interim configured development checks, or let work complete verify. Do not repeat a current check; raw verify run is not a native check report. No visible changes and no reusable evidence require a baseline check. Separate technical verification from user-visible acceptance; run the scenario if possible or delegate concrete steps and expected results and leave acceptance pending, never PASS. Before cognition checkpoint and completion, explicitly compare the requested outcome, delivered implementation, and projected durable knowledge; capture missing reusable architecture, constraints, requirements and significant failure modes in configured canonical Markdown or subject-bearing cognition. Do not duplicate directly documented knowledge. The checkpoint only classifies captured events, so a clean checkpoint cannot prove that uncaptured decisions were reviewed. In closeout distinguish knowledge updated, reviewed unchanged with reason, and pending; pending is an explicit warning, not a successful preservation claim. work finish is the strict no-execution primitive; work complete --no-cache explicitly requests physical execution.",
             "Read relevant durable knowledge when needed; begin is the canonical first-pass retrieval for durable project memory. Trust its selected + possibly-related projection before doing any generic manual rescan of .agent-knowledge; use exact filesystem search only when that projection is insufficient for a specific reason or when exact repository text outside durable memory is needed. Promote only new reusable knowledge and reuse exact existing statements instead of creating duplicates.",
             "AGENTS.md defines the mandatory project workflow; the CLI is authoritative for current syntax and capabilities. Routine discovery is pull-based: do not run workflow show, capabilities --json, or help as a preamble when begin and the known normal surface are sufficient; inspect them only when syntax, feature availability, profile state, or recovery behavior is actually uncertain.",
-            "Agent DevTools orchestrates project-native tools; it does not replace Git, build, test, release, or domain tooling.",
+            "Agent DevTools orchestrates project-native tools; it does not replace Git, build, test, release, or domain tooling. Preserve pre-existing changes. Contextual guidance is advisory and project-tunable; it never waives gates. Explicit verification criterion bindings distinguish requirement revision freshness from execution input freshness.",
             "Canonical project change discovery includes untracked files governed by the source contract; plain git diff is not a complete handoff inventory.",
             "Session state and caches are disposable; durable project knowledge is tracked in .agent-knowledge/ and explicitly configured marked Markdown.",
             "Use preserve for profile-aware portable recovery state; lower-level checkpoint/workspace-snapshot commands remain available when their distinction matters.",
@@ -367,6 +367,7 @@ _CAPABILITY_RELEASE_CHANGES: dict[str, list[str]] = {
         "verification.fallback-blocker-resolution",
         "verification.failure-provenance-preserved",
     ],
+    "0.17.2": ["knowledge.hybrid-snapshot", "handoff.canonical-source-coverage", "verification.exact-criterion-binding", "guidance.project-overrides", "guidance.knowledge-backed-rules", "knowledge.review-revision-observation"],
     "0.16.41": [
         "self-update.post-update-canonical-recheck",
         "self-update.legacy-updated-state-recheck",
@@ -471,8 +472,9 @@ def capabilities(root: Path) -> dict[str, Any]:
             "work": {"enter": True, "start": True, "align": True, "status": True, "complete": True, "finish": True, "report": True, "reportReadOnly": True, "oneActionEntry": True, "handoffEntry": True, "routineEntryFastPath": True, "alignmentPendingOptOut": True, "userApprovalRequiresRecordedGap": True, "oneActionCompletion": True, "adaptiveExecutedCompletion": True, "requiredSemanticAutoPromotionExplicitPath": True, "explicitEntryFreshnessMarker": True, "obviousStaleTaskCompletionGuard": True, "automaticVerificationReuse": True, "baselineWhenUnverified": True, "taskGapGate": True, "noGapFastPath": True, "semanticCloseout": True},
             "cognition": {"observation": True, "decision": True, "finding": True, "assumption": True, "requirement": not profile.development, "openQuestion": not profile.development, "evidence": not profile.development, "blocker": True, "resolveBlocker": True, "resolveBlockerFailClosed": True, "resolveBlockerStdin": True, "resolveBlockerFromFile": True, "batch": True, "batchDistinctEvents": True, "batchPerEventSource": True, "batchPreferredForMultiple": True, "batchPromoteRequired": True, "batchPromotionFailureReceipt": True, "toolFailure": True, "toolFailureRetryCeiling": 2, "toolFailureRetryCountSource": "semantic-journal", "toolFailureKinds": ["infrastructure", "precondition", "environment", "tool", "unknown"], "toolFailureVerificationBinding": True, "toolFailureOptionalNonBlocking": True, "toolFailureMandatoryBlocks": True, "status": True, "checkpoint": True, "checkpointPromoteRequired": True, "textOptionAlias": True, "stdin": True, "fromFile": True, "utf8BulkCapture": True, "naturalGuessHints": True, "checkpointSessionOnlyClassification": True, "appendOnlyJournal": True, "possibleStaleCognition": True, "compactHumanOutput": True, "oneLineSuccess": True},
             "overheadMetrics": {"passive": True, "storage": ".agent-work/cli-overhead.jsonl + .agent-work/context-usage.sqlite3", "cliCalls": True, "durationMs": True, "stdoutBytes": True, "exitCode": True, "contextTokens": True, "retrievalReferenceRate": True, "repeatProjectionDetection": True, "noRoutineCommand": True},
+            "guidance": {"available": True, "advisoryOnly": True, "configuration": "guidance.overrides + guidance.rules", "hooks": ["begin", "work complete"], "deliveryCounts": True, "usefulnessInferred": False},
             "projectOverview": {"available": True, "readOnly": True, "humanReadable": True, "json": True, "aggregatesExistingStateOnly": True, "noDashboardService": True},
-            "knowledge": {"promote": True, "remember": True, "why": True, "lifecycle": True, "supersede": True, "validate": True, "status": True, "researchKinds": not profile.development, "softContradictionWarnings": True, "promotionRequired": False, "routineDirectPromote": False, "checkpointAuthority": True, "canonicalStore": ".agent-knowledge", "configuredMarkdown": True, "markdownSourcePolicy": "knowledgeSources.markdown.include", "durableSqlite": False},
+            "knowledge": {"promote": True, "remember": True, "why": True, "lifecycle": True, "supersede": True, "validate": True, "status": True, "researchKinds": not profile.development, "softContradictionWarnings": True, "promotionRequired": False, "routineDirectPromote": False, "checkpointAuthority": True, "canonicalStore": ".agent-knowledge", "configuredMarkdown": True, "markdownSourcePolicy": "knowledgeSources.markdown.include", "hybridSnapshotVersion": 2, "hybridHandoffCoverage": True, "durableSqlite": False},
             "source": {"add": not profile.development, "list": not profile.development, "taskSessionProvenance": not profile.development},
             "context": {"available": True, "affected": profile.development, "prepare": True, "current": True, "why": True, "expand": True, "stageAware": True, "hierarchicalScope": True, "budgeted": True, "deduplicate": True, "selectionReasons": True, "crossTaskLexicalIsolation": True, "possiblyRelatedCues": True, "possiblyRelatedSeparateBudget": True, "canonicalFirstPassRetrieval": True, "manualDurableSearchFallbackOnly": True, "avoidRedundantDurableRescan": True, "usageSqliteDisposable": True, "efficiencyTelemetry": True, "repeatProjectionDetection": True, "conservativeReferenceSignal": True, "referenceSignalIsProofOfUse": False, "componentRelevancePreferenceOptIn": True, "componentApplicabilityOptIn": True, "corroboratedSubjectAdmission": True, "explicitBaselineDelta": True, "deltaRequiresJson": True, "deltaFullFallback": True},
             "shell": {"available": True, "interactive": True, "batchCommand": True, "sameDispatcher": True, "shellOnlyState": False},
@@ -503,6 +505,8 @@ def capabilities(root: Path) -> dict[str, Any]:
                 "executedEvidence": True,
                 "executedEvidenceReferences": True,
                 "sourceContentBinding": True,
+                "exactCriterionBinding": True,
+                "criterionFreshnessSeparate": True,
                 "dynamicStaleDetection": True,
                 "affectedRelevance": True,
                 "unknownRelevanceIsExplicit": True,

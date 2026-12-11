@@ -25,7 +25,7 @@ from agent_devtools.preserve import (
 from agent_devtools.work.brief import build_brief, render_brief
 from agent_devtools.work.history_transfer import (
     MEMBER as HISTORY_MEMBER, HistoryTransferError, decode_history, export_history,
-    guard_preservation, history_summary, merge_history,
+    guard_preservation, guard_knowledge_coverage, history_summary, merge_history,
 )
 
 HANDOFF_FORMAT = "agent-devtools-handoff"
@@ -80,10 +80,20 @@ def create_handoff(
     preservation_temp = tempfile.TemporaryDirectory(prefix="agent-devtools-handoff-")
     preservation_path = Path(preservation_temp.name) / "preservation.zip"
     try:
+        from agent_devtools.work.knowledge_inventory import preservation_sources
+        from agent_devtools.profiles import load_profile
+        coverage = preservation_sources(root)
+        include = tuple(include)
+        if coverage is not None and load_profile(root).development:
+            include = tuple(dict.fromkeys((*include, *coverage)))
         preservation = create_preservation(root, out=preservation_path, include=include, max_bytes=max_bytes)
         guard_preservation(root, preservation_path, require_knowledge=True)
+        if coverage is not None:
+            guard_knowledge_coverage(preservation_path, coverage)
+            if preservation_sources(root) != coverage:
+                raise HistoryTransferError("canonical sources changed during handoff; retry")
         history = export_history(root)
-    except (PreserveError, HistoryTransferError) as exc:
+    except (PreserveError, HistoryTransferError, RuntimeError, OSError, ValueError) as exc:
         preservation_temp.cleanup()
         raise HandoffError(str(exc)) from exc
 
@@ -108,6 +118,8 @@ def create_handoff(
         "semanticHistory": history_summary(decode_history(history)),
     }
 
+    if coverage is not None:
+        handoff["knowledgeCoverage"] = coverage
     payloads = {
         "handoff.json": (
             json.dumps(handoff, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
@@ -157,6 +169,7 @@ def create_handoff(
         "preservationSha256": handoff["preservationSha256"],
         "brief": brief,
         "semanticHistory": handoff["semanticHistory"],
+        **({"knowledgeCoverage": coverage} if coverage is not None else {}),
     }
 
 
@@ -191,6 +204,8 @@ def _read_handoff(path: Path):
             preserved = Path(td) / "preservation.zip"
             with archive.open(members["preservation.zip"]) as source, preserved.open("wb") as sink:
                 shutil.copyfileobj(source, sink, length=1024 * 1024)
+            if "knowledgeCoverage" in meta:
+                guard_knowledge_coverage(preserved, meta["knowledgeCoverage"])
             yield meta, payloads, preserved
     except (ArchiveSafetyError, HistoryTransferError, ValueError, UnicodeDecodeError) as exc:
         raise HandoffError(str(exc)) from exc
@@ -218,6 +233,7 @@ def inspect_handoff(path: Path) -> dict[str, Any]:
         "workingStateFingerprint": meta.get("workingStateFingerprint"),
         "preservation": preservation,
         "semanticHistory": meta.get("semanticHistory", {"status": "not-included-legacy"}),
+        **({"knowledgeCoverage": meta["knowledgeCoverage"]} if "knowledgeCoverage" in meta else {}),
         "brief": json.loads(payloads["brief.json"].decode("utf-8")),
     }
 
@@ -259,6 +275,7 @@ def resume_handoff(
         "kind": meta.get("preservationKind"),
         "restored": restored,
         "semanticHistory": history_result,
+        **({"knowledgeCoverage": meta["knowledgeCoverage"]} if "knowledgeCoverage" in meta else {}),
         "originalWorkingStateFingerprint": meta.get("workingStateFingerprint"),
         "currentWorkingStateFingerprint": fresh.get("workingStateFingerprint"),
         "brief": fresh,

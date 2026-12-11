@@ -72,10 +72,12 @@ def configure_verify_parser(parser: argparse.ArgumentParser) -> None:
     record.add_argument("--label", required=True)
     record.add_argument("--status", choices=("pass", "fail"), required=True)
     record.add_argument("--evidence", action="append", default=[])
+    record.add_argument("--criterion", action="append", default=[], help="exact current requirement knowledge:<id>@<digest>")
     record.add_argument("--summary", default="")
     record.add_argument("--json", action="store_true", dest="json_output")
     run = sub.add_parser("run", help="execute a command and record machine-captured verification evidence")
     run.add_argument("--label", default="command")
+    run.add_argument("--criterion", action="append", default=[], help="explicit test-to-criterion mapping; exact current requirement reference")
     run_summary = run.add_mutually_exclusive_group()
     run_summary.add_argument("--summary", default="")
     run_summary.add_argument("--summary-from-file", type=Path, help="read UTF-8 verification summary from a file")
@@ -249,7 +251,7 @@ def _verification_summary_item(item: dict) -> dict:
         "id", "label", "status", "assessmentStatus", "verificationKind",
         "completedAtUtc", "summary", "command", "cwd", "exitCode", "timedOut",
         "timeoutSeconds", "durationMs", "stdoutBytes", "stderrBytes",
-        "stdoutSha256", "stderrSha256", "sourceFreshness",
+        "stdoutSha256", "stderrSha256", "sourceFreshness", "criterionBinding", "criterionFreshness",
     )
     compact = {key: item[key] for key in keys if key in item}
     binding = item.get("sourceBinding")
@@ -298,7 +300,7 @@ def main_verify(root: Path, args: argparse.Namespace) -> int:
     review_only = False
     try:
         if args.verify_command == "record":
-            item = record_verification(root, label=args.label, status=args.status, evidence=args.evidence, summary=args.summary)
+            item = record_verification(root, label=args.label, status=args.status, evidence=args.evidence, summary=args.summary, criteria=getattr(args, "criterion", []))
             payload = {"format": "agent-devtools-verification", "formatVersion": 1, "record": item}
         elif args.verify_command == "run":
             item = run_verification_command(
@@ -309,6 +311,7 @@ def main_verify(root: Path, args: argparse.Namespace) -> int:
                 timeout=args.timeout,
                 output_limit=args.output_limit,
                 fallback_for=str(getattr(args, "fallback_for", "") or ""),
+                criteria=getattr(args, "criterion", []),
             )
             payload = {"format": "agent-devtools-verification", "formatVersion": 1, "record": item}
         elif args.verify_command == "research":
@@ -381,6 +384,8 @@ def main_verify(root: Path, args: argparse.Namespace) -> int:
                 relevance = history_item.get("relevance") if isinstance(history_item.get("relevance"), dict) else {}
                 if freshness and freshness != "unknown":
                     print(f"     source: {freshness} · relevance={relevance.get('status', 'unknown')}")
+                if history_item.get("criterionFreshness"):
+                    print(f"     criteria: {history_item['criterionFreshness']['status']} (semantic sufficiency not inferred)")
                 if args.preview or str(history_item.get("status") or "").lower() == "fail":
                     preview = _compact_verification_preview(history_item)
                     if preview:
@@ -427,6 +432,12 @@ def main_verify(root: Path, args: argparse.Namespace) -> int:
                     print("warning: source state changed after this verification")
                 elif relevance.get("status") == "unrelated":
                     print("warning: configured suite is not selected for the current affected change set")
+            if item.get("criterionBinding"):
+                binding = item["criterionBinding"]
+                criterion_status = (item.get("criterionFreshness") or {}).get("status") or (
+                    "changed-during-execution" if binding.get("changedDuringExecution") else
+                    "not-observed-after-execution" if binding.get("unavailableDuringExecution") else "explicitly bound")
+                print(f"criteria: {criterion_status} · semantic sufficiency not inferred")
             show_preview = (
                 bool(getattr(args, "preview", False))
                 or args.verify_command == "run"
@@ -1235,6 +1246,13 @@ def main_begin(root: Path, args: argparse.Namespace) -> int:
             "recovery": recovery,
             "normalSurface": normal_surface,
         }
+        from .guidance import observe
+        guidance = observe(root, stage="begin", task=task, git=(entry.get("brief") or {}).get("git"),
+                           entry_action=entry.get("action", ""),
+                           knowledge_fingerprint=(projection or {}).get("knowledgeRevisionFingerprint"),
+                           include_knowledge=not args.no_context)
+        if guidance["hints"] or guidance["diagnostics"] or guidance["omitted"]:
+            payload["guidance"] = guidance
         if recovered_context is not None:
             payload["recoveredContext"] = recovered_context
     except (TaskStateError, WorkEntryError, KnowledgeError, ContextProjectionError) as exc:
@@ -1271,6 +1289,7 @@ def main_begin(root: Path, args: argparse.Namespace) -> int:
         print("  advanced primitives are not routine: " + ", ".join(payload["normalSurface"]["advancedPrimitives"]))
         print("  canonical routine: work -> checkpoint -> complete")
     if not args.json_output:
+        _render_guidance(payload.get("guidance"))
         receipt = payload["recovery"].get("receipt") or {}
         if transferred_history.get("status") == "not-included-legacy":
             print("  recovery: legacy handoff did not include semantic history")
@@ -1361,11 +1380,25 @@ def configure_work_parser(parser: argparse.ArgumentParser) -> None:
     report.add_argument("--json", action="store_true", dest="json_output")
 
 
+def _render_guidance(guidance: dict | None) -> None:
+    if not guidance:
+        return
+    for hint in guidance.get("hints", []):
+        print(f"  guidance [{hint['id']}]: {hint['message']}")
+        if hint.get("reference"):
+            print(f"    {hint['reference']}")
+    for diagnostic in guidance.get("diagnostics", []):
+        print(f"  guidance diagnostic: {diagnostic}")
+    if guidance.get("omitted"):
+        print(f"  guidance: {guidance['omitted']} lower-priority hint(s) omitted")
+
+
 def _work_report(root: Path) -> dict:
     state = load_task_state(root)
     if state is None:
         raise TaskStateError("no task state exists; use begin --goal to start work")
     task_id = str(state.get("taskId") or "")
+    from .guidance import status as guidance_status
     return {
         "format": "agent-devtools-work-report",
         "formatVersion": 1,
@@ -1389,6 +1422,7 @@ def _work_report(root: Path) -> dict:
         "knowledge": knowledge_status(root),
         "semanticJournal": journal_status(root, task_id),
         "contextEfficiency": context_efficiency_status(root, task_id),
+        "guidance": guidance_status(root),
         "readOnly": True,
     }
 
@@ -1508,6 +1542,20 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             payload["completionReview"] = review
             from .context_recovery import boundary_receipt
             payload["contextRecovery"] = boundary_receipt(root)
+            from .guidance import observe
+            from .knowledge import knowledge_fingerprint
+            observed = None
+            try:
+                # Separate the observation from the agent's review declaration.
+                if payload["knowledgeValidation"].get("sourceDiagnostics") is not None:
+                    observed = knowledge_fingerprint(root)
+            except (KnowledgeError, OSError, ValueError, TypeError):
+                pass
+            guidance = observe(root, stage="complete", task=task,
+                               knowledge_fingerprint=observed, review=knowledge_review)
+            payload["knowledgeReviewObservation"] = guidance["knowledgeReviewObservation"]
+            if guidance["hints"] or guidance["diagnostics"] or guidance["omitted"]:
+                payload["guidance"] = guidance
         elif args.work_command == "finish":
             payload = complete_work(root, summary=args.summary, run_verification=False)
             payload["format"] = "agent-devtools-work-finish"
@@ -1556,6 +1604,11 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
         else:
             print("Verification: none")
         print(f"Knowledge: {payload['knowledge']['records']} record(s)")
+        if latest and latest.get("criterionFreshness"):
+            print(f"Criterion revisions: {latest['criterionFreshness']['status']} (semantic sufficiency not inferred)")
+        review_observed = payload["guidance"].get("knowledgeReviewObservation")
+        if review_observed and review_observed.get("revisionChange") != "not-observed":
+            print(f"Knowledge review: attested={review_observed['attestation']} · observed={review_observed['revisionChange']}")
         if payload["nextAction"]:
             print(f"Next: {payload['nextAction']}")
     elif args.work_command in {"complete", "finish"}:
@@ -1566,6 +1619,7 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             print("  " + payload["verificationOutput"].replace("\n", "\n  "))
         print(f"  durable promotions: {len(payload.get('semanticPromotions', []))}")
         print(f"  knowledge: {'PASS' if payload['knowledgeValidation']['ok'] else 'RECONCILE'}")
+        _render_guidance(payload.get("guidance"))
     elif args.work_command == "enter":
         print(
             f"ENTER: {payload['action']} · "
