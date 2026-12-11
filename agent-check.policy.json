@@ -90,6 +90,8 @@
         "agent_devtools/work/entry.py",
         "agent_devtools/work/journal.py",
         "agent_devtools/work/knowledge.py",
+        "agent_devtools/work/knowledge_inventory.py",
+        "agent_devtools/work/knowledge_markdown.py",
         "agent_devtools/work/scope_provenance.py",
         "agent_devtools/work/semantic_closeout.py",
         "agent_devtools/work/source_snapshot.py",

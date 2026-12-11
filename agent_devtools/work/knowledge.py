@@ -166,11 +166,12 @@ def validate_record(payload: Any) -> dict[str, Any]:
     return clean
 
 
-def load_records(root: Path) -> list[dict[str, Any]]:
+def load_record_entries(root: Path) -> list[tuple[Path, dict[str, Any]]]:
+    """Strict legacy JSON read, retaining physical source addresses."""
     base = knowledge_root(root)
     if not base.is_dir():
         return []
-    records: list[dict[str, Any]] = []
+    records: list[tuple[Path, dict[str, Any]]] = []
     seen: dict[str, Path] = {}
     for path in sorted(base.rglob("*.json")):
         try:
@@ -181,8 +182,12 @@ def load_records(root: Path) -> list[dict[str, Any]]:
         if record["id"] in seen:
             raise KnowledgeError(f"duplicate knowledge id {record['id']!r}: {seen[record['id']]} and {path}")
         seen[record["id"]] = path
-        records.append(record)
+        records.append((path, record))
     return records
+
+
+def load_records(root: Path) -> list[dict[str, Any]]:
+    return [record for _, record in load_record_entries(root)]
 
 
 def _default_status(kind: str) -> str:
@@ -539,8 +544,7 @@ def soft_contradictions(root: Path, *, kind: str, text: str, subject: str, super
     return warnings
 
 
-def conflicts(root: Path) -> list[dict[str, Any]]:
-    records = load_records(root)
+def _conflicts_for_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     statuses = effective_statuses(records)
     lifecycle = effective_lifecycle_statuses(records)
     active: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -560,9 +564,15 @@ def conflicts(root: Path) -> list[dict[str, Any]]:
     return result
 
 
-def validate_knowledge(root: Path) -> dict[str, Any]:
-    records = load_records(root)
+def conflicts(root: Path) -> list[dict[str, Any]]:
+    return _conflicts_for_records(load_records(root))
+
+
+def validate_records(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Validate relationships in one normalized, identity-unique inventory."""
     by_id = {item["id"]: item for item in records}
+    if len(by_id) != len(records):
+        raise KnowledgeError("duplicate knowledge id in validation input")
     dangling: list[dict[str, str]] = []
     invalid_relations: list[dict[str, str]] = []
     for item in records:
@@ -573,7 +583,7 @@ def validate_knowledge(root: Path) -> dict[str, Any]:
             older = by_id[target]
             if older["kind"] != item["kind"] or older["subject"] != item["subject"]:
                 invalid_relations.append({"recordId": item["id"], "target": target, "reason": "kind-or-subject-mismatch"})
-    conflict_items = conflicts(root)
+    conflict_items = _conflicts_for_records(records)
     cycles = _supersession_cycles(records)
     return {
         "format": "agent-devtools-knowledge-validation",
@@ -585,6 +595,10 @@ def validate_knowledge(root: Path) -> dict[str, Any]:
         "supersessionCycles": cycles,
         "ok": not conflict_items and not dangling and not invalid_relations and not cycles,
     }
+
+
+def validate_knowledge(root: Path) -> dict[str, Any]:
+    return validate_records(load_records(root))
 
 
 def knowledge_status(root: Path) -> dict[str, Any]:
