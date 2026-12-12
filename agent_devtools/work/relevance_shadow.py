@@ -86,12 +86,28 @@ class ScopeMapping:
     def _query_words(value: str) -> tuple[str, ...]:
         return tuple(re.findall(r"[^\W_]+", unicodedata.normalize("NFC", value).casefold()))
 
-    def match_query_aliases(self, query: str) -> list[dict[str, Any]]:
-        # Exact token sequences; no substring, stemming, translation, or implicit global scope.
+    def match_query_aliases(self, query: str, *, language=None) -> list[dict[str, Any]]:
+        # Exact token sequences remain authoritative. With an explicit profile,
+        # light morphology adds a fallback only for unambiguous declarations.
         words = self._query_words(query)
-        return [{"phrase": " ".join(phrase), "scopes": list(scopes)}
-                for phrase, scopes in sorted(self.query_aliases.items())
-                if any(words[i:i + len(phrase)] == phrase for i in range(len(words) - len(phrase) + 1))]
+        exact = [{"phrase": " ".join(phrase), "scopes": list(scopes)}
+                 for phrase, scopes in sorted(self.query_aliases.items())
+                 if any(words[i:i + len(phrase)] == phrase for i in range(len(words) - len(phrase) + 1))]
+        if exact or language is None or language.morphology != "light":
+            return exact
+        normalized = language.phrase(query)
+        grouped = {}
+        for phrase, scopes in sorted(self.query_aliases.items()):
+            key = language.phrase(" ".join(phrase))
+            grouped.setdefault(key, []).append((phrase, scopes))
+        result = []
+        for key, entries in sorted(grouped.items()):
+            if not key or len({scopes for _, scopes in entries}) != 1:
+                continue
+            if any(normalized[i:i + len(key)] == key for i in range(len(normalized) - len(key) + 1)):
+                phrase, scopes = entries[0]
+                result.append({"phrase": " ".join(phrase), "scopes": list(scopes), "match": "normalized"})
+        return result
 
     def classify(self, scopes: Iterable[str]) -> Classification:
         mask = 0

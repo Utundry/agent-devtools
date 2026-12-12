@@ -18,6 +18,12 @@ CATALOG_VERSION = 1
 MAX_RULES = 32
 MAX_DELIVERY = 4
 RULES = {
+    'language.profile-opportunity': {'version': 1, 'stage': 'begin', 'fact': 'mixedScriptWithoutProfile',
+                                     'priority': 45, 'repeat': 'once-per-task',
+                                     'message': 'Cyrillic query and Latin knowledge subjects observed. If project languages are known, set languageProfile once; do not infer language from the OS locale.'},
+    'language.common-terms': {'version': 1, 'stage': 'begin', 'fact': 'commonLexicalTerms',
+                              'priority': 35, 'repeat': 'on-change',
+                              'message': 'Common query terms have low corpus discrimination. Review project overrides or lexical aliases only if actual retrieval noise warrants it.'},
     'git.existing-changes': {'version': 1, 'stage': 'begin', 'fact': 'initialDirty', 'priority': 80,
                              'repeat': 'once-per-task', 'minChangedFiles': 1,
                              'message': 'Changes existed before task entry; preserve them and do not infer their authorship.'},
@@ -135,7 +141,8 @@ def _knowledge_cue(root: Path, ident: str) -> dict:
 
 def _observe(root: Path, *, stage: str, task: dict, git: dict | None = None,
             entry_action: str = '', knowledge_fingerprint: str | None = None,
-            review: str | None = None, include_knowledge: bool = True, verification_report: dict | None = None) -> dict:
+            review: str | None = None, include_knowledge: bool = True, verification_report: dict | None = None,
+            lexical_diagnostics: dict | None = None) -> dict:
     """Called at existing entry/completion boundaries. Fail open for guidance only."""
     rules, diagnostics = _settings(root)
     state = _load_state(root)
@@ -167,7 +174,10 @@ def _observe(root: Path, *, stage: str, task: dict, git: dict | None = None,
     checks = (verification_report or {}).get('checks') or {}
     reuse_disabled = sorted(suite for suite, row in checks.items()
                             if isinstance(row, dict) and (row.get('taskReuseDiagnostic') or {}).get('reason') == 'policy-disabled-same-key') if isinstance(checks, dict) else []
-    facts = {'reuseDisabledSuites': reuse_disabled, 'affectedKnowledge': [(r['knowledgeId'], r['revision'], r['reasons']) for r in (maintenance or {}).get('candidates', [])],
+    lexical = lexical_diagnostics or {}
+    facts = {'mixedScriptWithoutProfile': lexical.get('mode') == 'legacy' and lexical.get('mixedScriptEvidence') is True,
+             'commonLexicalTerms': sorted(lexical.get('lowDiscriminationTerms') or []),
+             'reuseDisabledSuites': reuse_disabled, 'affectedKnowledge': [(r['knowledgeId'], r['revision'], r['reasons']) for r in (maintenance or {}).get('candidates', [])],
              'initialDirty': (saved.get('initialGit') or {}).get('changedCount', 0) if entry_action == 'started' and available else 0,
              'branchChanged': branch if available and saved.get('lastBranch') is not None and branch != saved.get('lastBranch') else None,
              'reviewWithoutChange': review == 'updated' and observation == 'unchanged',

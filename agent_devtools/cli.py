@@ -11,7 +11,7 @@ from pathlib import Path
 from . import __version__
 from .check import cli as check_cli
 from . import changes_cli
-from .bootstrap import BootstrapError, apply_plan as apply_bootstrap_plan, build_plan as build_bootstrap_plan
+from .bootstrap import BootstrapError, initial_language_profile, apply_plan as apply_bootstrap_plan, build_plan as build_bootstrap_plan
 from .context import cli as context_cli
 from .core.workspace import default_work_root
 from .project import discover_project_root
@@ -233,6 +233,8 @@ def parser() -> argparse.ArgumentParser:
     bootstrap = sub.add_parser("bootstrap", help="plan/apply Agent DevTools into another project")
     bootstrap.add_argument("target", type=Path, help="existing or new project directory")
     bootstrap.add_argument("--preset", default=None, help="explicit bundled preset; omit for safe autodetect")
+    bootstrap.add_argument("--primary-language", help="explicit human/project language tag, e.g. ru")
+    bootstrap.add_argument("--language", action="append", default=[], help="additional project language; repeat as needed")
     bootstrap.add_argument("--apply", action="store_true", help="write toolkit/config; default is read-only plan")
     bootstrap.add_argument("--force", action="store_true", help="replace differing existing toolkit/config")
     bootstrap.add_argument("--json", action="store_true", dest="json_output")
@@ -335,10 +337,11 @@ def _main_impl(argv: list[str] | None = None) -> int:
         raise
     if args.command == "bootstrap":
         try:
+            language_profile = initial_language_profile(args.primary_language, args.language)
             payload = (
-                apply_bootstrap_plan(args.target, preset_id=args.preset, force=bool(args.force))
+                apply_bootstrap_plan(args.target, preset_id=args.preset, force=bool(args.force), language_profile=language_profile)
                 if args.apply
-                else build_bootstrap_plan(args.target, preset_id=args.preset)
+                else build_bootstrap_plan(args.target, preset_id=args.preset, language_profile=language_profile)
             )
         except (BootstrapError, PresetError) as exc:
             print(f"agent bootstrap: {exc}", file=sys.stderr)
@@ -356,6 +359,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
             config_action = payload.get("performed", {}).get("config", payload['config']['action'])
             print(f"  toolkit: {vendor_action} -> {payload['vendor']['path']} ({payload['vendor']['sourceFiles']} files)")
             print(f"  config: {config_action} -> {', '.join(payload['config']['files']) or 'not selected'}")
+            if payload.get("languageProfile"):
+                print("  languages: " + ", ".join(payload["languageProfile"]["languages"]))
             if payload.get('pythonSourceRoots'):
                 print("  python roots: " + ", ".join(payload['pythonSourceRoots']))
             if not payload['readyToApply']:

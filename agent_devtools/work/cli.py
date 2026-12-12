@@ -1291,7 +1291,8 @@ def main_begin(root: Path, args: argparse.Namespace) -> int:
         guidance = observe(root, stage="begin", task=task, git=(entry.get("brief") or {}).get("git"),
                            entry_action=entry.get("action", ""),
                            knowledge_fingerprint=(projection or {}).get("knowledgeRevisionFingerprint"),
-                           include_knowledge=not args.no_context)
+                           include_knowledge=not args.no_context,
+                           lexical_diagnostics=((projection or {}).get("retrievalDiagnostics") or {}).get("lexicalAnalysis"))
         if guidance["hints"] or guidance["diagnostics"] or guidance["omitted"]:
             payload["guidance"] = guidance
         if recovered_context is not None:

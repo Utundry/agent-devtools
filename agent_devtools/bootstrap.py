@@ -13,6 +13,7 @@ from typing import Any
 from agent_devtools.check.config import load_check_config
 from agent_devtools.check.policy import load_policy
 from agent_devtools.core.io import atomic_json_write
+from agent_devtools.core.lexical import LexicalProfileError, parse_profile
 from agent_devtools.presets import Preset, get_preset, list_presets
 from agent_devtools.onboarding import ensure as ensure_onboarding, status as onboarding_status
 
@@ -443,17 +444,54 @@ def _config_action(root: Path, rendered: dict[str, Any]) -> str:
     return "complete-missing"
 
 
-def build_plan(target: Path, *, preset_id: str | None = None, source_root: Path | None = None) -> dict[str, Any]:
+def initial_language_profile(primary: str | None, languages: list[str] | None = None) -> dict | None:
+    """Use explicit human/agent knowledge, not the process locale or code language."""
+    if primary is None and not languages:
+        return None
+    if primary is None:
+        raise BootstrapError("--primary-language is required with --language")
+    value = {"version": 1, "primary": primary,
+             "languages": list(dict.fromkeys([primary, *(languages or [])]))}
+    try:
+        parse_profile(value)
+    except LexicalProfileError as exc:
+        raise BootstrapError(str(exc)) from exc
+    return value
+
+
+def _profile_for_bootstrap(root: Path, requested: dict | None) -> dict | None:
+    # Even forced preset replacement/specialization must not discard the
+    # consumer's accumulated language overrides.
+    existing = _read_json_if_object(root / "agent-tools.json")
+    if "languageProfile" in existing:
+        value = existing["languageProfile"]
+        if requested is not None and value != requested:
+            raise BootstrapError("Existing languageProfile belongs to the project; edit it explicitly instead of replacing it through bootstrap")
+    else:
+        value = requested
+    if value is not None or "languageProfile" in existing:
+        try:
+            parse_profile(value)
+        except LexicalProfileError as exc:
+            raise BootstrapError(str(exc)) from exc
+    return value
+
+
+def build_plan(target: Path, *, preset_id: str | None = None, source_root: Path | None = None,
+               language_profile: dict | None = None) -> dict[str, Any]:
     target = target.resolve()
     source_root = (source_root or Path(__file__).resolve().parents[1]).resolve()
     detection = detect_project(target)
     selected = preset_id or detection.preset_id
     if preset_id is not None:
         get_preset(preset_id)  # validate before constructing the plan
+    language_profile = _profile_for_bootstrap(target, language_profile)
     rendered: dict[str, Any] = {}
     roots: list[str] = []
     if selected is not None:
         rendered, roots = rendered_preset(target, get_preset(selected))
+        if language_profile is not None:
+            rendered["agent-tools.json"]["languageProfile"] = language_profile
 
     source_version = _runtime_version(source_root)
     source_fp, source_count = _tree_fingerprint(source_root)
@@ -482,6 +520,7 @@ def build_plan(target: Path, *, preset_id: str | None = None, source_root: Path 
             "candidates": list(detection.candidates),
         },
         "selectedPreset": selected,
+        "languageProfile": language_profile,
         "pythonSourceRoots": roots,
         "vendor": {
             "path": VENDOR_REL.as_posix(),
@@ -557,7 +596,8 @@ def _neutral_workspace_config(profile_id: str) -> dict[str, Any]:
     }
 
 
-def bootstrap_neutral_workspace(target: Path, *, profile_id: str = "general", source_root: Path | None = None) -> dict[str, Any]:
+def bootstrap_neutral_workspace(target: Path, *, profile_id: str = "general", source_root: Path | None = None,
+                                language_profile: dict | None = None) -> dict[str, Any]:
     """Install a promptless non-development workspace without inventing a software stack."""
     target = target.resolve()
     source_root = (source_root or Path(__file__).resolve().parents[1]).resolve()
@@ -565,7 +605,10 @@ def bootstrap_neutral_workspace(target: Path, *, profile_id: str = "general", so
     config_path = target / "agent-tools.json"
     if config_path.exists():
         raise BootstrapError("agent-tools.json already exists; use the normal update/profile flow")
-    atomic_json_write(config_path, _neutral_workspace_config(profile_id))
+    config = _neutral_workspace_config(profile_id)
+    if language_profile is not None:
+        config["languageProfile"] = _profile_for_bootstrap(target, language_profile)
+    atomic_json_write(config_path, config)
     gitignore_action = _ensure_gitignore(target)
     onboarding_action = ensure_onboarding(target)
     vendor = target / VENDOR_REL
@@ -584,7 +627,7 @@ def bootstrap_neutral_workspace(target: Path, *, profile_id: str = "general", so
     return {
         "format": "agent-devtools-neutral-workspace-bootstrap", "formatVersion": 1,
         "status": "applied", "target": str(target), "profile": profile_id,
-        "projectType": "non-development", "config": "agent-tools.json",
+        "projectType": "non-development", "config": "agent-tools.json", "languageProfile": language_profile,
         "policyCreated": False, "runtimeVersion": installed_version,
         "runtimeFiles": vendor_count, "runtimeFingerprint": vendor_fp,
         "gitignore": gitignore_action, "onboarding": onboarding_action
@@ -820,7 +863,8 @@ def upgrade_runtime(target: Path, *, source_root: Path | None = None) -> dict[st
         "verification": {"configParsed": True, "policyParsed": (True if development else None), "runtimeFingerprintMatched": True, "runtimeVersionMatched": True},
     }
 
-def apply_plan(target: Path, *, preset_id: str | None = None, source_root: Path | None = None, force: bool = False) -> dict[str, Any]:
+def apply_plan(target: Path, *, preset_id: str | None = None, source_root: Path | None = None, force: bool = False,
+               language_profile: dict | None = None) -> dict[str, Any]:
     target = target.resolve()
     source_root = (source_root or Path(__file__).resolve().parents[1]).resolve()
     try:
@@ -830,7 +874,7 @@ def apply_plan(target: Path, *, preset_id: str | None = None, source_root: Path 
     else:
         raise BootstrapError("Refusing to bootstrap a target inside the Agent DevTools source tree")
 
-    plan = build_plan(target, preset_id=preset_id, source_root=source_root)
+    plan = build_plan(target, preset_id=preset_id, source_root=source_root, language_profile=language_profile)
     if not plan["readyToApply"]:
         raise BootstrapError("No safe preset could be inferred; pass --preset explicitly")
     if plan["vendor"]["action"] == "replace-required" and not force:
@@ -848,6 +892,8 @@ def apply_plan(target: Path, *, preset_id: str | None = None, source_root: Path 
 
     preset = get_preset(str(plan["selectedPreset"]))
     rendered, _roots = rendered_preset(target, preset)
+    if plan["languageProfile"] is not None:
+        rendered["agent-tools.json"]["languageProfile"] = plan["languageProfile"]
     for rel, content in rendered.items():
         path = target / rel
         if path.exists() and not force:

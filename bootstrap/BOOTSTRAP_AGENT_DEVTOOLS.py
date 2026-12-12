@@ -117,6 +117,8 @@ def main() -> int:
     parser.add_argument("--profile", choices=["development","research","analysis","document","general"], default=None, help="explicit work profile override; normally inferred from intent/project evidence")
     parser.add_argument("--intent", default=None, help="what the user plans to do or discuss in this workspace")
     parser.add_argument("--stack", default=None, help="development stack description when it cannot be inferred from an existing repository")
+    parser.add_argument("--primary-language", help="explicit developer/project language, e.g. ru")
+    parser.add_argument("--language", action="append", default=[], help="additional project language; repeat as needed")
     parser.add_argument("--plan", action="store_true", help="show what would happen without changing the project")
     parser.add_argument("--json", action="store_true", dest="json_output")
     args = parser.parse_args()
@@ -126,7 +128,7 @@ def main() -> int:
     sys.path.insert(0, str(payload))
     try:
         from agent_devtools.bootstrap import (
-            BootstrapError, apply_plan, build_plan, bootstrap_neutral_workspace, classify_intent, detect_stack, inspect_existing_installation, set_workspace_profile, specialize_development_workspace, upgrade_runtime,
+            BootstrapError, initial_language_profile, apply_plan, build_plan, bootstrap_neutral_workspace, classify_intent, detect_stack, inspect_existing_installation, set_workspace_profile, specialize_development_workspace, upgrade_runtime,
         )
         from agent_devtools.presets import PresetError
     except Exception as exc:
@@ -156,6 +158,8 @@ def main() -> int:
         return 2
 
     try:
+        language_profile = initial_language_profile(args.primary_language, args.language)
+        report["requestedLanguageProfile"] = language_profile
         inspection = inspect_existing_installation(target)
         report["existingInstallation"] = inspection
         root_tools = target / "agent-tools.json"
@@ -182,6 +186,10 @@ def main() -> int:
             }
 
         if has_tools:
+            if language_profile is not None:
+                existing_language = json.loads(root_tools.read_text(encoding="utf-8")).get("languageProfile")
+                if existing_language != language_profile:
+                    raise BootstrapError("Existing configuration is preserved on update; set languageProfile directly in agent-tools.json")
             report["mode"] = "update-existing"
             if args.plan:
                 report["status"] = "plan-ready"
@@ -216,7 +224,7 @@ def main() -> int:
                 report["specialization"] = set_workspace_profile(target, inferred_profile.profile_id)
         else:
             report["mode"] = "bootstrap-new-or-unconfigured"
-            plan = build_plan(target, preset_id=args.preset, source_root=payload)
+            plan = build_plan(target, preset_id=args.preset, source_root=payload, language_profile=language_profile)
             report["plan"] = plan
             existing_workspace = plan["mode"] == "existing"
 
@@ -226,7 +234,7 @@ def main() -> int:
                     report["status"] = "plan-ready"
                     report["agentAction"] = "Existing repository stack was inferred from project evidence; the matching development preset will be applied automatically."
                     print(json.dumps(report, ensure_ascii=False, indent=2) if args.json_output else _human(report)); return 0
-                report["applied"] = apply_plan(target, preset_id=args.preset, source_root=payload, force=(plan["vendor"]["action"] == "replace-required"))
+                report["applied"] = apply_plan(target, preset_id=args.preset, source_root=payload, force=(plan["vendor"]["action"] == "replace-required"), language_profile=language_profile)
             elif existing_workspace and (plan["detection"]["confidence"] == "low" or stack_report.get("technologies")):
                 report.update({
                     "status": "needs-development-adapter",
@@ -240,7 +248,7 @@ def main() -> int:
                     report["status"] = "plan-ready"
                     report["agentAction"] = f"Universal non-development layer will be created first with profile={neutral_profile}; specialization follows only after intent/stack is known."
                     print(json.dumps(report, ensure_ascii=False, indent=2) if args.json_output else _human(report)); return 0
-                report["applied"] = bootstrap_neutral_workspace(target, profile_id=neutral_profile, source_root=payload)
+                report["applied"] = bootstrap_neutral_workspace(target, profile_id=neutral_profile, source_root=payload, language_profile=language_profile)
 
                 if intent_text is None and not args.json_output and sys.stdin.isatty():
                     intent_text = input("What are you planning to do or discuss in this project? ").strip() or None

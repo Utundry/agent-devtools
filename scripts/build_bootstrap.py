@@ -342,7 +342,7 @@ def _payload():
  return d
 def main(argv=None):
  ap=argparse.ArgumentParser(description={f"Agent DevTools {version} universal-first installer/update"!r})
- ap.add_argument("--self-check",action="store_true"); ap.add_argument("--expect-version"); ap.add_argument("--target"); ap.add_argument("--preset"); ap.add_argument("--profile",choices=["development","research","analysis","document","general"]); ap.add_argument("--intent"); ap.add_argument("--stack"); ap.add_argument("--plan",action="store_true"); ap.add_argument("--json",action="store_true",dest="json_output")
+ ap.add_argument("--self-check",action="store_true"); ap.add_argument("--expect-version"); ap.add_argument("--target"); ap.add_argument("--preset"); ap.add_argument("--profile",choices=["development","research","analysis","document","general"]); ap.add_argument("--intent"); ap.add_argument("--stack"); ap.add_argument("--primary-language"); ap.add_argument("--language",action="append",default=[]); ap.add_argument("--plan",action="store_true"); ap.add_argument("--json",action="store_true",dest="json_output")
  args=ap.parse_args(argv); data=_payload()
  if args.expect_version and args.expect_version!=RELEASE_VERSION:
   p={{"format":INSTALLER_FORMAT,"formatVersion":INSTALLER_VERSION,"status":"fail","releaseVersion":RELEASE_VERSION,"expectedVersion":args.expect_version,"error":"installer release version mismatch"}}
@@ -359,6 +359,8 @@ def main(argv=None):
   if args.profile: cmd += ['--profile',args.profile]
   if args.intent: cmd += ['--intent',args.intent]
   if args.stack: cmd += ['--stack',args.stack]
+  if args.primary_language: cmd += ['--primary-language',args.primary_language]
+  for language in args.language: cmd += ['--language',language]
   if args.plan: cmd += ['--plan']
   if args.json_output: cmd += ['--json']
   return subprocess.run(cmd).returncode

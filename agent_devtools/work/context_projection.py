@@ -11,6 +11,7 @@ from time import perf_counter
 from typing import Any, Iterable
 
 from agent_devtools.core.io import atomic_json_write
+from agent_devtools.core.lexical import LEGACY_STOP, LexicalCorpus, load_profile
 from agent_devtools.core.workspace import default_work_root
 from .context_accounting import account_projection, accounting_status, empty_accounting, record_accounting
 from .knowledge import effective_lifecycle_statuses, effective_statuses, explain, load_records
@@ -85,16 +86,7 @@ def _tokens(value: str) -> set[str]:
 
 # Retrieval-only stop terms. Keep the legacy tokenizer for duplicate overlap
 # and historical projection accounting; never reinterpret an explicit scope.
-_LEXICAL_STOP = frozenset("""
-a an the and or of to in on at for from by with as is are be was were
-this that these those it its not we you our your implement implemented
-implementing make create add change need task project
-на в во с со к ко по за из от до для при о об и или но а не ни
-это этот эта эти того что как так чтобы который которые уже еще ещё
-реализовать реализуем реализация сделать добавить изменить исправить
-обновить необходимо нужно задача проект
-без всех все всю весь вся любой каждого каждый если только также
-""".split())
+_LEXICAL_STOP = LEGACY_STOP
 
 
 def _lexical_terms(value: str) -> set[str]:
@@ -278,6 +270,7 @@ def _score_record(
     query_scopes: list[str],
     paths: list[str],
     task_id: str,
+    lexical: LexicalCorpus | None = None,
 ) -> tuple[float, list[str], bool]:
     reasons: list[str] = []
     matched = not bool(query or query_scopes or paths)
@@ -308,13 +301,16 @@ def _score_record(
     query_tokens = _lexical_terms(query)
     record_tokens = _lexical_terms(haystack)
     overlap = sorted(query_tokens & record_tokens)
+    match = lexical.record(record) if lexical else None
+    if match is not None:
+        overlap = lexical.display_terms(match)
     session = record.get("sourceSession") if isinstance(record.get("sourceSession"), dict) else {}
     source_task_id = str(session.get("taskId") or "")
     source_goal_tokens = _lexical_terms(str(session.get("taskGoal") or ""))
     same_task = bool(task_id and source_task_id and source_task_id == task_id)
     cross_task = bool(task_id and source_task_id and source_task_id != task_id)
     if overlap:
-        term_score = min(30, len(overlap) * 6)
+        term_score = min(30, round(match.weight * 6, 2)) if match is not None else min(30, len(overlap) * 6)
         score += term_score
         lexical_match = False
         if same_task:
@@ -332,13 +328,21 @@ def _score_record(
         query_address_terms = {word.casefold() for word in re.findall(r"[^\W_]+", query)} - _LEXICAL_STOP
         address_overlap = sorted(subject_terms & query_address_terms)
         address_match = bool(address_overlap and len(overlap) >= 3)
+        if lexical is not None:
+            goal_match = lexical.match(str(session.get("taskGoal") or ""))
+            subject_match = lexical.match(str(record.get("subject") or ""))
+            address_overlap = lexical.display_terms(subject_match)
+            address_match = (subject_match.meaningful and match.meaningful
+                             and (len(overlap) >= 2 or subject_match.exact > 0))
+            lexical_match = match.meaningful and (same_task or address_match or match.declared_alias or
+                            (len(overlap) >= 2 and (not cross_task or goal_match.meaningful or match.weight >= 2.0)))
         if address_match:
             lexical_match = True
             score += 12
             reasons.append("subject:corroborated:" + ",".join(address_overlap[:4]))
         if lexical_match:
             reasons.append("terms:" + ",".join(overlap[:5]) + f"+{term_score}")
-            if cross_task and query_tokens & source_goal_tokens:
+            if cross_task and (goal_match.meaningful if lexical else bool(query_tokens & source_goal_tokens)):
                 reasons.append("cross-task-source-goal")
             matched = True
         else:
@@ -377,10 +381,11 @@ def _possibly_related(
     *,
     query: str,
     task_id: str,
+    lexical: LexicalCorpus | None = None,
 ) -> tuple[bool, list[str]]:
     """Return a bounded cross-task relevance hint without weakening primary selection."""
     query_tokens = _lexical_terms(query)
-    if not query_tokens:
+    if not (lexical.query if lexical else query_tokens):
         return False, []
     session = record.get("sourceSession") if isinstance(record.get("sourceSession"), dict) else {}
     source_task_id = str(session.get("taskId") or "")
@@ -397,6 +402,12 @@ def _possibly_related(
     record_overlap = sorted(query_tokens & _lexical_terms(record_text))
     related = (len(source_overlap) >= 2 or (bool(source_overlap) and bool(record_overlap))
                or len(record_overlap) >= 2)
+    if lexical is not None:
+        source_match = lexical.match(str(session.get("taskGoal") or ""))
+        record_match = lexical.record(record)
+        source_overlap, record_overlap = lexical.display_terms(source_match), lexical.display_terms(record_match)
+        # A previous goal alone is not reliable evidence of the content's relevance.
+        related = record_match.meaningful
     if not related:
         return False, []
     reasons = ["related:source-task-goal:" + ",".join(source_overlap[:5])] if source_overlap else []
@@ -576,7 +587,7 @@ def _store_projection_diagnostic(conn: sqlite3.Connection, projection_id: str, p
             "omitted": payload.get("omitted", {}), "linkage": payload.get("knowledgeLinkage", {}),
             "items": [], "omittedDiagnosticRows": 0}
     facts = payload.get("retrievalDiagnostics") or {}
-    body["retrieval"] = {key: facts[key] for key in ("eligibleRecords", "primaryCandidates", "relatedCandidates", "budgetOmitted", "hasScope", "hasPaths", "eligibleWithoutScope", "queryTerms", "emptyPrimaryReason", "taskClassification", "unknownEligibleRecords") if key in facts}
+    body["retrieval"] = {key: facts[key] for key in ("eligibleRecords", "primaryCandidates", "relatedCandidates", "budgetOmitted", "hasScope", "hasPaths", "eligibleWithoutScope", "queryTerms", "emptyPrimaryReason", "taskClassification", "unknownEligibleRecords", "lexicalAnalysis") if key in facts}
     items = [row for section in ("knowledge", "possiblyRelated", "entryCatalogue") for row in payload.get(section, [])]
     for row in items[:MAX_DIAGNOSTIC_ROWS]:
         item = {key: row.get(key) for key in ("id", "kind", "mode", "score", "revisionRef")}
@@ -893,6 +904,7 @@ def _select_primary(candidates: list[dict[str, Any]], *, budget: int,
 def _select_related(candidates: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
     ordered = sorted(candidates, key=lambda item: (
         0 if item.get("applicability") == "related" else 1,
+        -item["lexicalWeight"] if "lexicalWeight" in item else
         -sum(len(reason.split(":", 2)[-1].split(",")) for reason in item["reason"]
              if reason.startswith("related:record:")),
         -sum(len(reason.split(":", 2)[-1].split(",")) for reason in item["reason"]
@@ -996,6 +1008,10 @@ def prepare_context(
             semantic_omitted += 1
             continue
         eligible_records.append(record)
+    language, language_error = load_profile(root)
+    lexical = LexicalCorpus(language, query, eligible_records) if language is not None else None
+    for record in eligible_records:
+        life = lifecycle.get(record["id"], "active")
         score, reasons, matched = _score_record(
             record,
             stage=selected_stage,
@@ -1003,6 +1019,7 @@ def prepare_context(
             query_scopes=query_scopes,
             paths=query_paths,
             task_id=task_id,
+            lexical=lexical,
         )
         source = sources.get(record["id"])
         if source and source.get("kind") == "markdown" and source["relativePath"] in query_paths:
@@ -1010,17 +1027,13 @@ def prepare_context(
             reasons.append("path:markdown-source+30")
             matched = True
         item = {"record": record, "score": score, "reason": reasons, "lifecycle": life, "source": source}
+        if lexical is not None:
+            item["lexicalWeight"] = lexical.record(record).weight
         scored_records.append(item)
         if not matched:
-            related, related_reasons = _possibly_related(record, query=query, task_id=task_id)
+            related, related_reasons = _possibly_related(record, query=query, task_id=task_id, lexical=lexical)
             if related:
-                related_candidates.append({
-                    "record": record,
-                    "score": score,
-                    "reason": related_reasons,
-                    "lifecycle": life,
-                    "source": source,
-                })
+                related_candidates.append({**item, "reason": related_reasons})
             else:
                 relevance_omitted += 1
             continue
@@ -1028,7 +1041,7 @@ def prepare_context(
     candidates.sort(key=lambda item: (-float(item["score"]), str(item["record"]["id"])))
     prepared = prepare_relevance(root)
     # Alias matches are derived hints, not edits to the task's declared scope.
-    alias_matches = (prepared.mapping.match_query_aliases(query)
+    alias_matches = (prepared.mapping.match_query_aliases(query, language=language)
                      if prepared.mapping is not None and not query_scopes else [])
     alias_scopes = sorted({scope for match in alias_matches for scope in match["scopes"]})
     selection_scopes = query_scopes or alias_scopes
@@ -1136,7 +1149,7 @@ def prepare_context(
              "relatedCandidates": len(related_candidates), "budgetOmitted": budget_omitted,
              "hasScope": bool(query_scopes), "hasPaths": bool(query_paths),
              "eligibleWithoutScope": sum(not r.get("scope") for r in eligible_records),
-             "queryTerms": len(_lexical_terms(query)),
+             "queryTerms": len(lexical.query) if lexical else len(_lexical_terms(query)),
              "aliasMatches": alias_matches, "aliasScopesUsed": alias_scopes if (
                  prepared.mapping is not None and prepared.mapping.selection_mode == "applicable"
                  and not preference_error and not include_historical) else []}
@@ -1145,8 +1158,18 @@ def prepare_context(
             "no-lifecycle-eligible-records" if not eligible_records else
             "no-primary-candidates" if not candidates else
             "budget" if budget_omitted else "selection-filtered")
+    if lexical is not None:
+        facts["lexicalAnalysis"] = lexical.diagnostics()
+    elif language_error:
+        facts["lexicalAnalysis"] = {"mode": "legacy-fallback", "error": language_error}
+    elif re.search(r"[А-Яа-яЁё]", query) and any(re.search(r"[A-Za-z]", str(r.get("subject") or "")) for r in eligible_records):
+        # Script observation, not automatic language identification or translation.
+        facts["lexicalAnalysis"] = {"mode": "legacy", "mixedScriptEvidence": True}
     payload["retrievalDiagnostics"] = facts
     quality = []
+    if language_error:
+        quality.append("LANGUAGE_PROFILE_INVALID: using legacy lexical analysis; review agent-tools.json languageProfile")
+
     if not selected:
         cause = {"no-records": "no records in configured sources",
                  "no-lifecycle-eligible-records": "no lifecycle/status-eligible records",
