@@ -62,6 +62,7 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     why = sub.add_parser("why", help="explain why one knowledge record was selected by the last context prepare")
     why.add_argument("knowledge_id")
     why.add_argument("--json", action="store_true", dest="json_output")
+    why.add_argument("--projection", metavar="ID", help="read retained diagnostic metadata for an earlier projection; no historical content guarantee")
     expand = sub.add_parser("expand", help="expand a knowledge:<id> reference from a compact context cue")
     expand.add_argument("reference")
     expand.add_argument("--json", action="store_true", dest="json_output")
@@ -361,13 +362,26 @@ def main(root: Path, args: argparse.Namespace) -> int:
                 print(f"next safe action: {operational.get('nextSafeAction')}")
             return 0
         if args.context_command == "why":
-            payload = why_selected(root, args.knowledge_id)
+            projection_id = getattr(args, "projection", None)
+            if projection_id:
+                from agent_devtools.work.context_projection import projection_diagnostic
+                snapshot = projection_diagnostic(root, projection_id)
+                item = next((r for r in snapshot["items"] if r["id"] == args.knowledge_id), None)
+                if item is None:
+                    raise ContextProjectionError("knowledge record not in retained projection diagnostic; may have been omitted")
+                payload = {**item, "stage": snapshot["stage"], "projectionId": projection_id,
+                           "expandRef": item.get("revisionRef"), "historicalContentRetained": "not-inferred"}
+            else:
+                payload = why_selected(root, args.knowledge_id)
             if args.json_output:
                 print(json.dumps(payload, ensure_ascii=False, indent=2))
             else:
                 print(f"{payload['id']} · score={payload['score']} · stage={payload['stage']} · mode={payload['mode']}")
                 print("why: " + "; ".join(payload.get("reason", [])))
-                print(f"expand: {payload['expandRef']}")
+                if payload.get("expandRef"):
+                    print(f"expand: {payload['expandRef']}")
+                else:
+                    print("Exact historical content reference unavailable.")
             return 0
         if args.context_command == "expand":
             payload = expand_context(root, args.reference)

@@ -210,6 +210,11 @@ class RoutineCompletionTests(unittest.TestCase):
         result = complete_work(self.root)
         self.assertEqual((2, 2), (self.calls("src"), self.calls("docs")))
         self.assertNotIn("taskReuse", result["latestVerification"]["checks"]["docs"])
+        checks = result["latestVerification"]["checks"]
+        self.assertEqual("policy-disabled-same-key", checks["docs"]["taskReuseDiagnostic"]["reason"])
+        self.assertEqual("not-established", checks["docs"]["taskReuseDiagnostic"]["reuseEligibility"])
+        self.assertEqual("key-changed", checks["src"]["taskReuseDiagnostic"]["reason"])
+        self.assertIn("Task reuse disabled", result["verificationOutput"])
 
     def test_task_reuse_never_applies_to_no_cache(self):
         self._configure_task_reuse()

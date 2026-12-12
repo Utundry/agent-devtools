@@ -1176,6 +1176,10 @@ def _render_begin_knowledge(projection: dict) -> None:
             print(f"  {label}: {len(rows)}")
             for item in rows:
                 print(render_item(item))
+                if label == "durable context" and item.get("mode") == "cue":
+                    matches = [r for r in item.get("reason", []) if r.startswith(("scope:", "applicability:", "path:", "reference:", "subject:", "terms:"))]
+                    if matches:
+                        print("  match: " + "; ".join(matches[:2]))
                 if label == "possibly related (weaker cues)":
                     # Show why a weak cue was delivered, not a claim of relevance.
                     matches = [r for r in item.get("reason", []) if r.startswith(("related:", "applicability:"))]
@@ -1431,7 +1435,18 @@ def _maintenance_text(maintenance: dict) -> str:
     rows = maintenance.get('candidates', [])
     details = '; '.join(r['knowledgeId'] + ' (' + ', '.join(x['kind'] + (': ' + x['anchor'] if 'anchor' in x else '') for x in r['reasons']) + ')' for r in rows[:4])
     count = maintenance.get('candidateCount', len(rows))
-    return f'Affected knowledge: {count} review candidate(s); {details}' + (f'; +{count-4} more' if count > 4 else '') + '; semantic freshness not inferred.'
+    linkage = maintenance.get('linkageCoverage') or {}
+    if not count and linkage.get('eligibleRecords') and not linkage.get('linkedRecords'):
+        coverage = maintenance.get('sourceCoverage') or {}
+        return (f"Affected knowledge: no addressable candidates; {linkage['eligibleRecords']} evaluated active records without supported anchors or mapped components. "
+                f"Observed source units: {coverage.get('observedAnchors', 0)}/{coverage.get('current', 0)}. "
+                "Source observation is not semantic coverage; link existing facts when relevant.")
+    return f'Affected knowledge: {count} review candidate(s)' + (f'; {details}' if details else '') + (f'; +{count-4} more' if count > 4 else '') + '; semantic freshness not inferred.'
+
+
+def _maintenance_visible(maintenance: dict) -> bool:
+    linkage = maintenance.get('linkageCoverage') or {}
+    return bool(maintenance.get('candidateCount') or (linkage.get('eligibleRecords') and not linkage.get('linkedRecords')))
 
 
 def _render_guidance(guidance: dict | None) -> None:
@@ -1548,7 +1563,7 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
                     expectations.append("UI entry: " + str(ux["entryPoint"]))
                 if ux.get("risks"):
                     expectations.append("UX risks: " + str(ux["risks"]))
-                if maintenance.get("candidateCount"):
+                if _maintenance_visible(maintenance):
                     expectations.append(_maintenance_text(maintenance))
                 context = ("\n" + "\n".join(expectations) + "\n") if expectations else "\n"
                 missing = []
@@ -1611,7 +1626,8 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             except (KnowledgeError, OSError, ValueError, TypeError):
                 pass
             guidance = observe(root, stage="complete", task=task,
-                               knowledge_fingerprint=observed, review=knowledge_review)
+                               knowledge_fingerprint=observed, review=knowledge_review,
+                               verification_report=payload.get("latestVerification") if payload.get("verificationPerformed") else None)
             payload["knowledgeReviewObservation"] = guidance["knowledgeReviewObservation"]
             if "knowledgeMaintenance" in guidance:
                 payload["knowledgeMaintenance"] = guidance["knowledgeMaintenance"]
@@ -1681,7 +1697,7 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
         if payload.get("semanticPromotions"):
             print(f"  durable promotions: {len(payload['semanticPromotions'])}")
         maintenance = payload.get("knowledgeMaintenance")
-        if maintenance and maintenance.get("candidateCount"):
+        if maintenance and _maintenance_visible(maintenance):
             print("  " + _maintenance_text(maintenance))
         print(f"  knowledge: {'PASS' if payload['knowledgeValidation']['ok'] else 'RECONCILE'}")
         guidance = payload.get("guidance")

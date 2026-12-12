@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from agent_devtools.core.pathmatch import matches_pattern
 
 from .config import CheckConfig
-from .policy import PolicyError, SelectionPlan
+from .policy import PolicyError, SelectionPlan, RESERVED_UNKNOWN, RESERVED_GLOBAL
 
 
 @dataclass(frozen=True)
@@ -71,6 +71,21 @@ def apply_selection_safety_guards(
     return plan
 
 
+def fallback_details(plan: SelectionPlan, *, limit: int = 4) -> list[str]:
+    """Explain safety selection without changing its decision or policy."""
+    if not plan.fallback_full:
+        return []
+    lines = ["FALLBACK FULL: " + "; ".join(plan.fallback_reasons)]
+    for flag, label in ((RESERVED_UNKNOWN, "Unclassified paths"), (RESERVED_GLOBAL, "Global-impact paths")):
+        paths = sorted(path for path, names in (plan.source_classification or {}).items() if flag in names)
+        if paths:
+            shown = ", ".join(repr(path) for path in paths[:limit])
+            lines.append(f"  {label} ({len(paths)}): {shown}" + (f"; +{len(paths)-limit} more" if len(paths) > limit else ""))
+            if flag == RESERVED_UNKNOWN:
+                lines.append("  Review existing impact policy for these paths; full selection retained for safety.")
+    return lines
+
+
 def render_selection_plan(plan: SelectionPlan, *, base: str | None = None, explain: bool = False) -> str:
     selected = [str(item.get("id")) for item in plan.selected]
     skipped = [str(item.get("id")) for item in plan.skipped]
@@ -80,8 +95,7 @@ def render_selection_plan(plan: SelectionPlan, *, base: str | None = None, expla
         "impact effective: " + (", ".join(plan.effective_impact) or "none"),
         f"mask: {hex(plan.initial_mask)} -> {hex(plan.effective_mask)}",
     ]
-    if plan.fallback_full:
-        lines.append("FALLBACK FULL: " + "; ".join(plan.fallback_reasons))
+    lines.extend(fallback_details(plan))
     if explain:
         if plan.changed_files:
             lines.append("changed files:")

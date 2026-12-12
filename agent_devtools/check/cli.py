@@ -18,7 +18,7 @@ from .policy import PolicyError, SelectionPlan, load_policy
 from .runner import run_plan
 from .certification import certify_plan
 from .replay import ReplayError, run_exact_replay
-from .selection import apply_selection_safety_guards, render_selection_plan
+from .selection import apply_selection_safety_guards, render_selection_plan, fallback_details
 
 
 def _add_selection_args(parser: argparse.ArgumentParser) -> None:
@@ -190,11 +190,18 @@ def command_run(root: Path, args: argparse.Namespace) -> int:
         selected = [str(item.get("id")) for item in plan.selected]
         status = str(report.get("status") or "unknown").upper()
         print(f"{status}: {len(selected)} selected suite(s) · report={report.get('runDirectory')}/report.json")
+        for line in fallback_details(plan):
+            print(line)
         for suite in selected:
             item = (report.get("checks") or {}).get(suite) or {}
             cache = ((item.get("cache") or {}).get("status"))
             suffix = " · reuse=task PASS" if item.get("taskReuse") else f" · cache={cache}" if cache else ""
             print(f"  {suite}: {item.get('status', 'not-run')}{suffix}")
+        disabled = [suite for suite in selected if (report.get("checks", {}).get(suite) or {}).get("taskReuseDiagnostic", {}).get("reason") == "policy-disabled-same-key"]
+        if disabled:
+            print(f"  Task reuse disabled for {len(disabled)} same-key prior PASS suite(s): " + ", ".join(disabled[:6])
+                  + (f" (+{len(disabled)-6})" if len(disabled) > 6 else ""))
+            print("  Matching keys alone do not prove reuse safety; policy retained.")
         if report.get("message"):
             print(f"  error: {report['message']}")
     return code

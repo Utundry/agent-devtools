@@ -25,6 +25,9 @@ PROJECTION_FORMAT = "agent-devtools-context-projection"
 PROJECTION_VERSION = 1
 DEFAULT_BUDGET = 1400
 DEFAULT_DEDUP_THRESHOLD = 0.60
+MAX_DIAGNOSTIC_SNAPSHOTS = 64
+MAX_DIAGNOSTIC_ROWS = 64
+MAX_DIAGNOSTIC_BYTES = 32 * 1024
 
 _STAGE_ALIASES = {
     "orient": "planning",
@@ -90,6 +93,7 @@ implementing make create add change need task project
 это этот эта эти того что как так чтобы который которые уже еще ещё
 реализовать реализуем реализация сделать добавить изменить исправить
 обновить необходимо нужно задача проект
+без всех все всю весь вся любой каждого каждый если только также
 """.split())
 
 
@@ -281,6 +285,12 @@ def _score_record(
     score = float(_STAGE_KIND_WEIGHT.get(stage, {}).get(kind, 4))
     reasons.append(f"stage:{stage}:{kind}+{int(score)}")
 
+    ident = str(record.get("id") or "")
+    if len(ident) >= 4 and re.search(r"(?<![\w.-])" + re.escape(ident) + r"(?![\w.-])", query, re.IGNORECASE):
+        score += 60
+        reasons.append("reference:explicit-id")
+        matched = True
+
     scope_score, scope_reason = _best_scope_match(_record_scope(record), query_scopes)
     if scope_score:
         score += scope_score
@@ -337,7 +347,7 @@ def _score_record(
     normalized_paths = [str(item).replace("\\", "/").lower() for item in paths]
     anchors = [str(item).replace("\\", "/").lower() for item in record.get("anchors", [])]
     scopes = [str(item).replace("\\", "/").lower() for item in _record_scope(record)]
-    if any(any(anchor and (anchor in path or path in anchor) for anchor in anchors) for path in normalized_paths):
+    if any(anchor.split("#", 1)[0] == path for anchor in anchors for path in normalized_paths):
         score += 30
         reasons.append("path:anchor+30")
         matched = True
@@ -421,8 +431,9 @@ def _dedupe(items: list[dict[str, Any]], threshold: float) -> tuple[list[dict[st
     kept: list[dict[str, Any]] = []
     omitted = 0
     for item in items:
-        constraint = (item.get("applicability") in {"direct", "global"}
-                      and item["record"].get("kind") in {"decision", "requirement"})
+        constraint = ((item.get("applicability") in {"direct", "global"}
+                       and item["record"].get("kind") in {"decision", "requirement"})
+                      or "reference:explicit-id" in item.get("reason", []))
         if not constraint and not (item.get("source") or {}).get("kind") == "markdown" and any(
                 (existing.get("source") or {}).get("kind") != "markdown"
                 and _jaccard(item["record"], existing["record"]) >= threshold for existing in kept):
@@ -542,10 +553,70 @@ def _ensure_efficiency_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    conn.execute("""CREATE TABLE IF NOT EXISTS context_projection_diagnostics (
+        projection_id TEXT PRIMARY KEY, body TEXT NOT NULL
+    )""")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_context_projections_task_seq "
         "ON context_projections(task_id, seq)"
     )
+
+
+def _store_projection_diagnostic(conn: sqlite3.Connection, projection_id: str, payload: dict[str, Any]) -> None:
+    """Retain bounded decision metadata, not copies of knowledge bodies.
+
+    This is disposable telemetry, neither a historical source nor a proof
+    of the model's actual received context. Legacy accounting stays intact.
+    """
+    from .projection_delta import fingerprint
+    body = {"formatVersion": 1, "projectionId": projection_id,
+            "taskId": (payload.get("task") or {}).get("taskId"), "stage": payload.get("stage"),
+            "queryDigest": fingerprint(payload.get("query")), "budget": payload.get("budget"),
+            "counts": {key: payload.get(key) for key in ("candidateRecords", "selectedRecords", "possiblyRelatedRecords", "estimatedTokens", "relatedEstimatedTokens")},
+            "omitted": payload.get("omitted", {}), "linkage": payload.get("knowledgeLinkage", {}),
+            "items": [], "omittedDiagnosticRows": 0}
+    facts = payload.get("retrievalDiagnostics") or {}
+    body["retrieval"] = {key: facts[key] for key in ("eligibleRecords", "primaryCandidates", "relatedCandidates", "budgetOmitted", "hasScope", "hasPaths", "eligibleWithoutScope", "queryTerms", "emptyPrimaryReason", "taskClassification", "unknownEligibleRecords") if key in facts}
+    items = [row for section in ("knowledge", "possiblyRelated", "entryCatalogue") for row in payload.get(section, [])]
+    for row in items[:MAX_DIAGNOSTIC_ROWS]:
+        item = {key: row.get(key) for key in ("id", "kind", "mode", "score", "revisionRef")}
+        # Never truncate an exact reference into a plausible different one.
+        if any(isinstance(v, str) and len(v) > 512 for v in item.values()):
+            continue
+        reasons = row.get("reason", [])
+        item["reason"] = [str(x)[:240] for x in reasons[:8]]
+        item["reasonLimited"] = len(reasons) > 8 or any(len(str(x)) > 240 for x in reasons[:8])
+        body["items"].append(item)
+    def encoded():
+        return json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    body["omittedDiagnosticRows"] = len(items) - len(body["items"])
+    text = encoded()
+    while len(text.encode("utf-8")) > MAX_DIAGNOSTIC_BYTES and body["items"]:
+        body["items"].pop()
+        body["omittedDiagnosticRows"] += 1
+        text = encoded()
+    if len(text.encode("utf-8")) > MAX_DIAGNOSTIC_BYTES:
+        return
+    conn.execute("INSERT INTO context_projection_diagnostics (projection_id, body) VALUES (?, ?)", (projection_id, text))
+    conn.execute("""DELETE FROM context_projection_diagnostics WHERE projection_id NOT IN (
+        SELECT d.projection_id FROM context_projection_diagnostics d JOIN context_projections p
+        ON p.projection_id=d.projection_id ORDER BY p.seq DESC LIMIT ?)""", (MAX_DIAGNOSTIC_SNAPSHOTS,))
+
+
+def projection_diagnostic(root: Path, projection_id: str) -> dict[str, Any]:
+    path = usage_path(root)
+    if not path.is_file() or not re.fullmatch(r"[0-9a-f]{32}", projection_id):
+        raise ContextProjectionError("projection diagnostic unavailable or invalid identifier")
+    try:
+        with closing(sqlite3.connect(path)) as conn:
+            row = conn.execute("SELECT body FROM context_projection_diagnostics WHERE projection_id=?", (projection_id,)).fetchone()
+        if row is not None and len(row[0].encode("utf-8")) <= MAX_DIAGNOSTIC_BYTES:
+            value = json.loads(row[0])
+            if value.get("formatVersion") == 1 and value.get("projectionId") == projection_id:
+                return value
+    except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError) as exc:
+        raise ContextProjectionError("projection diagnostic unavailable") from exc
+    raise ContextProjectionError("projection diagnostic not retained (not a historical content archive)")
 
 
 def _journal_seq(root: Path, task_id: str) -> int:
@@ -602,6 +673,7 @@ def _record_projection_efficiency(
                         utc_now(),
                     ),
                 )
+                _store_projection_diagnostic(conn, projection_id, payload)
                 repeats = record_accounting(conn, projection_id=projection_id,
                                             task_id=task_id, accounting=accounting)
                 repeated = repeats["canonicalProjection"]
@@ -652,6 +724,7 @@ def context_efficiency_status(root: Path, task_id: str | None = None) -> dict[st
         "taskId": selected_task_id or None,
         "trackingAvailable": False,
         "contextAccounting": empty_accounting(),
+        "diagnosticSnapshots": [],
         "projections": 0,
         "repeatProjections": 0,
         "primaryTokens": 0,
@@ -690,6 +763,13 @@ def context_efficiency_status(root: Path, task_id: str | None = None) -> dict[st
                 (selected_task_id,),
             ).fetchall()
             accounting = accounting_status(conn, task_id=selected_task_id, projections=len(projections))
+            diagnostics = []
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_projection_diagnostics'").fetchone():
+                diagnostics = [{"projectionId": ident, "stage": stage, "createdAtUtc": created}
+                               for ident, stage, created in conn.execute("""
+                    SELECT p.projection_id,p.stage,p.created_at_utc FROM context_projections p
+                    JOIN context_projection_diagnostics d ON d.projection_id=p.projection_id
+                    WHERE p.task_id=? ORDER BY p.seq DESC LIMIT ?""", (selected_task_id, MAX_DIAGNOSTIC_SNAPSHOTS))]
     except (sqlite3.Error, OSError):
         return empty
 
@@ -725,6 +805,7 @@ def context_efficiency_status(root: Path, task_id: str | None = None) -> dict[st
         "projections": len(projections),
         "repeatProjections": sum(int(row[6]) for row in projections),
         "contextAccounting": accounting,
+        "diagnosticSnapshots": diagnostics,
         "primaryTokens": sum(int(row[2]) for row in projections),
         "relatedTokens": sum(int(row[3]) for row in projections),
         "primarySelections": primary_selections,
@@ -744,23 +825,42 @@ def last_projection_path(root: Path) -> Path:
     return default_work_root(root) / "last-context-projection.json"
 
 
+# Selection and depth are independent. Lexical scores may find a candidate,
+# but are not authority to expand a long historical explanation in full.
+_FULL_REASON_PREFIXES = ("scope:exact:", "scope:ancestor:", "scope:descendant:",
+                         "path:anchor+", "path:markdown-source+", "same-task+",
+                         "reference:explicit-id")
+
+
+def _strong_delivery(item: dict[str, Any]) -> bool:
+    return (item.get("applicability") in {"direct", "global"}
+            or any(reason.startswith(_FULL_REASON_PREFIXES) for reason in item["reason"]))
+
+
+def _protected_delivery(item: dict[str, Any]) -> bool:
+    return (_strong_delivery(item) and item["record"].get("kind") in {"requirement", "decision"})
+
+
 def _select_primary(candidates: list[dict[str, Any]], *, budget: int,
                     dedup_threshold: float) -> tuple[list[dict[str, Any]], int, int, int]:
-    """Project an already ordered candidate list using the canonical budget."""
-    deduped, duplicate_omitted = _dedupe(candidates, dedup_threshold)
+    """Select direct constraints before optional depth upgrades.
 
+    This is still a bounded projection, not a proof of protected-context
+    completeness. A full record that does not fit remains addressable.
+    """
+    # Stable partition preserves existing ranking within each delivery class.
+    ordered = sorted(candidates, key=lambda item: (0 if _protected_delivery(item)
+                                                   else 1 if _strong_delivery(item) else 2))
+    deduped, duplicate_omitted = _dedupe(ordered, dedup_threshold)
     selected: list[dict[str, Any]] = []
     estimated = 0
     budget_omitted = 0
-    # Reserve room for other directly applicable constraints before upgrading
-    # one of them to full text. This is a priority within the existing budget,
-    # not a proof of complete coverage or a new protected-context mechanism.
-    constraint_cues = {
-        index: _cue(item, full=False, cue_limit=300)
-        for index, item in enumerate(deduped)
-        if item.get("applicability") in {"direct", "global"}
-        and item["record"].get("kind") in {"requirement", "decision"}
-    }
+    constraint_cues = {}
+    for index, item in enumerate(deduped):
+        if _protected_delivery(item):
+            cue = _cue(item, full=False, cue_limit=300)
+            full = _cue(item, full=True)
+            constraint_cues[index] = min((cue, full), key=_estimate_tokens)
     reserved = sum(_estimate_tokens(cue) for cue in constraint_cues.values())
     for index, item in enumerate(deduped):
         record = item["record"]
@@ -768,23 +868,20 @@ def _select_primary(candidates: list[dict[str, Any]], *, budget: int,
             cue = constraint_cues[index]
             reserved -= _estimate_tokens(cue)
             full_item = _cue(item, full=True)
-            # Never truncate an authored summary or its qualifiers to fit.
             if estimated + _estimate_tokens(full_item) + reserved <= budget:
                 projected = full_item
             else:
                 projected = cue
-            cost = _estimate_tokens(projected)
         else:
-            full = bool(index < 4 and record.get("kind") in {"requirement", "decision"}
-                        and float(item["score"]) >= 35)
+            # Short complete statements are harmless; weak lexical matches
+            # cannot use a high stage/term score to spend budget on long bodies.
+            full = (_strong_delivery(item) and record.get("kind") in {"decision", "requirement"})
+            if not full and record.get("kind") in {"decision", "requirement"}:
+                full = len(str(record.get("statement") or "")) <= 180 and compact_status(record) == "absent"
             projected = _cue(item, full=full)
-            cost = _estimate_tokens(projected)
-            if selected and estimated + cost > budget:
-                budget_omitted += 1
-                continue
-            if not selected and cost > budget:
+            if full and estimated + _estimate_tokens(projected) > budget:
                 projected = _cue(item, full=False)
-                cost = _estimate_tokens(projected)
+        cost = _estimate_tokens(projected)
         if estimated + cost > budget:
             budget_omitted += 1
             continue
@@ -1031,6 +1128,10 @@ def prepare_context(
         coverage.update(markdownFiles=len(inventory.sections), markdownFilesWithKnowledge=len(marked_paths),
                         markdownRecords=sum(loc["kind"] == "markdown" for loc in sources.values()))
     payload["knowledgeCoverage"] = coverage
+    from .knowledge_maintenance import linkage_coverage
+    linkage = linkage_coverage(eligible_records, prepared.mapping if (
+        prepared.mapping is not None and prepared.mapping.selection_mode != "shadow") else None)
+    payload["knowledgeLinkage"] = linkage
     facts = {"eligibleRecords": len(eligible_records), "primaryCandidates": len(candidates),
              "relatedCandidates": len(related_candidates), "budgetOmitted": budget_omitted,
              "hasScope": bool(query_scopes), "hasPaths": bool(query_paths),
@@ -1072,12 +1173,23 @@ def prepare_context(
         facts.update(taskClassification=task_class.state, unknownEligibleRecords=unknown)
         if eligible_records and (task_class.state == "UNKNOWN" or unknown):
             quality.append(f"CLASSIFICATION_GAP: task={task_class.state}, unknown eligible records={unknown}; not proof of irrelevance")
+    if linkage["eligibleRecords"] and not linkage["linkedRecords"]:
+        quality.append("KNOWLEDGE_LINKAGE_GAP: no eligible record has a supported source anchor or mapped component; improve links when using existing knowledge")
     if prepared.configured and (prepared.error or preference_error):
         quality.append("RETRIEVAL_CONFIGURATION: applicability unavailable; canonical fallback used")
+    selected_by_id = {r["id"]: r for r in selected}
     direct_omitted = [item["record"]["id"] for item in candidates
-                      if item.get("applicability") in {"direct", "global"}
-                      and item["record"]["kind"] in {"decision", "requirement"}
-                      and item["record"]["id"] not in {r["id"] for r in selected}]
+                      if _protected_delivery(item) and item["record"]["id"] not in selected_by_id]
+    partial_constraints = [item["record"]["id"] for item in candidates if _protected_delivery(item)
+                           and selected_by_id.get(item["record"]["id"], {}).get("mode") == "cue"
+                           and compact_status(item["record"]) != "bound"]
+    payload["deliveryDiagnostics"] = {"full": sum(r["mode"] == "full" for r in selected),
+                                      "cue": sum(r["mode"] == "cue" for r in selected),
+                                      "undeliveredConstraints": direct_omitted,
+                                      "partialConstraints": partial_constraints}
+    if partial_constraints:
+        quality.append("Applicable constraints delivered incompletely; expand exact content: " +
+                       ", ".join(partial_constraints[:8]) + (f" (+{len(partial_constraints)-8})" if len(partial_constraints) > 8 else ""))
     if direct_omitted:
         quality.append("Applicable constraints not delivered: " + ", ".join(direct_omitted[:8]) +
                        (f" (+{len(direct_omitted)-8})" if len(direct_omitted) > 8 else ""))

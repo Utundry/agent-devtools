@@ -6,6 +6,30 @@ from functools import lru_cache
 from typing import Iterable
 
 
+def strip_relative_prefix(value: str) -> str:
+    """Normalize separators and remove only literal leading ./ segments."""
+    value = value.replace("\\", "/")
+    while value.startswith("./"):
+        value = value[2:]
+    return value
+
+
+def project_relative_path(value: str) -> str:
+    """Lexical project path, not a filesystem containment check.
+
+    Callers that read files must also check resolved containment. Never turn
+    an absolute path or a parent traversal into a plausible project path.
+    """
+    rel = strip_relative_prefix(value)
+    if (not rel or rel.startswith("/") or "\x00" in rel
+            or re.match(r"^[A-Za-z]:", rel) or ".." in rel.split("/")):
+        raise ValueError(f"not a project-relative path: {value!r}")
+    parts = [part for part in rel.split("/") if part not in {"", "."}]
+    if not parts:
+        raise ValueError(f"not a project-relative file: {value!r}")
+    return "/".join(parts)
+
+
 @lru_cache(maxsize=512)
 def _recursive_pattern(pattern: str):
     parts = pattern.split("**/")
@@ -20,12 +44,8 @@ def matches_pattern(path: str, pattern: str) -> bool:
     handling makes common project patterns such as ``dir/**`` and ``**/name`` behave
     naturally for the directory root itself as well as descendants.
     """
-    path = path.replace("\\", "/")
-    pattern = pattern.replace("\\", "/")
-    while path.startswith("./"):
-        path = path[2:]
-    while pattern.startswith("./"):
-        pattern = pattern[2:]
+    path = strip_relative_prefix(path)
+    pattern = strip_relative_prefix(pattern)
     if pattern in {"", "**", "**/*"}:
         return True
     if fnmatch.fnmatchcase(path, pattern):

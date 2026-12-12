@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import ast
+import posixpath
+from agent_devtools.core.pathmatch import project_relative_path
 from collections import defaultdict
 from pathlib import Path
 
@@ -82,7 +84,12 @@ def resolve_relation_targets(
                 # package/external imports are intentionally ignored unless the file is visibly local
                 probes = [target]
             for probe in probes:
-                normalized = Path(probe).as_posix().lstrip("./")
+                # Relative imports may traverse within the project, but never
+                # collapse a leading parent or absolute path into a root alias.
+                try:
+                    normalized = project_relative_path(posixpath.normpath(probe.replace("\\", "/")))
+                except ValueError:
+                    continue
                 if normalized in known_paths:
                     resolved.add((normalized, base_kind))
                     break

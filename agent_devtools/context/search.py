@@ -350,11 +350,15 @@ def query_context(
     budget_value = int(budget if budget is not None else config.default_budget)
     if budget_value < 128:
         raise ContextIndexError("context budget must be at least 128 estimated tokens")
-    preferred = {str(item).replace("\\", "/").lstrip("./") for item in preferred_paths}
-    required = {str(item).replace("\\", "/").lstrip("./") for item in required_paths}
+    from agent_devtools.core.pathmatch import project_relative_path
+    try:
+        preferred = {project_relative_path(str(item)) for item in preferred_paths}
+        required = {project_relative_path(str(item)) for item in required_paths}
+        excluded = {project_relative_path(str(item)) for item in excluded_paths} - (preferred | required)
+    except ValueError as exc:
+        raise ContextIndexError(str(exc)) from exc
     preferred |= required
     required_identity_set = {str(item).strip() for item in required_identities if str(item).strip()}
-    excluded = {str(item).replace("\\", "/").lstrip("./") for item in excluded_paths} - preferred
     conn = _connect(config.database)
     omitted = {"duplicateOverlap": 0, "sourceKindCap": 0, "contextBudget": 0, "requiredPathBudgetExceeded": 0}
     try:

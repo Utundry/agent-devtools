@@ -4,7 +4,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from agent_devtools.core.pathmatch import matches_pattern
+from agent_devtools.core.pathmatch import matches_pattern, project_relative_path
 from typing import Any, Iterable
 
 GENERIC_POLICY_FORMAT = "agent-devtools-check-policy"
@@ -86,6 +86,7 @@ class SelectionPlan:
     fallback_full: bool
     fallback_reasons: tuple[str, ...]
     feature_bits: dict[str, int]
+    source_classification: dict[str, tuple[str, ...]] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -104,6 +105,8 @@ class SelectionPlan:
             "applicationGroupOrder": list(self.application_group_order),
             "fallbackFull": self.fallback_full,
             "fallbackReasons": list(self.fallback_reasons),
+            "sourceClassification": {path: list(names) for path, names in
+                                     (self.source_classification or {}).items()},
         }
 
 
@@ -168,7 +171,13 @@ class CheckPolicy:
         initial = 0
         by_file: dict[str, tuple[str, ...]] = {}
         for raw in changed_files:
-            rel = str(raw).replace("\\", "/").lstrip("./")
+            try:
+                rel = project_relative_path(str(raw))
+            except ValueError:
+                # Invalid explicit paths are unknown, even with catch-all rules.
+                by_file[str(raw)] = (RESERVED_UNKNOWN,)
+                initial |= self.unknown_bit
+                continue
             names: set[str] = set()
             for rule in self.sources:
                 if any(matches_pattern(rel, pattern) for pattern in rule.patterns):
@@ -204,8 +213,9 @@ class CheckPolicy:
         if profile_id not in self.profiles:
             raise PolicyError(f"Unknown policy profile: {profile_id}")
         profile = self.profiles[profile_id]
-        changed = tuple(sorted({str(item).replace("\\", "/") for item in changed_files if str(item).strip()}))
-        initial_mask, _by_file = self.classify(changed)
+        changed = tuple(sorted({str(item) for item in changed_files if str(item).strip()}))
+        initial_mask, by_file = self.classify(changed)
+        changed = tuple(sorted(by_file))
         effective_mask, propagated = self.expand(initial_mask)
         fallback_reasons: list[str] = []
         if initial_mask & self.unknown_bit:
@@ -270,6 +280,7 @@ class CheckPolicy:
             fallback_full=fallback_full,
             fallback_reasons=tuple(fallback_reasons),
             feature_bits=dict(sorted(self.feature_bits.items())),
+            source_classification=by_file,
         )
 
 

@@ -12,6 +12,7 @@ except ImportError:  # pragma: no cover - Python < 3.11 is not a supported dev r
     tomllib = None  # type: ignore[assignment]
 
 from agent_devtools.core.hashing import sha256_file, stable_fingerprint
+from agent_devtools.core.pathmatch import project_relative_path
 
 
 class SemanticMapError(RuntimeError):
@@ -38,10 +39,10 @@ class SemanticMap:
 
 
 def _normalized_file(raw: str) -> str:
-    value = raw.replace("\\", "/").lstrip("./")
-    if not value or value.startswith("/") or ".." in Path(value).parts:
-        raise SemanticMapError(f"semantic map file must stay inside project root: {raw!r}")
-    return value
+    try:
+        return project_relative_path(raw)
+    except ValueError as exc:
+        raise SemanticMapError(f"semantic map file must stay inside project root: {raw!r}") from exc
 
 
 def load_semantic_map(root: Path, path: Path | None) -> SemanticMap:
@@ -114,7 +115,11 @@ def _path_value(document: Any, path: str, *, label: str) -> Any:
 
 
 def resolve_mapping(root: Path, mapping: SemanticMapping) -> tuple[str, int, int]:
-    target = root / mapping.file
+    target = root / _normalized_file(mapping.file)
+    try:
+        target.resolve().relative_to(root.resolve())
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise SemanticMapError(f"semantic map target outside project root: {mapping.file}") from exc
     if not target.is_file():
         raise SemanticMapError(f"semantic map target missing: {mapping.file}")
     if mapping.selector_type == "whole-file":

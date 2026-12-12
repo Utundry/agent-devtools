@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agent_devtools.check.changes import git_changed_files
+from agent_devtools.core.pathmatch import project_relative_path
 from agent_devtools.check.config import CheckConfigError, load_check_config
 from agent_devtools.check.policy import PolicyError, RESERVED_GLOBAL, RESERVED_UNKNOWN, load_policy
 from agent_devtools.check.selection import apply_selection_safety_guards
@@ -51,7 +52,10 @@ class AffectedBriefing:
 
 def resolve_changed(root: Path, explicit: list[str] | tuple[str, ...] | None, base: str | None) -> tuple[str, ...]:
     if explicit:
-        return tuple(sorted({str(item).replace("\\", "/").lstrip("./") for item in explicit if str(item).strip()}))
+        try:
+            return tuple(sorted({project_relative_path(str(item)) for item in explicit if str(item).strip()}))
+        except ValueError as exc:
+            raise ContextIndexError(str(exc)) from exc
     discovered = git_changed_files(root, base)
     if discovered is None:
         raise ContextIndexError("cannot discover changed files; provide --changed when Git/base discovery is unavailable")

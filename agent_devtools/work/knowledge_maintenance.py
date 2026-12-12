@@ -81,6 +81,33 @@ def _observe_path(root: Path, path: str, fragments: set[str], excluded: tuple[st
     return result, len(data)
 
 
+def linkage_coverage(records: list[dict], mapping, *, links: dict | None = None) -> dict:
+    """Counts known structural links, not a score of semantic completeness.
+
+    Markdown physical location describes where a fact lives, not necessarily
+    the source code whose behavior the fact describes.
+    """
+    by_id = {r['id']: r for r in records}
+    anchored, classified, linked = 0, 0, 0
+    for r in records:
+        if links is not None:
+            has_anchor = bool((links.get(r['id']) or {}).get('anchors'))
+        else:
+            raw = list(r.get('anchors', []))
+            for source in r.get('sourceRefs', [])[:MAX_ANCHORS_PER_RECORD]:
+                raw.extend(by_id.get(source, {}).get('anchors', []))
+            has_anchor = any(_anchor(a) for a in raw)
+        mapped = bool(mapping is not None and mapping.record(r).state == 'SCOPED')
+        anchored += int(has_anchor)
+        classified += int(mapped)
+        linked += int(has_anchor or mapped)
+    return {'eligibleRecords': len(records), 'withSupportedAnchors': anchored,
+            'withMappedComponents': classified, 'linkedRecords': linked,
+            'withoutKnownLinks': len(records)-linked,
+            'componentMapping': 'available' if mapping is not None else 'unavailable',
+            'semanticCoverage': 'not-inferred'}
+
+
 def snapshot(root: Path, task: dict, git: dict | None = None, baseline: dict | None = None, *, records: list[dict] | None = None) -> dict:
     """Observe bounded explicit anchors and already-dirty paths, never scan a tree."""
     started = perf_counter()
@@ -194,9 +221,13 @@ def compare(root: Path, task: dict, baseline: dict | None, git: dict | None = No
                  'enteredActiveInventory': sorted(new_links.keys() - old_links.keys()),
                  'leftActiveInventory': sorted(old_links.keys() - new_links.keys())}
     revision_summary = {k: {'count': len(v), 'ids': v[:MAX_ROWS]} for k,v in revisions.items()}
+    linkage = linkage_coverage([by_id[ident] for ident in current['links']], mapping, links=current['links'])
+    linkage['notEvaluated'] = current['limitedRecords']
     return {'status': 'observed', 'candidates': candidates[:MAX_ROWS], 'candidateCount': len(candidates),
             'omitted': max(0, len(candidates)-MAX_ROWS), 'revisionChanges': revision_summary,
+            'linkageCoverage': linkage,
             'sourceCoverage': {'baseline': len(before), 'current': len(after),
+                'observedAnchors': sum(v.get('status') == 'observed' for v in after.values()),
                 'unobserved': sum(v.get('status') != 'observed' for v in after.values()),
                 'limitedPaths': max(0, current['sourcePaths']-current['observedPaths']),
                 'unavailableAnchors': sorted(a for a, v in after.items() if v.get('status') == 'unavailable')[:MAX_ROWS],

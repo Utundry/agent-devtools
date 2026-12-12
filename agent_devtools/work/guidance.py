@@ -24,6 +24,9 @@ RULES = {
     'git.branch-changed': {'version': 1, 'stage': 'begin', 'fact': 'branchChanged', 'priority': 90,
                            'repeat': 'on-change',
                            'message': 'The observed branch changed since the preceding entry; review task inputs and verification freshness.'},
+    'verification.reuse-opportunity': {'version': 1, 'stage': 'complete', 'fact': 'reuseDisabledSuites', 'priority': 60,
+                                       'repeat': 'on-change',
+                                       'message': 'A prior PASS has the same observed key but task reuse is disabled. Review reuseWithinTask for suitable suites only; matching keys do not establish reuse eligibility.'},
     'knowledge.affected': {'version': 1, 'stage': 'complete', 'fact': 'affectedKnowledge',
                            'priority': 75, 'repeat': 'on-change',
                            'message': 'Linked sources or components changed. Review affected canonical knowledge; semantic freshness is not inferred.'},
@@ -132,7 +135,7 @@ def _knowledge_cue(root: Path, ident: str) -> dict:
 
 def _observe(root: Path, *, stage: str, task: dict, git: dict | None = None,
             entry_action: str = '', knowledge_fingerprint: str | None = None,
-            review: str | None = None, include_knowledge: bool = True) -> dict:
+            review: str | None = None, include_knowledge: bool = True, verification_report: dict | None = None) -> dict:
     """Called at existing entry/completion boundaries. Fail open for guidance only."""
     rules, diagnostics = _settings(root)
     state = _load_state(root)
@@ -161,7 +164,10 @@ def _observe(root: Path, *, stage: str, task: dict, git: dict | None = None,
     maintenance = None
     if stage == 'complete' and include_knowledge:
         maintenance = maintenance_preview(root, task, git=git if available else None, baseline=saved.get('maintenanceBaseline'))
-    facts = {'affectedKnowledge': [(r['knowledgeId'], r['revision'], r['reasons']) for r in (maintenance or {}).get('candidates', [])],
+    checks = (verification_report or {}).get('checks') or {}
+    reuse_disabled = sorted(suite for suite, row in checks.items()
+                            if isinstance(row, dict) and (row.get('taskReuseDiagnostic') or {}).get('reason') == 'policy-disabled-same-key') if isinstance(checks, dict) else []
+    facts = {'reuseDisabledSuites': reuse_disabled, 'affectedKnowledge': [(r['knowledgeId'], r['revision'], r['reasons']) for r in (maintenance or {}).get('candidates', [])],
              'initialDirty': (saved.get('initialGit') or {}).get('changedCount', 0) if entry_action == 'started' and available else 0,
              'branchChanged': branch if available and saved.get('lastBranch') is not None and branch != saved.get('lastBranch') else None,
              'reviewWithoutChange': review == 'updated' and observation == 'unchanged',

@@ -314,8 +314,7 @@ def run_plan(
         }
     workspace.report["verificationBinding"] = begin_binding(root, config)
     prior_task_pass = (latest_task_pass(root, workspace.report["verificationBinding"])
-                       if reuse_within_task and cache_enabled and not resume
-                       and any(spec.reuse_within_task for spec in config.commands.values()) else None)
+                       if reuse_within_task and cache_enabled and not resume else None)
     workspace.report["selection"] = plan.to_dict()
     workspace.report["resumable"] = True
     workspace.report["resumeRequested"] = bool(resume)
@@ -348,12 +347,34 @@ def run_plan(
             )
             workspace.report["verificationBinding"]["suites"][suite] = cache_key
             suite_resume_key = _resume_key(suite=suite, cache_key=cache_key, spec=spec)
-            workspace.report["checks"].setdefault(suite, {})["resumeKey"] = suite_resume_key
+            row = workspace.report["checks"].setdefault(suite, {})
+            row["resumeKey"] = suite_resume_key
+            if reuse_within_task:
+                # Diagnostic only: a same-key PASS under disabled policy is not
+                # a reusable physical PASS (inputs may have changed during it).
+                diagnostic = {"reason": "no-current-bound-prior-pass"}
+                if not cache_enabled or resume:
+                    diagnostic = {"reason": "forced-or-resume"}
+                elif prior_task_pass:
+                    prior, origin = prior_task_pass
+                    old = prior.get("checks", {}).get(suite) or {}
+                    old_key = prior.get("verificationBinding", {}).get("suites", {}).get(suite)
+                    if old.get("status") != "pass" or not old_key or not input_hashes:
+                        diagnostic = {"reason": "no-comparable-prior-suite"}
+                    elif old_key != cache_key:
+                        diagnostic = {"reason": "key-changed"}
+                    elif not spec.reuse_within_task:
+                        diagnostic = {"reason": "policy-disabled-same-key", "priorReport": origin["report"],
+                                      "priorReportSha256": origin["reportSha256"], "reuseEligibility": "not-established"}
+                    else:
+                        diagnostic = {"reason": "same-key-reuse-not-established"}
+                row["taskReuseDiagnostic"] = diagnostic
             workspace.persist()
             task_reuse = reusable_task_suite(root, prior_task_pass, workspace.report["verificationBinding"],
                                              plan, spec, suite, cache_key)
             if task_reuse is not None:
                 result, origin = task_reuse
+                row["taskReuseDiagnostic"] = {"reason": "reused-physical-pass"}
                 workspace.stage_finished(suite, {
                     "status": "pass", "durationSeconds": 0.0,
                     "cache": {"status": "bypass", "key": None},
