@@ -17,7 +17,7 @@ from .knowledge_inventory import project_records as load_knowledge_records
 from .knowledge import KnowledgeError, conflicts as knowledge_conflicts, effective_lifecycle_statuses, effective_statuses, explain as explain_knowledge, knowledge_status, promote as promote_knowledge, remember as remember_knowledge, set_lifecycle as set_knowledge_lifecycle, supersede as supersede_knowledge, validate_knowledge, soft_contradictions
 from .journal import SemanticJournalError, append_event, events_for_task, journal_status, possible_stale_cognition
 from .semantic_closeout import semantic_checkpoint, attest_representations
-from .verification import RESEARCH_CHECKS, VerificationError, latest_verification, record_verification, verification_history, verification_record, verification_status, record_research_bundle, run_verification_command
+from .verification import RESEARCH_CHECKS, VerificationError, latest_verification, record_external_verification, record_verification, verification_history, verification_record, verification_status, record_research_bundle, run_verification_command
 from .sources import SourceError, add_source, list_sources
 from agent_devtools.profiles import ProfileError, load_profile
 from agent_devtools.ui import is_verbose
@@ -74,6 +74,10 @@ def configure_verify_parser(parser: argparse.ArgumentParser) -> None:
     record.add_argument("--evidence", action="append", default=[])
     record.add_argument("--criterion", action="append", default=[], help="exact current requirement knowledge:<id>@<digest>")
     record.add_argument("--summary", default="")
+    record.add_argument("--external-tool", default="", help="attest a result observed outside Agent DevTools")
+    record.add_argument("--artifact", action="append", default=[], help="hash a project-relative external result artifact")
+    record.add_argument("--recheck-of", default="", metavar="RECORD|latest", help="external recheck of a failed verification in this task, same label")
+    record.add_argument("--fallback-for", default="", metavar="FINGERPRINT", help="explicit external fallback attestation for a recorded tool failure")
     record.add_argument("--json", action="store_true", dest="json_output")
     run = sub.add_parser("run", help="execute a command and record machine-captured verification evidence")
     run.add_argument("--label", default="command")
@@ -252,6 +256,7 @@ def _verification_summary_item(item: dict) -> dict:
         "completedAtUtc", "summary", "command", "cwd", "exitCode", "timedOut",
         "timeoutSeconds", "durationMs", "stdoutBytes", "stderrBytes",
         "stdoutSha256", "stderrSha256", "sourceFreshness", "criterionBinding", "criterionFreshness",
+        "externalTool", "externalArtifactStatus", "recheckOf", "fallbackFor",
     )
     compact = {key: item[key] for key in keys if key in item}
     binding = item.get("sourceBinding")
@@ -300,7 +305,18 @@ def main_verify(root: Path, args: argparse.Namespace) -> int:
     review_only = False
     try:
         if args.verify_command == "record":
-            item = record_verification(root, label=args.label, status=args.status, evidence=args.evidence, summary=args.summary, criteria=getattr(args, "criterion", []))
+            external_tool = getattr(args, "external_tool", "")
+            artifacts = getattr(args, "artifact", [])
+            fallback_for = getattr(args, "fallback_for", "")
+            recheck_of = getattr(args, "recheck_of", "")
+            if external_tool:
+                item = record_external_verification(root, label=args.label, status=args.status,
+                    tool=external_tool, evidence=args.evidence, summary=args.summary, artifacts=artifacts,
+                    fallback_for=fallback_for, recheck_of=recheck_of, criteria=getattr(args, "criterion", []))
+            elif artifacts or fallback_for or recheck_of:
+                raise VerificationError("--artifact, --fallback-for and --recheck-of on record require --external-tool")
+            else:
+                item = record_verification(root, label=args.label, status=args.status, evidence=args.evidence, summary=args.summary, criteria=getattr(args, "criterion", []))
             payload = {"format": "agent-devtools-verification", "formatVersion": 1, "record": item}
         elif args.verify_command == "run":
             item = run_verification_command(
@@ -424,6 +440,15 @@ def main_verify(root: Path, args: argparse.Namespace) -> int:
                 print("evidence: attested · command not executed by Agent DevTools")
             elif kind == "machine-check":
                 print("evidence: machine-check")
+            elif kind == "external-attestation":
+                print(f"evidence: external-attestation · tool={item.get('externalTool')} · record={item.get('id')} · not executed by Agent DevTools")
+                if item.get("fallbackFor"):
+                    print(f"fallback: {item['fallbackFor']['fingerprint']} · {item.get('fallbackResolution', {}).get('status', 'attested')}")
+                if item.get("recheckOf"):
+                    print(f"recheck: {item['recheckOf']}")
+                for artifact in item.get("externalArtifactStatus", []):
+                    if artifact["status"] != "current":
+                        print(f"artifact: {artifact['path']} · {artifact['status']}")
             freshness = str(item.get("sourceFreshness") or "")
             relevance = item.get("relevance") if isinstance(item.get("relevance"), dict) else {}
             if freshness and freshness != "unknown":
@@ -751,7 +776,7 @@ def _equivalent_failure_attempts(events: list[dict], fingerprint: str) -> int:
         metadata = event.get("metadata") if isinstance(event.get("metadata"), dict) else {}
         source = str(metadata.get("source") or "")
         if (
-            source == "verify.run"
+            source in {"verify.run", "verify.external"}
             and str(metadata.get("fallbackForFailureFingerprint") or "") == fingerprint
             and str(metadata.get("status") or "") == "pass"
         ):

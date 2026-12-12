@@ -11,10 +11,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from agent_devtools.cli import parser
-from agent_devtools.work.cli import main_cognition
+from agent_devtools.work.cli import main_cognition, main_verify
 from agent_devtools.work.journal import events_for_task
 from agent_devtools.work.state import align_task, load_task_state, start_task
-from agent_devtools.work.verification import VerificationError, run_verification_command, verification_history
+from agent_devtools.work.verification import VerificationError, run_verification_command, verification_history, record_external_verification, latest_verification
 from agent_devtools.workflow import CLI_CONTRACT_VERSION, WORKFLOW_CONTRACT_VERSION, capabilities
 
 
@@ -204,6 +204,86 @@ class FailureProvenanceTests(unittest.TestCase):
             sys.executable, "-c", "print('ok')",
         ])
         self.assertEqual("0123456789abcdef", fallback.fallback_for)
+
+    def test_external_attestation_links_ordinary_failed_verification_without_tool_failure(self):
+        tmp, root, state = self.make_root()
+        self.addCleanup(tmp.cleanup)
+        original = record_external_verification(root, label="browser", status="fail", tool="Playwright",
+                                                evidence=["assertion trace"], summary="assertion failed")
+        (root / "result.json").write_text('{"passed":1}')
+        args = parser().parse_args(["verify", "record", "--external-tool", "Playwright", "--label", "browser",
+            "--status", "pass", "--summary", "browser scenario rerun passed", "--artifact", "result.json",
+            "--recheck-of", "latest", "--json"])
+        out = io.StringIO()
+        with patch("agent_devtools.work.verification.subprocess.run") as run, contextlib.redirect_stdout(out):
+            self.assertEqual(0, main_verify(root, args)); run.assert_not_called()
+        record = json.loads(out.getvalue())["record"]
+        self.assertEqual(original["id"], record["recheckOf"])
+        self.assertEqual("external-attestation", record["verificationKind"])
+        self.assertNotIn("exitCode", record)
+        self.assertEqual("unknown", latest_verification(root)["sourceFreshness"])
+        self.assertEqual("current", latest_verification(root)["externalArtifactStatus"][0]["status"])
+        self.assertEqual(2, len(events_for_task(root, state["taskId"])))
+        (root / "result.json").write_text('{}')
+        self.assertEqual("changed", latest_verification(root)["externalArtifactStatus"][0]["status"])
+        (root / "result.json").unlink()
+        self.assertEqual("unavailable", latest_verification(root)["externalArtifactStatus"][0]["status"])
+
+    def test_external_fallback_preserves_other_blockers_and_resets_retries(self):
+        from agent_devtools.work.state import update_task
+        tmp, root, _ = self.make_root(); self.addCleanup(tmp.cleanup)
+        self.call_failure(root); _, failure = self.call_failure(root)
+        update_task(root, add_blockers=["Other unresolved obligation"])
+        record = record_external_verification(root, label="browser", status="pass", tool="Playwright",
+            summary="native fallback passed", evidence=["native output"], fallback_for=failure["fingerprint"])
+        self.assertEqual("external-attestation", record["fallbackResolution"]["provenance"])
+        self.assertEqual(["Other unresolved obligation"], load_task_state(root)["blockers"])
+        rc, again = self.call_failure(root)
+        self.assertEqual(0, rc); self.assertEqual(1, again["attempts"])
+        self.assertEqual("external-attestation", latest_verification(root)["verificationKind"])
+
+    def test_external_failed_fallback_does_not_resolve(self):
+        tmp, root, _ = self.make_root(); self.addCleanup(tmp.cleanup)
+        self.call_failure(root); _, failure = self.call_failure(root)
+        record = record_external_verification(root, label="browser", status="fail", tool="Playwright",
+            summary="native fallback failed", evidence=["native output"], fallback_for=failure["fingerprint"])
+        self.assertNotIn("fallbackResolution", record)
+        self.assertTrue(load_task_state(root)["blockers"])
+
+    def test_external_fallback_and_recheck_reject_unknown_or_cross_task(self):
+        tmp, root, _ = self.make_root(); self.addCleanup(tmp.cleanup)
+        failed = record_external_verification(root, label="browser", status="fail", tool="Playwright",
+                                               evidence=["trace"], summary="failed")
+        start_task(root, goal="Other task", replace=True)
+        args = dict(label="browser", status="pass", tool="Playwright", summary="passed", evidence=["trace"])
+        with self.assertRaisesRegex(VerificationError, "current task"):
+            record_external_verification(root, **args, recheck_of=failed["id"])
+        with self.assertRaisesRegex(VerificationError, "does not match"):
+            record_external_verification(root, **args, fallback_for="deadbeefdeadbeef")
+        self.assertEqual(failed["id"], latest_verification(root)["id"])
+
+    def test_external_artifact_paths_and_evidence_fail_closed(self):
+        tmp, root, _ = self.make_root(); self.addCleanup(tmp.cleanup)
+        args = dict(label="browser", status="pass", tool="Playwright", summary="passed")
+        with self.assertRaisesRegex(VerificationError, "artifact or evidence"):
+            record_external_verification(root, **args)
+        for path in ("../escape", "/etc/passwd", "missing"):
+            with self.assertRaises(VerificationError):
+                record_external_verification(root, **args, artifacts=[path])
+        (root / "link").symlink_to(root / "agent-tools.json")
+        with self.assertRaisesRegex(VerificationError, "symlinks"):
+            record_external_verification(root, **args, artifacts=["link"])
+        self.assertIsNone(latest_verification(root))
+
+    def test_record_without_external_tool_cannot_resolve_failure(self):
+        tmp, root, _ = self.make_root(); self.addCleanup(tmp.cleanup)
+        self.call_failure(root); _, failure = self.call_failure(root)
+        args = parser().parse_args(["verify", "record", "--label", "browser", "--status", "pass",
+                                     "--fallback-for", failure["fingerprint"], "--json"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(2, main_verify(root, args))
+        self.assertTrue(load_task_state(root)["blockers"])
+        self.assertIsNone(latest_verification(root))
 
     def test_capabilities_advertise_provenance_contract(self):
         tmp, root, _ = self.make_root()

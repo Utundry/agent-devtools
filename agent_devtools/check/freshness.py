@@ -43,6 +43,93 @@ def suite_key(root, config, plan, suite: str, input_hashes: dict[str, str]) -> s
         execution=_execution_fingerprint(root, spec, cwd, overrides))
 
 
+def _bound_task_report(root: Path, path: str, digest: str, binding: dict[str, Any],
+                       started: str) -> dict[str, Any] | None:
+    """An inspectable native report bound to exactly this task/config/engine."""
+    try:
+        report_path = (root / path).resolve()
+        report_path.relative_to(root.resolve())
+        if not digest or sha256_file(report_path) != digest:
+            return None
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        prior = report.get("verificationBinding") or {}
+        if (report.get("status") != "pass" or not str(report.get("mode", "")).startswith("check-")
+                or not report.get("completedAtUtc") or report["completedAtUtc"] < started
+                or any(prior.get(key) != binding.get(key) for key in
+                       ("version", "taskId", "engineFingerprint", "configFingerprint", "configPath"))):
+            return None
+        return report
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        return None
+
+
+def latest_task_pass(root: Path, binding: dict[str, Any]) -> tuple[dict, dict] | None:
+    """Only the latest native check may seed intra-task reuse, never an older PASS after FAIL."""
+    task = load_task_state(root)
+    if not task or not binding.get("taskId") or task.get("status") != "active":
+        return None
+    try:
+        record = next((r for r in reversed(load_verification(root)["records"])
+                       if r.get("label") == "check"), None)
+        if not record or record.get("status") != "pass" or record.get("verificationKind") != "machine-check":
+            return None
+        path = record["evidence"][0]
+        digest = record["reportSha256"]
+        report = _bound_task_report(root, path, digest, binding, task["startedAtUtc"])
+        if report is None:
+            return None
+        return report, {"report": path, "reportSha256": digest}
+    except (RuntimeError, ValueError, TypeError, AttributeError, KeyError, IndexError):
+        return None
+
+
+def _physical_task_suite(report: dict, suite: str, key: str) -> dict | None:
+    row = report.get("checks", {}).get(suite) or {}
+    if (not key or report.get("verificationBinding", {}).get("suites", {}).get(suite) != key
+            or suite not in {item["id"] for item in report.get("selection", {}).get("selectedSuites", [])}
+            or row.get("status") != "pass" or row.get("taskReuseEligible") is not True
+            or row.get("taskReuse") or (row.get("cache") or {}).get("status") not in {"bypass", "miss"}
+            or not isinstance(row.get("result"), dict)):
+        return None
+    return row
+
+
+def _task_reuse_origin(root: Path, origin: dict, binding: dict, started: str,
+                       suite: str, key: str) -> dict | None:
+    try:
+        report = _bound_task_report(root, origin["report"], origin["reportSha256"], binding, started)
+        return _physical_task_suite(report, suite, key) if report else None
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def reusable_task_suite(root: Path, prior: tuple[dict, dict] | None, binding: dict,
+                        plan, spec, suite: str, key: str) -> tuple[dict, dict] | None:
+    """Return a physically observed PASS with its original report, not a new execution."""
+    if not prior or not spec.reuse_within_task:
+        return None
+    report, origin = prior
+    try:
+        old_groups = {item["id"] for item in report["selection"].get("selectedApplicationGroups", [])}
+        new_groups = {item["id"] for item in plan.selected_application_groups}
+        if not new_groups.issubset(old_groups):
+            return None
+        row = _physical_task_suite(report, suite, key)
+        if row is None:
+            previous = report.get("checks", {}).get(suite) or {}
+            if (previous.get("status") != "pass" or not previous.get("taskReuse")
+                    or report["verificationBinding"]["suites"].get(suite) != key):
+                return None
+            origin = previous["taskReuse"]
+            task = load_task_state(root) or {}
+            row = _task_reuse_origin(root, origin, binding, task.get("startedAtUtc", ""), suite, key)
+        if row is None or not cached_outputs_match(root, spec.outputs, row["result"]):
+            return None
+        return row["result"], {"report": origin["report"], "reportSha256": origin["reportSha256"]}
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        return None
+
+
 def validated_check_report(root: Path, state: dict[str, Any]) -> dict[str, Any]:
     """Validate report integrity, coverage and inputs without executing commands."""
     from .runner import _file_set_paths
@@ -90,7 +177,14 @@ def validated_check_report(root: Path, state: dict[str, Any]) -> dict[str, Any]:
         for suite in sorted(covered):
             spec = config.commands[suite]
             files = _file_set_paths(root, spec.file_set, config.ignore) if spec.file_set else []
-            result = (report.get("checks", {}).get(suite) or {}).get("result", {})
+            row = report.get("checks", {}).get(suite) or {}
+            result = row.get("result", {})
+            if "taskReuse" in row:
+                origin_row = _task_reuse_origin(root, row["taskReuse"], binding,
+                    state.get("startedAtUtc", ""), suite, binding["suites"].get(suite))
+                if (not spec.reuse_within_task or origin_row is None or origin_row.get("result") != result):
+                    stale.append(suite + " (task reuse provenance)")
+                    continue
             if (binding["suites"].get(suite) != suite_key(root, config, plan, suite, inventory.hashes(spec.inputs, files))
                     or missing_required(root, spec.requires)
                     or not cached_outputs_match(root, spec.outputs, result)):

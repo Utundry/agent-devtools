@@ -15,7 +15,7 @@ from agent_devtools.core.provenance import seal_origins, origin_status
 from agent_devtools.core.process import ManagedProcessRunner
 from agent_devtools.core.workspace import RunWorkspace, WorkspaceError, default_work_root, utc_now
 
-from .freshness import begin_binding
+from .freshness import begin_binding, latest_task_pass, reusable_task_suite
 from .adapters import evaluate_suite_result
 from .cache import StageCache, matching_input_hashes
 from .config import CheckConfig, FileSetSpec, SuiteCommand
@@ -299,6 +299,7 @@ def run_plan(
     resume: bool = False,
     max_chunks: int | None = None,
     time_slice_seconds: float | None = None,
+    reuse_within_task: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     root = root.resolve()
     workspace = RunWorkspace(root, f"check-{plan.profile}")
@@ -312,6 +313,9 @@ def run_plan(
             "deadline": None if time_slice_seconds is None else time.monotonic() + max(0.01, float(time_slice_seconds)),
         }
     workspace.report["verificationBinding"] = begin_binding(root, config)
+    prior_task_pass = (latest_task_pass(root, workspace.report["verificationBinding"])
+                       if reuse_within_task and cache_enabled and not resume
+                       and any(spec.reuse_within_task for spec in config.commands.values()) else None)
     workspace.report["selection"] = plan.to_dict()
     workspace.report["resumable"] = True
     workspace.report["resumeRequested"] = bool(resume)
@@ -346,6 +350,16 @@ def run_plan(
             suite_resume_key = _resume_key(suite=suite, cache_key=cache_key, spec=spec)
             workspace.report["checks"].setdefault(suite, {})["resumeKey"] = suite_resume_key
             workspace.persist()
+            task_reuse = reusable_task_suite(root, prior_task_pass, workspace.report["verificationBinding"],
+                                             plan, spec, suite, cache_key)
+            if task_reuse is not None:
+                result, origin = task_reuse
+                workspace.stage_finished(suite, {
+                    "status": "pass", "durationSeconds": 0.0,
+                    "cache": {"status": "bypass", "key": None},
+                    "taskReuse": origin, "resultAdapter": spec.adapter.kind, "result": result,
+                })
+                continue
             cached = cache.probe(cache_key, suite) if cache_enabled and spec.cache else None
             if cached is not None and origin_status(root, cached).get("integrityMismatch"):
                 cached = None
@@ -454,8 +468,12 @@ def run_plan(
                 payload["log"] = log_path
             if not accepted:
                 payload["diagnostics"] = list(dict.fromkeys(diagnostics))
-            workspace.stage_finished(suite, payload)
             inventory.invalidate()
+            if accepted and spec.reuse_within_task and not spec.chunks:
+                # Bind only checks whose declared inputs did not change during execution.
+                after_files = _file_set_paths(root, spec.file_set, config.ignore) if spec.file_set else []
+                payload["taskReuseEligible"] = bool(input_hashes) and input_hashes == _input_hashes(root, spec, config, after_files, inventory)
+            workspace.stage_finished(suite, payload)
             if not accepted:
                 message = "; ".join(dict.fromkeys(diagnostics)) or f"suite result rejected (exit code {exit_code})"
                 raise CheckRunError(suite, message)

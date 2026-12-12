@@ -94,6 +94,7 @@ class SuiteCommand:
     outputs: OutputSpec = field(default_factory=OutputSpec)
     chunks: tuple[ChunkCommand, ...] = ()
     idle_timeout_seconds: float | None = None
+    reuse_within_task: bool = False
 
 
 
@@ -350,6 +351,14 @@ def load_check_config(root: Path, config_path: Path | None = None) -> CheckConfi
             capture=_string_list(raw_outputs.get("capture", []), f"check.commands.{suite}.outputs.capture"),
         )
 
+        reuse_within_task = item.get("reuseWithinTask", False)
+        if type(reuse_within_task) is not bool:
+            raise CheckConfigError(f"check.commands.{suite}.reuseWithinTask must be a boolean")
+        if reuse_within_task and chunks:
+            raise CheckConfigError(f"check.commands.{suite}.reuseWithinTask does not support chunked suites; use chunk resume")
+        if reuse_within_task and not (inputs or file_set):
+            raise CheckConfigError(f"check.commands.{suite}.reuseWithinTask requires declared inputs or fileSet")
+
         commands[suite] = SuiteCommand(
             suite=suite,
             argv=argv,
@@ -366,6 +375,7 @@ def load_check_config(root: Path, config_path: Path | None = None) -> CheckConfi
             outputs=outputs,
             chunks=tuple(chunks),
             idle_timeout_seconds=idle_timeout_seconds,
+            reuse_within_task=reuse_within_task,
         )
 
     raw_certification = check.get("certification", {})

@@ -80,6 +80,49 @@ Configured command `env` values remain part of execution identity. Environment
 values are hashed and are not copied into reports. Prefer precise suite inputs
 and environment declarations when unrelated changes cause cache misses.
 
+### Reusing evidence within a task
+
+A whole current native PASS is reused by `work complete` as before. If part of
+its coverage is stale, a project may explicitly allow suite-level reuse by
+setting `"reuseWithinTask": true` on `check.commands.<suite>`. This is independent
+of ordinary `"cache": false`: it is a separate permission for a physically
+observed PASS from the latest successful native check in the same active task.
+The suite must declare inputs or a file set; chunked suites use chunk resume
+instead. Only opt in if the declared inputs, environment, tool, required paths
+and output contracts describe the check sufficiently. Do not opt in external
+state-dependent, intentionally repeated or side-effect-dependent checks.
+
+The report retains a reference and SHA-256 of the original physical report and
+marks reused suites `taskReuse`, not executed. Missing or changed evidence, a
+different task/config/engine, changed keys, missing required paths, incompatible
+group coverage or changed captured outputs cause execution instead of reuse.
+A later native FAIL prevents partial reuse from an older PASS. The ordinary
+cache policy, direct `check run`, explicit `work complete --no-cache`, chunk
+resume and certification policies are not changed by this option.
+
+### Native external evidence
+
+A test assertion failure is a verification result, not a tool failure. Record
+an already observed external result without manufacturing a wrapper command:
+
+```sh
+agent verify record --external-tool Playwright --label browser-smoke \
+  --status fail --summary 'Checkout assertion failed' --evidence 'browser trace'
+# After fixing and rerunning the actual scenario externally:
+agent verify record --external-tool Playwright --label browser-smoke \
+  --status pass --summary 'Checkout scenario passed' \
+  --artifact reports/browser.json --recheck-of latest
+```
+
+`--recheck-of` accepts the exact failed record ID or `latest`, and requires the
+same label and current task. `--fallback-for <fingerprint>` can explicitly
+attest recovery of an existing tool failure and resolve only its matching
+blocker after PASS. A failed fallback leaves the blocker intact. This is
+`external-attestation`, never `executed-command` or `machine-check` evidence.
+The optional local artifact is hashed; the tool does not parse its report or
+infer the truth of the attested result, execution inputs or user acceptance.
+Native development verification and the other completion gates still apply.
+
 The reported 208 MB consumer database and compile-cache misses were not
 available for forensic reproduction. Regression fixtures cover the confirmed
 indexing paths; the consumer's actual cache-key inputs still need inspection

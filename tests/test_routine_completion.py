@@ -175,6 +175,107 @@ class RoutineCompletionTests(unittest.TestCase):
         self.assertEqual((1, 1), (self.calls("src"), self.calls("docs")))
         self.assertFalse(complete_work(self.root)["verificationPerformed"])
 
+    def _configure_task_reuse(self, enabled=True):
+        path = self.root / "agent-tools.json"
+        config = json.loads(path.read_text())
+        for suite in config["check"]["commands"].values():
+            suite["cache"] = False
+            suite["reuseWithinTask"] = enabled
+        path.write_text(json.dumps(config))
+        self.commit()
+
+    def _two_suite_changes(self):
+        update_task(self.root, changed_files=["src/item.txt", "docs/item.txt"])
+        (self.root / "src/item.txt").write_text("changed\n")
+
+    def test_task_reuse_only_runs_stale_suite_with_cache_disabled(self):
+        self._configure_task_reuse()
+        original = self.baseline()
+        self._two_suite_changes()
+        result = complete_work(self.root)
+        report = result["latestVerification"]
+        self.assertEqual("affected-with-task-reuse", result["verificationAction"])
+        self.assertEqual((2, 1), (self.calls("src"), self.calls("docs")))
+        self.assertEqual("pass", report["checks"]["docs"]["status"])
+        self.assertEqual("bypass", report["checks"]["docs"]["cache"]["status"])
+        self.assertEqual(str((Path(original["runDirectory"]) / "report.json").relative_to(self.root)),
+                         report["checks"]["docs"]["taskReuse"]["report"])
+        self.assertNotIn("taskReuse", report["checks"]["src"])
+        self.assertFalse(complete_work(self.root)["verificationPerformed"])
+
+    def test_task_reuse_requires_opt_in(self):
+        self._configure_task_reuse(False)
+        self.baseline()
+        self._two_suite_changes()
+        result = complete_work(self.root)
+        self.assertEqual((2, 2), (self.calls("src"), self.calls("docs")))
+        self.assertNotIn("taskReuse", result["latestVerification"]["checks"]["docs"])
+
+    def test_task_reuse_never_applies_to_no_cache(self):
+        self._configure_task_reuse()
+        self.baseline()
+        self._two_suite_changes()
+        result = complete_work(self.root, no_cache=True)
+        self.assertEqual((2, 2), (self.calls("src"), self.calls("docs")))
+        self.assertNotIn("taskReuse", result["latestVerification"]["checks"]["docs"])
+
+    def test_task_reuse_never_crosses_task_boundary(self):
+        self._configure_task_reuse()
+        self.baseline()
+        start_task(self.root, goal="Different task", replace=True)
+        align_task(self.root, no_material_gaps=True)
+        self._two_suite_changes()
+        result = complete_work(self.root)
+        self.assertEqual((2, 2), (self.calls("src"), self.calls("docs")))
+        self.assertNotIn("taskReuse", result["latestVerification"]["checks"]["docs"])
+
+    def test_task_reuse_tampered_origin_reruns(self):
+        self._configure_task_reuse()
+        original = self.baseline()
+        self._two_suite_changes()
+        complete_work(self.root)
+        (Path(original["runDirectory"]) / "report.json").write_text("{}")
+        result = complete_work(self.root)
+        self.assertTrue(result["verificationPerformed"])
+        self.assertIn("task reuse provenance", result["verificationReason"])
+        self.assertEqual((3, 2), (self.calls("src"), self.calls("docs")))
+
+    def test_task_reuse_cannot_skip_stale_failure(self):
+        self._configure_task_reuse()
+        self.baseline()
+        self._two_suite_changes()
+        (self.root / "src/item.txt").write_text("FAIL\n")
+        with self.assertRaisesRegex(TaskStateError, "verification failed"):
+            complete_work(self.root)
+        self.assertEqual("active", load_task_state(self.root)["status"])
+        (self.root / "src/item.txt").write_text("fixed\n")
+        result = complete_work(self.root)
+        self.assertNotIn("taskReuse", result["latestVerification"]["checks"]["docs"])
+        self.assertEqual((3, 2), (self.calls("src"), self.calls("docs")))
+
+    def test_task_reuse_requires_bound_inputs_to_remain_unchanged(self):
+        self._configure_task_reuse()
+        path = self.root / "agent-tools.json"
+        config = json.loads(path.read_text())
+        # Modify a declared input during the run, then restore the original after it.
+        config["check"]["commands"]["docs"]["argv"][2] = "from pathlib import Path; Path('docs/item.txt').write_text('mutated')"
+        path.write_text(json.dumps(config)); self.commit()
+        original = self.baseline()
+        self.assertFalse(original["checks"]["docs"]["taskReuseEligible"])
+        (self.root / "docs/item.txt").write_text("before\n")
+        self._two_suite_changes()
+        # The suite mutates its own inputs again; the final freshness gate rejects it.
+        with self.assertRaisesRegex(TaskStateError, "stale"):
+            complete_work(self.root)
+
+    def test_external_attestation_cannot_replace_development_check(self):
+        from agent_devtools.work.verification import record_external_verification
+        record_external_verification(self.root, label="browser", status="pass", tool="Playwright",
+                                     evidence=["external trace"], summary="observed pass")
+        result = complete_work(self.root)
+        self.assertTrue(result["verificationPerformed"])
+        self.assertEqual((1, 1), (self.calls("src"), self.calls("docs")))
+
     def test_workflow_default_is_short_and_details_preserve_responsibilities(self):
         def output(*args):
             stream = io.StringIO()

@@ -144,6 +144,7 @@ def _run_development_verification(root: Path, *, no_cache: bool, resume: bool) -
         profile="affected", base=None, changed=sorted(known or []), config=None,
         no_cache=no_cache, resume=resume, max_chunks=None,
         time_slice_seconds=None, json_output=False, minimum_baseline=known == set(),
+        reuse_within_task=not (no_cache or resume),
     )
     output = io.StringIO()
     with redirect_stdout(output):
@@ -295,6 +296,11 @@ def complete_work(
                     detail = f": {verification_output}" if verification_output else ""
                     raise TaskStateError(f"development verification failed with exit code {code}{detail}")
                 latest = validated_check_report(root, state)
+                reused_suites = [suite for suite, row in latest.get("checks", {}).items()
+                                 if row.get("taskReuse")]
+                if reused_suites:
+                    verification_action = "affected-with-task-reuse"
+                    verification_reason += "; reused current task PASS for " + ", ".join(reused_suites)
     else:
         candidate = executed if adaptive else latest_verification(root)
         try:

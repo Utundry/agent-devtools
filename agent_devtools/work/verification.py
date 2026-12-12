@@ -146,7 +146,7 @@ def record_verification(
     state = load_task_state(root)
     if state is not None:
         from .journal import SemanticJournalError, append_event
-        source = "verify.run" if verification_kind == "executed-command" else "verify.record"
+        source = {"executed-command": "verify.run", "external-attestation": "verify.external"}.get(verification_kind, "verify.record")
         try:
             append_event(
                 root,
@@ -162,6 +162,7 @@ def record_verification(
                     "evidence": record["evidence"],
                     "summary": record["summary"],
                     **({"criterionBinding": record["criterionBinding"]} if "criterionBinding" in record else {}),
+                    **({key: record[key] for key in ("externalTool", "externalArtifacts", "recheckOf") if key in record}),
                     "fallbackForFailureFingerprint": (
                         str((record.get("fallbackFor") or {}).get("fingerprint") or "")
                         if isinstance(record.get("fallbackFor"), dict)
@@ -312,6 +313,16 @@ def assess_verification_record(root: Path, record: dict[str, Any]) -> dict[str, 
             "criteria": rows,
             "semanticSufficiency": "not-inferred",
         }
+    if item.get("verificationKind") == "external-attestation":
+        rows = []
+        for artifact in item.get("externalArtifacts", []):
+            try:
+                current = _external_artifact(root, artifact["path"])
+                status = "current" if current["sha256"] == artifact["sha256"] else "changed"
+            except (VerificationError, TypeError, KeyError):
+                status = "unavailable"
+            rows.append({"path": artifact.get("path"), "status": status})
+        item["externalArtifactStatus"] = rows
     binding = item.get("sourceBinding")
     if not isinstance(binding, dict) or not binding.get("afterFingerprint"):
         item["sourceFreshness"] = "unknown"
@@ -365,8 +376,8 @@ def _resolve_fallback_blocker(root: Path, fingerprint: str) -> str | None:
     state = load_task_state(root)
     if state is None:
         return None
-    marker = f"[{fingerprint}]"
-    blockers = [str(item) for item in state.get("blockers", []) if marker in str(item)]
+    marker = f"mandatory tool failure [{fingerprint}] "
+    blockers = [str(item) for item in state.get("blockers", []) if str(item).startswith(marker)]
     if len(blockers) > 1:
         raise VerificationError(
             f"successful fallback matched multiple blockers for failure fingerprint {fingerprint}"
@@ -379,6 +390,72 @@ def _resolve_fallback_blocker(root: Path, fingerprint: str) -> str | None:
         semantic_source="verify.fallback",
     )
     return blockers[0]
+
+
+def _external_artifact(root: Path, value: str) -> dict[str, Any]:
+    """Preserve a bounded project-local artifact hash, not its asserted semantics."""
+    from agent_devtools.core.hashing import sha256_file
+    try:
+        rel = Path(value)
+        if rel.is_absolute() or ".." in rel.parts or not rel.parts:
+            raise ValueError("artifact must be a project-relative path")
+        path = root.resolve()
+        for part in rel.parts:
+            path = path / part
+            if path.is_symlink():
+                raise ValueError("artifact must not traverse symlinks")
+        if not path.is_file() or path.stat().st_size > 64 * 1024 * 1024:
+            raise ValueError("artifact must be an existing regular file of at most 64 MiB")
+        before = path.stat()
+        digest = sha256_file(path)
+        after = path.stat()
+        if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
+            raise ValueError("artifact changed while hashing")
+        return {"path": rel.as_posix(), "sha256": digest, "bytes": after.st_size}
+    except (OSError, ValueError, TypeError) as exc:
+        raise VerificationError(f"cannot bind external artifact {value!r}: {exc}") from exc
+
+
+def record_external_verification(root: Path, *, label: str, status: str, tool: str,
+                                 evidence: Iterable[str] = (), summary: str = "",
+                                 artifacts: Iterable[str] = (), fallback_for: str = "",
+                                 recheck_of: str = "", criteria: Iterable[str] = ()) -> dict[str, Any]:
+    """Agent attests an external result; never promote an artifact to executed evidence."""
+    state = load_task_state(root)
+    if not state or state.get("status") != "active":
+        raise VerificationError("external verification requires an active task")
+    evidence = list(dict.fromkeys(str(item).strip() for item in evidence if str(item).strip()))
+    paths = list(dict.fromkeys(artifacts))
+    if label.strip() == "check":
+        raise VerificationError("check is reserved for native check reports")
+    if not tool.strip() or not summary.strip() or not (paths or evidence):
+        raise VerificationError("external verification requires tool, summary and artifact or evidence reference")
+    if len(paths) > 16:
+        raise VerificationError("at most 16 external artifacts per verification")
+    details: dict[str, Any] = {"externalTool": tool.strip(),
+                               "externalArtifacts": [_external_artifact(root, path) for path in paths]}
+    fallback = _fallback_failure_context(root, fallback_for)
+    if fallback is not None:
+        details["fallbackFor"] = fallback
+    if recheck_of:
+        from .journal import events_for_task
+        failed = (latest_verification(root) if recheck_of == "latest" else verification_record(root, recheck_of))
+        if not failed or failed.get("status") != "fail" or failed.get("label") != label.strip():
+            raise VerificationError("--recheck-of requires a failed verification of the same label")
+        if not any((event.get("metadata") or {}).get("recordId") == failed["id"]
+                   for event in events_for_task(root, state["taskId"])):
+            raise VerificationError("--recheck-of must belong to the current task")
+        if fallback and fallback.get("verificationId") not in {None, "", failed["id"]}:
+            raise VerificationError("--recheck-of contradicts linked tool failure verification")
+        details["recheckOf"] = failed["id"]
+    record = record_verification(root, label=label, status=status, evidence=evidence,
+                                 summary=summary, verification_kind="external-attestation",
+                                 details=details, criteria=criteria)
+    if record["status"] == "pass" and fallback is not None:
+        resolved = _resolve_fallback_blocker(root, str(fallback["fingerprint"]))
+        record["fallbackResolution"] = {"status": "resolved" if resolved else "not-blocking",
+                                         "blocker": resolved, "provenance": "external-attestation"}
+    return record
 
 
 def run_verification_command(

@@ -8,8 +8,8 @@ from typing import Any
 from . import __version__
 from .profiles import load_profile
 
-CLI_CONTRACT_VERSION = 45
-WORKFLOW_CONTRACT_VERSION = 27
+CLI_CONTRACT_VERSION = 46
+WORKFLOW_CONTRACT_VERSION = 28
 
 
 def workflow_contract(root: Path) -> dict[str, Any]:
@@ -29,7 +29,7 @@ def workflow_contract(root: Path) -> dict[str, Any]:
         "principles": [
             "The Agent Work Lifecycle canonical routine is begin -> work -> checkpoint -> complete. begin is the normal entry facade over work enter plus durable context projection; lower-level commands remain authoritative primitives.",
             "Phases describe responsibilities, not seven separate command invocations. Routine work uses begin, project-native execution, checkpoint when semantic closeout needs review, and work complete.",
-            "Use work complete for routine completion: reuse a successful check only after validating its current inputs, outputs, task identity and coverage; otherwise run the affected policy. Use check run --profile affected for interim configured development checks, or let work complete verify. Do not repeat a current check; raw verify run is not a native check report. No visible changes and no reusable evidence require a baseline check. Separate technical verification from user-visible acceptance; run the scenario if possible or delegate concrete steps and expected results and leave acceptance pending, never PASS. Before cognition checkpoint and completion, explicitly compare the requested outcome, delivered implementation, and projected durable knowledge; capture missing reusable architecture, constraints, requirements and significant failure modes in configured canonical Markdown or subject-bearing cognition. Do not duplicate directly documented knowledge. The checkpoint only classifies captured events, so a clean checkpoint cannot prove that uncaptured decisions were reviewed. In closeout distinguish knowledge updated, reviewed unchanged with reason, and pending; pending is an explicit warning, not a successful preservation claim. work finish is the strict no-execution primitive; work complete --no-cache explicitly requests physical execution.",
+            "Use work complete for routine completion: reuse a successful check only after validating its current inputs, outputs, task identity and coverage; otherwise run the affected policy. Use check run --profile affected for interim configured development checks, or let work complete verify. Do not repeat a current check; an explicitly enabled reuseWithinTask suite may retain its own same-task physical PASS after another suite becomes stale. Raw verify run and external attestation are not native check reports. No visible changes and no reusable evidence require a baseline check. Separate technical verification from user-visible acceptance; run the scenario if possible or delegate concrete steps and expected results and leave acceptance pending, never PASS. Before cognition checkpoint and completion, explicitly compare the requested outcome, delivered implementation, and projected durable knowledge; capture missing reusable architecture, constraints, requirements and significant failure modes in configured canonical Markdown or subject-bearing cognition. Do not duplicate directly documented knowledge. The checkpoint only classifies captured events, so a clean checkpoint cannot prove that uncaptured decisions were reviewed. In closeout distinguish knowledge updated, reviewed unchanged with reason, and pending; pending is an explicit warning, not a successful preservation claim. work finish is the strict no-execution primitive; work complete --no-cache explicitly requests physical execution.",
             "Read relevant durable knowledge when needed; begin is the canonical first-pass retrieval for durable project memory. Use its selected + possibly-related projection as a first pass, not proof of complete coverage; inspect empty-selection diagnostics and configured source coverage before doing any generic manual rescan of .agent-knowledge; use exact filesystem search only when that projection is insufficient for a specific reason or when exact repository text outside durable memory is needed. Promote only new reusable knowledge and reuse exact existing statements instead of creating duplicates.",
             "AGENTS.md defines the mandatory project workflow; the CLI is authoritative for current syntax and capabilities. Routine discovery is pull-based: do not run workflow show, capabilities --json, or help as a preamble when begin and the known normal surface are sufficient; inspect them only when syntax, feature availability, profile state, or recovery behavior is actually uncertain.",
             "Agent DevTools orchestrates project-native tools; it does not replace Git, build, test, release, or domain tooling. Preserve pre-existing changes. Contextual guidance is advisory and project-tunable; it never waives gates. Explicit verification criterion bindings distinguish requirement revision freshness from execution input freshness.",
@@ -79,7 +79,7 @@ def workflow_contract(root: Path) -> dict[str, Any]:
             "finalReport": "work report",
             "directKnowledgePromotion": "expert primitive only; routine agents do not call knowledge promote before checkpoint classification.",
             "researchVerification": "Research routine uses verify research guided review, then explicit compact or granular attestation.",
-            "toolFailureRecovery": "Record each observed failure once. Equivalent retry count is derived from unresolved journal fingerprints; two equivalent observations reach the retry ceiling. optional failures may use a fallback or be skipped without blocking; mandatory failures remain blockers until recovered. Failed verification evidence may be linked to the failure, and a successful verify run --fallback-for <fingerprint> preserves the original failure while resolving its matching blocker. Distinct causes remain distinct failures.",
+            "toolFailureRecovery": "Record each observed failure once. Equivalent retry count is derived from unresolved journal fingerprints; two equivalent observations reach the retry ceiling. optional failures may use a fallback or be skipped without blocking; mandatory failures remain blockers until recovered. Failed verification evidence may be linked to the failure, and a successful verify run --fallback-for <fingerprint> preserves the original failure while resolving its matching blocker. Distinct causes remain distinct failures. Ordinary assertion failures are verification results, not tool failures. An explicit external verification attestation may bind --recheck-of or --fallback-for without executing a surrogate command; it never becomes a native check report.",
             "interruptionResume": "After transport/chat/SSE interruption, run begin without --goal. Resume the existing active task from project state and its next action; do not reconstruct progress from conversation memory.",
             "surface": {
                 "mode": "canonical-surface",
@@ -367,6 +367,7 @@ _CAPABILITY_RELEASE_CHANGES: dict[str, list[str]] = {
         "verification.fallback-blocker-resolution",
         "verification.failure-provenance-preserved",
     ],
+    "0.17.4": ["verification.external-attestation", "verification.external-artifact-hashes", "verification.external-recheck-link", "verification.external-fallback-attestation", "check.partial-task-pass-reuse"],
     "0.17.3": ["context.lexical-noise-filter", "context.multilingual-query-aliases", "context.empty-selection-diagnostics", "knowledge.markdown-source-coverage"],
     "0.17.2": ["knowledge.hybrid-snapshot", "handoff.canonical-source-coverage", "verification.exact-criterion-binding", "guidance.project-overrides", "guidance.knowledge-backed-rules", "knowledge.review-revision-observation"],
     "0.16.41": [
@@ -500,6 +501,11 @@ def capabilities(root: Path) -> dict[str, Any]:
                 "statusNoFiles": True,
                 "runSuccessPreview": True,
                 "fallbackForFailure": True,
+                "externalAttestation": True,
+                "externalArtifactHashes": True,
+                "externalRecheckOf": True,
+                "externalFallbackAttestation": True,
+                "partialTaskPassReuseOptIn": "check.commands.<suite>.reuseWithinTask",
                 "fallbackResolvesMatchingBlocker": True,
                 "failureProvenancePreserved": True,
                 "summaryFromFile": True,

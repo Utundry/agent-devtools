@@ -178,6 +178,7 @@ def command_run(root: Path, args: argparse.Namespace) -> int:
             resume=bool(args.resume),
             max_chunks=args.max_chunks,
             time_slice_seconds=args.time_slice_seconds,
+            reuse_within_task=bool(getattr(args, "reuse_within_task", False)),
         )
     except WorkspaceError as exc:
         print(f"agent check run: {exc}")
@@ -192,7 +193,7 @@ def command_run(root: Path, args: argparse.Namespace) -> int:
         for suite in selected:
             item = (report.get("checks") or {}).get(suite) or {}
             cache = ((item.get("cache") or {}).get("status"))
-            suffix = f" · cache={cache}" if cache else ""
+            suffix = " · reuse=task PASS" if item.get("taskReuse") else f" · cache={cache}" if cache else ""
             print(f"  {suite}: {item.get('status', 'not-run')}{suffix}")
         if report.get("message"):
             print(f"  error: {report['message']}")
