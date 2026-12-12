@@ -24,6 +24,9 @@ RULES = {
     'git.branch-changed': {'version': 1, 'stage': 'begin', 'fact': 'branchChanged', 'priority': 90,
                            'repeat': 'on-change',
                            'message': 'The observed branch changed since the preceding entry; review task inputs and verification freshness.'},
+    'knowledge.affected': {'version': 1, 'stage': 'complete', 'fact': 'affectedKnowledge',
+                           'priority': 75, 'repeat': 'on-change',
+                           'message': 'Linked sources or components changed. Review affected canonical knowledge; semantic freshness is not inferred.'},
     'knowledge.review-no-observed-change': {'version': 1, 'stage': 'complete', 'fact': 'reviewWithoutChange',
                                            'priority': 85, 'repeat': 'once-per-task',
                                            'message': 'Knowledge Review says updated, but no change of normalized knowledge revisions was observed. Review the declaration/source coverage; this is not proof of missing knowledge.'},
@@ -146,10 +149,20 @@ def _observe(root: Path, *, stage: str, task: dict, git: dict | None = None,
         saved['initialGit'] = {'available': available, 'branch': branch, 'head': git.get('head'),
                                'changedCount': len(git.get('changedFiles') or [])}
         saved['knowledgeBaseline'] = knowledge_fingerprint
+        if include_knowledge:
+            try:
+                from .knowledge_maintenance import snapshot
+                saved['maintenanceBaseline'] = snapshot(root, task, git)
+            except (OSError, RuntimeError, ValueError, TypeError) as exc:
+                diagnostics.append(f'knowledge source baseline unavailable: {str(exc)[:200]}')
     baseline = saved.get('knowledgeBaseline')
     observation = ('not-observed' if not baseline or not knowledge_fingerprint else
                    'unchanged' if baseline == knowledge_fingerprint else 'changed') if stage == 'complete' else None
-    facts = {'initialDirty': (saved.get('initialGit') or {}).get('changedCount', 0) if entry_action == 'started' and available else 0,
+    maintenance = None
+    if stage == 'complete' and include_knowledge:
+        maintenance = maintenance_preview(root, task, git=git if available else None, baseline=saved.get('maintenanceBaseline'))
+    facts = {'affectedKnowledge': [(r['knowledgeId'], r['revision'], r['reasons']) for r in (maintenance or {}).get('candidates', [])],
+             'initialDirty': (saved.get('initialGit') or {}).get('changedCount', 0) if entry_action == 'started' and available else 0,
              'branchChanged': branch if available and saved.get('lastBranch') is not None and branch != saved.get('lastBranch') else None,
              'reviewWithoutChange': review == 'updated' and observation == 'unchanged',
              'scopeAny': list(task.get('scope') or [])}
@@ -200,6 +213,8 @@ def _observe(root: Path, *, stage: str, task: dict, git: dict | None = None,
         diagnostics.append(f'guidance delivery state unavailable: {exc}')
     result = {'catalogVersion': CATALOG_VERSION, 'hints': delivered,
               'omitted': max(0, len(candidates) - len(delivered)), 'diagnostics': [d[:500] for d in diagnostics[:8]]}
+    if maintenance is not None:
+        result['knowledgeMaintenance'] = maintenance
     if observation is not None:
         result['knowledgeReviewObservation'] = {'revisionChange': observation, 'attestation': review,
                                                 'completeness': 'not-inferred'}
@@ -223,3 +238,13 @@ def status(root: Path) -> dict:
     state = _load_state(root)
     return {'catalogVersion': CATALOG_VERSION, 'deliveryCounts': state['counts'], 'usefulness': 'not-evaluated',
             'knowledgeReviewObservation': state['task'].get('knowledgeReviewObservation')}
+
+
+def maintenance_preview(root: Path, task: dict, *, git: dict | None = None, baseline: dict | None = None) -> dict:
+    from .knowledge_maintenance import advisory
+    if baseline is None:
+        baseline = _load_state(root)['task'].get('maintenanceBaseline')
+    if isinstance(baseline, dict) and git is None and baseline.get('gitHead'):
+        from .brief import git_state
+        git = git_state(root)
+    return advisory(root, task, baseline, git)

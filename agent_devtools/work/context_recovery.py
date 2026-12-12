@@ -70,6 +70,40 @@ def boundary_receipt(root: Path, *, inspect_pending: bool = False) -> dict[str, 
         if inspect_pending:
             pending = pending_boundaries(root, current_task_id=task["taskId"])
             result["pendingTaskBoundaries"] = len(pending)
+            result["pendingRelevance"] = classify_pending(root, task, pending)
     except (OSError, RuntimeError, ValueError, TypeError) as exc:
         result.update(status="unavailable", reason=str(exc))
     return result
+
+
+def classify_pending(root: Path, task: dict, pending: list[dict]) -> dict:
+    """Advisory classification only. No disposition or protected-set mutation."""
+    from .relevance_preference import prepare_relevance
+    from .relevance_shadow import relation
+    mapping = prepare_relevance(root).mapping
+    counts = {'direct': 0, 'related': 0, 'unknown': 0, 'disjoint': 0}
+    selected = []
+    scopes = {s.strip().casefold() for s in task.get('scope', []) if s.strip() and s.casefold() not in {'unknown', 'project', 'global', '*'}}
+    task_class = mapping.classify(task.get('scope', [])) if mapping else None
+    for row in pending[:512]:
+        other = {s.strip().casefold() for s in row.get('scope', []) if s.strip() and s.casefold() not in {'unknown', 'project', 'global', '*'}}
+        match = 'unknown'
+        if scopes & other:
+            match = 'direct'
+        elif mapping:
+            record = mapping.classify(row.get('scope', []))
+            value = relation(task_class, record)
+            if value in {'direct', 'global'}:
+                match = 'direct'
+            elif value == 'disjoint':
+                match = 'related' if mapping.expand(task_class) & record.mask else 'disjoint'
+        counts[match] += 1
+        if match in {'direct', 'related'}:
+            review = row.get('completionReview') or {}
+            selected.append({'reference': row['reference'], 'goal': str(row.get('goal', ''))[:240],
+                             'relation': match, 'archivedStatus': row.get('archivedStatus'),
+                             'acceptanceReview': review.get('acceptanceReview'),
+                             'knowledgeReview': review.get('knowledgeReview'), 'blockerCount': len(row.get('blockers', []))})
+    selected.sort(key=lambda r: (r['relation'] != 'direct', r['reference']))
+    return {'counts': counts, 'notEvaluated': max(0, len(pending)-512), 'related': selected[:3],
+            'relatedOmitted': max(0, len(selected)-3), 'basis': 'declared-scope-only-not-disposition'}

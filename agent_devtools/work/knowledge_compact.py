@@ -3,7 +3,10 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
-FIELDS = ("summary", "constraints", "exceptions")
+import hashlib
+import re
+
+FIELDS = ("summary", "constraints", "exceptions", "statementSha256")
 KEY = "compactKnowledge"
 
 
@@ -33,7 +36,7 @@ def compact_fields(summary: str | None = None, constraints: Iterable[str] = (),
 def validate_compact(value: Any) -> dict[str, Any]:
     """Validate the explicitly namespaced compact representation."""
     if not isinstance(value, dict) or set(value) - set(FIELDS):
-        raise ValueError("compactKnowledge must contain only summary, constraints, exceptions")
+        raise ValueError("compactKnowledge must contain only summary, constraints, exceptions, statementSha256")
     if "summary" not in value:
         raise ValueError("compactKnowledge requires a nonempty summary")
     for key in ("constraints", "exceptions"):
@@ -41,19 +44,40 @@ def validate_compact(value: Any) -> dict[str, Any]:
             raise ValueError(f"knowledge {key} must be an array")
     if not isinstance(value["summary"], str) or not value["summary"].strip():
         raise ValueError("compactKnowledge requires a nonempty summary")
-    return compact_fields(value["summary"], value.get("constraints", []), value.get("exceptions", []))
+    result = compact_fields(value["summary"], value.get("constraints", []), value.get("exceptions", []))
+    if "statementSha256" in value:
+        digest = value["statementSha256"]
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("compactKnowledge.statementSha256 must be a SHA-256 digest")
+        result["statementSha256"] = digest
+    return result
+
+
+def compact_status(record: dict[str, Any]) -> str:
+    compact = record.get(KEY) or {}
+    if not compact.get("summary"):
+        return "absent"
+    expected = compact.get("statementSha256")
+    if not expected:
+        return "unbound"
+    actual = hashlib.sha256(str(record.get("statement") or "").encode("utf-8")).hexdigest()
+    return "bound" if expected == actual else "stale"
 
 
 def compact_cue(record: dict[str, Any], limit: int) -> dict[str, Any]:
     compact = record.get(KEY) or {}
-    if compact.get("summary"):
-        return {"summary": compact["summary"], "summarySource": "authored",
+    status = compact_status(record)
+    if status in {"bound", "unbound"}:
+        return {"summary": compact["summary"], "summarySource": "authored", "compactStatus": status,
                 **qualifiers(record)}
     statement = str(record.get("statement") or "")
     # Keep the existing JSON preview contract; Agent View labels it as an excerpt.
-    return {"summary": statement if len(statement) <= limit else statement[:limit - 3].rstrip() + "..."}
+    return {"summary": statement if len(statement) <= limit else statement[:limit - 3].rstrip() + "...",
+            **({"compactStatus": "stale"} if status == "stale" else {})}
 
 
 def qualifiers(record: dict[str, Any]) -> dict[str, Any]:
     compact = record.get(KEY) or {}
+    if compact_status(record) == "stale":
+        return {}
     return {key: list(compact[key]) for key in ("constraints", "exceptions") if compact.get(key)}

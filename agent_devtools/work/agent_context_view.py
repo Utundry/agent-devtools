@@ -31,8 +31,8 @@ _LABELS = {
     "stage": "Stage", "query": "Query", "scope": "Query scope", "paths": "Paths",
     "omitted": "Omitted", "runtimeWarnings": "Warnings",
 }
-_ITEM_FIELDS = ("id", "kind", "subject", "mode", "statement", "summary", "summarySource",
-                "constraints", "exceptions", "scope", "confidence", "evidenceRefs", "sourceRefs", "source", "revisionRef")
+_ITEM_FIELDS = ("id", "kind", "subject", "mode", "statement", "summary", "summarySource", "compactStatus",
+                "constraints", "exceptions", "scope", "confidence", "evidenceRefs", "sourceRefs", "source", "revisionRef", "shortRef")
 
 
 def _json(value: Any) -> str:
@@ -91,12 +91,17 @@ def _field(key: str, value: Any) -> str:
 
 def render_item(item: dict[str, Any]) -> str:
     mode = str(item.get("mode") or "cue")
-    lines = [f"{item['id']} · {item.get('kind', '')} · {item.get('subject', '')} [{mode}]"]
+    lines = [f"{item.get('shortRef') or item['id']} · {item.get('kind', '')} · {item.get('subject', '')} [{mode}]"]
     if "statement" in item:
         lines.append(str(item["statement"]))
     elif "summary" in item:
         source = "authored summary" if item.get("summarySource") == "authored" else "excerpt; expand for full statement"
+        if item.get("compactStatus") == "unbound":
+            source += " (unbound cue; expand for full constraints)"
         lines.append(f"{source}: {item['summary']}")
+    if item.get("compactStatus") == "stale":
+        lines.append("Authored summary is stale; read the exact statement.")
+
     for field in ("constraints", "exceptions", "scope", "confidence", "evidenceRefs", "sourceRefs"):
         if item.get(field):
             lines.append(_field("activeScope" if field == "scope" else field, item[field]))
@@ -106,7 +111,8 @@ def render_item(item: dict[str, Any]) -> str:
         anchor = source.get("anchor")
         lines.append(f"Source: {path}#{anchor}" if anchor else f"Source: {path}")
         lines.append(f"Lines: {path}:{source['startLine']}-{source['endLine']}")
-        lines.append(f"Revision: {item['revisionRef']}")
+        if not item.get("shortRef"):
+            lines.append(f"Revision: {item['revisionRef']}")
     return "\n".join(lines)
 
 
@@ -129,7 +135,7 @@ def render_full(view: dict[str, Any], handle: str | None, notice: str = "") -> s
             lines.append(f"{label}: {len(items)}")
             lines.extend(render_item(row) for row in items)
     if any(row.get("mode") != "full" for name in _SECTIONS for row in view[name]):
-        lines.append("Expand a cue: context expand <id>.")
+        lines.append("Expand a cue: context expand <id> (or displayed alias).")
     return "\n".join(lines)
 
 
@@ -161,7 +167,7 @@ def render_delta(base: dict[str, Any], target: dict[str, Any], handle: str, sinc
             lines.append(f"Order in {section}: " + (", ".join(new) or "none"))
     lines.append(f"Unchanged knowledge/cues: {unchanged}")
     if any(row.get("mode") != "full" for name in _SECTIONS for row in target[name]):
-        lines.append("Expand a cue: context expand <id>.")
+        lines.append("Expand a cue: context expand <id> (or displayed alias).")
     return "\n".join(lines)
 
 

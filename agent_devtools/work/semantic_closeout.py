@@ -134,6 +134,8 @@ def attest_representations(root: Path, pairs: list[str]) -> list[dict[str, Any]]
         try:
             if not sep:
                 raise ValueError("expected EVENT_ID=knowledge:<id>@<digest>")
+            from .short_refs import resolve
+            ref = resolve(root, ref)
             kind, ids, digest = parse_reference(ref)
             record = by_record.get(ids[0]) if kind == "knowledge" else None
             if (not _representation_target(event, record, statuses, lifecycle)

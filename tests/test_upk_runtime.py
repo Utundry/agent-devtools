@@ -78,7 +78,10 @@ class UPKRuntimeTests(unittest.TestCase):
                                       ['--goal', 'Construct arcs', '--scope', 'geometry/units'])
         self.assertEqual(0, code, err)
         self.assertIn('docs/UPDATES.md#согласованный-локальный-cli', out)
-        self.assertIn('knowledge:D-084@', out)
+        import re
+        alias = re.search(r'~K[0-9a-f]{12}', out).group()
+        from agent_devtools.work.context_projection import expand_context
+        self.assertTrue(expand_context(self.root, alias)['reference'].startswith('knowledge:D-084@'))
         self.assertIn('docs/UPDATES.md:1-', out)
         self.assertIn('Preserve physical units in millimeters.', out)
         self.assertEqual([], load_records(self.root))

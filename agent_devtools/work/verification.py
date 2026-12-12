@@ -87,7 +87,12 @@ def _criterion_status(root: Path, references: Iterable[str]) -> list[dict[str, s
 
 
 def _bind_criteria(root: Path, references: Iterable[str]) -> list[str]:
-    rows = _criterion_status(root, references)
+    from .short_refs import resolve
+    try:
+        refs = [resolve(root, ref) for ref in references]
+    except ValueError as exc:
+        raise VerificationError(str(exc)) from exc
+    rows = _criterion_status(root, refs)
     for row in rows:
         if row["status"] != "current":
             raise VerificationError(f"criterion is not a current requirement: {row['reference']} ({row['status']})")

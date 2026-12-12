@@ -15,7 +15,7 @@ from agent_devtools.core.workspace import default_work_root
 from .context_accounting import account_projection, accounting_status, empty_accounting, record_accounting
 from .knowledge import effective_lifecycle_statuses, effective_statuses, explain, load_records
 from .knowledge_inventory import require_project_inventory
-from .knowledge_compact import compact_cue, qualifiers
+from .knowledge_compact import compact_cue, qualifiers, compact_status
 from .relevance_shadow import record_shadow
 from .relevance_preference import applicable_candidates, prepare_relevance, prefer_candidates
 from .semantic_closeout import semantic_checkpoint
@@ -466,6 +466,8 @@ def _cue(item: dict[str, Any], *, full: bool, cue_limit: int = 180) -> dict[str,
         base["evidenceRefs"] = list(record.get("evidenceRefs", []))
         base["sourceRefs"] = list(record.get("sourceRefs", []))
         base.update(qualifiers(record))
+        if compact_status(record) == "stale":
+            base["compactStatus"] = "stale"
     else:
         base.update(compact_cue(record, cue_limit))
     return base
@@ -1105,6 +1107,24 @@ def prepare_context(
                                 statuses=semantic_status, state=state, closeout=closeout,
                                 pending_tasks=pending_tasks, mapping=prepared.mapping, **sanitation)
     runtime_warnings: list[str] = []
+    # Aliases are optional delivery metadata, not canonical content or retention.
+    if task_id:
+        from .short_refs import issue
+        from .projection_delta import fingerprint
+        from .task_history import valid_id
+        by_id = {r['id']: r for r in records}
+        rows = [*selected, *possibly_related, *catalogue]
+        refs = {row['id']: f"knowledge:{row['id']}@{fingerprint(by_id[row['id']])}"
+                for row in rows if valid_id(row['id'])}
+        try:
+            aliases = issue(root, task_id, list(refs.values()))
+            for row in rows:
+                ref = refs.get(row['id'])
+                if ref in aliases:
+                    row['shortRef'] = aliases[ref]
+                    row['revisionRef'] = ref
+        except (OSError, ValueError, sqlite3.Error, RuntimeError) as exc:
+            runtime_warnings.append(f"short references unavailable: {str(exc)[:200]}")
     usage_warning = _record_usage(root, task_id=task_id, stage=selected_stage, selected=selected)
     if usage_warning:
         runtime_warnings.append(usage_warning)
@@ -1178,6 +1198,11 @@ def why_selected(root: Path, knowledge_id: str) -> dict[str, Any]:
 
 def expand_context(root: Path, reference: str) -> dict[str, Any]:
     value = str(reference or "").strip()
+    from .short_refs import resolve
+    try:
+        value = resolve(root, value)
+    except ValueError as exc:
+        raise ContextProjectionError(str(exc)) from exc
     if value.startswith("knowledge:"):
         value = value.split(":", 1)[1]
     if not value:

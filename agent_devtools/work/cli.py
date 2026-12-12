@@ -1186,7 +1186,7 @@ def _render_begin_knowledge(projection: dict) -> None:
     if omitted_count:
         print(f"  budget omitted {omitted_count} candidate/catalogue record(s).")
     if any(item.get("mode") != "full" for item in [*primary, *related, *catalogue]):
-        print("  Expand a cue: context expand <id>.")
+        print("  Expand a cue: context expand <id> (or displayed alias).")
 
 
 def main_begin(root: Path, args: argparse.Namespace) -> int:
@@ -1331,7 +1331,17 @@ def main_begin(root: Path, args: argparse.Namespace) -> int:
         if transferred_history.get("status") == "not-included-legacy":
             print("  recovery: legacy handoff did not include semantic history")
         if receipt.get("pendingTaskBoundaries"):
-            print(f"  recovery: {receipt['pendingTaskBoundaries']} archived task(s) pending; relevance to this task not established (context sanitize --preview if needed)")
+            pending = receipt.get("pendingRelevance", {})
+            for row in pending.get("related", []):
+                print(f"  recovery: {row['relation']} · {row['goal']} · {row['reference']}")
+                if row.get('acceptanceReview') == 'pending':
+                    print("    user acceptance pending")
+                if row.get('blockerCount'):
+                    print(f"    archived blockers: {row['blockerCount']}")
+            counts = pending.get("counts", {})
+            remaining = receipt['pendingTaskBoundaries'] - len(pending.get('related', []))
+            if remaining:
+                print(f"  recovery: {remaining} other archived task(s); unknown={counts.get('unknown', 0)}, not evaluated={pending.get('notEvaluated', 0)}; context sanitize --preview if needed")
         elif receipt.get("status") == "unavailable" and receipt.get("reason") != "no valid current task":
             print(f"  recovery: unavailable ({receipt.get('reason')}); do not assume context is complete")
         if recovered_context is not None:
@@ -1415,6 +1425,13 @@ def configure_work_parser(parser: argparse.ArgumentParser) -> None:
 
     report = sub.add_parser("report", help="read-only consolidated projection of task outcome, verification and knowledge state")
     report.add_argument("--json", action="store_true", dest="json_output")
+
+
+def _maintenance_text(maintenance: dict) -> str:
+    rows = maintenance.get('candidates', [])
+    details = '; '.join(r['knowledgeId'] + ' (' + ', '.join(x['kind'] + (': ' + x['anchor'] if 'anchor' in x else '') for x in r['reasons']) + ')' for r in rows[:4])
+    count = maintenance.get('candidateCount', len(rows))
+    return f'Affected knowledge: {count} review candidate(s); {details}' + (f'; +{count-4} more' if count > 4 else '') + '; semantic freshness not inferred.'
 
 
 def _render_guidance(guidance: dict | None) -> None:
@@ -1517,7 +1534,10 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             acceptance_review = getattr(args, "acceptance_review", None)
             review_note = str(getattr(args, "review_note", "") or "").strip()
             if all((knowledge_review, acceptance_review, review_note)) is False:
-                alignment = (load_task_state(root) or {}).get("taskAlignment") or {}
+                review_task = load_task_state(root) or {}
+                from .guidance import maintenance_preview
+                maintenance = maintenance_preview(root, review_task)
+                alignment = review_task.get("taskAlignment") or {}
                 ux = alignment.get("uiAlignment") or {}
                 expectations = []
                 if alignment.get("interpretation"):
@@ -1528,6 +1548,8 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
                     expectations.append("UI entry: " + str(ux["entryPoint"]))
                 if ux.get("risks"):
                     expectations.append("UX risks: " + str(ux["risks"]))
+                if maintenance.get("candidateCount"):
+                    expectations.append(_maintenance_text(maintenance))
                 context = ("\n" + "\n".join(expectations) + "\n") if expectations else "\n"
                 missing = []
                 if not knowledge_review:
@@ -1591,6 +1613,8 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             guidance = observe(root, stage="complete", task=task,
                                knowledge_fingerprint=observed, review=knowledge_review)
             payload["knowledgeReviewObservation"] = guidance["knowledgeReviewObservation"]
+            if "knowledgeMaintenance" in guidance:
+                payload["knowledgeMaintenance"] = guidance["knowledgeMaintenance"]
             if guidance["hints"] or guidance["diagnostics"] or guidance["omitted"]:
                 payload["guidance"] = guidance
         elif args.work_command == "finish":
@@ -1654,9 +1678,16 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
         print(f"  verification: {action}")
         if payload.get("verificationPerformed") and payload.get("verificationOutput"):
             print("  " + payload["verificationOutput"].replace("\n", "\n  "))
-        print(f"  durable promotions: {len(payload.get('semanticPromotions', []))}")
+        if payload.get("semanticPromotions"):
+            print(f"  durable promotions: {len(payload['semanticPromotions'])}")
+        maintenance = payload.get("knowledgeMaintenance")
+        if maintenance and maintenance.get("candidateCount"):
+            print("  " + _maintenance_text(maintenance))
         print(f"  knowledge: {'PASS' if payload['knowledgeValidation']['ok'] else 'RECONCILE'}")
-        _render_guidance(payload.get("guidance"))
+        guidance = payload.get("guidance")
+        if guidance and maintenance and maintenance.get("candidateCount"):
+            guidance = {**guidance, "hints": [h for h in guidance.get("hints", []) if h["id"] != "knowledge.affected"]}
+        _render_guidance(guidance)
     elif args.work_command == "enter":
         print(
             f"ENTER: {payload['action']} · "
