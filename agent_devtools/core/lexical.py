@@ -19,7 +19,7 @@ from typing import Any, Iterable
 from .hashing import stable_fingerprint
 
 # Version these rules independently of the schema. Project overlays are deltas.
-RULE_VERSION = 2
+RULE_VERSION = 3
 MAX_TERMS = 512
 _ALIAS_PREFIX = "@alias:"
 _PACKS = {
@@ -359,7 +359,7 @@ def _admit(evidence: list[MatchEvidence]) -> tuple[str, str]:
     """
     if any(e.channel == "alias" and e.weight >= .8 for e in evidence):
         return "primary", "declared-phrase-alias"
-    if any(e.channel == "identifier" and e.weight >= .9 for e in evidence):
+    if any(e.channel == "identifier" and e.weight > 0 for e in evidence):
         return "primary", "complete-identifier"
     direct = [e for e in evidence if e.channel in {"exact", "morphology", "identifier"}]
     distinctive = [e for e in direct if e.weight >= .35]

@@ -168,6 +168,16 @@ def load_check_config(root: Path, config_path: Path | None = None) -> CheckConfi
         raise CheckConfigError(f"Agent DevTools config is unreadable: {exc}") from exc
     if not isinstance(raw, dict):
         raise CheckConfigError("Agent DevTools config root must be an object")
+    from agent_devtools.core.configuration import require_locks, read_config, ConfigurationError
+    try:
+        # A caller cannot silently bypass a pinned canonical setting by
+        # supplying a different check configuration file.
+        current = read_config(root)
+        require_locks(root, current)
+        require_locks(root, current, candidate=raw)
+        require_locks(root, raw)
+    except ConfigurationError as exc:
+        raise CheckConfigError(str(exc)) from exc
     check = raw.get("check")
     if not isinstance(check, dict):
         raise CheckConfigError("check must be an object")

@@ -29,6 +29,8 @@ DEFAULT_DEDUP_THRESHOLD = 0.60
 MAX_DIAGNOSTIC_SNAPSHOTS = 64
 MAX_DIAGNOSTIC_ROWS = 64
 MAX_DIAGNOSTIC_BYTES = 32 * 1024
+MAX_OUTCOME_ROWS = 1024
+_PROFILE_UNSET = object()
 
 _STAGE_ALIASES = {
     "orient": "planning",
@@ -449,7 +451,8 @@ def _dedupe(items: list[dict[str, Any]], threshold: float) -> tuple[list[dict[st
     for item in items:
         constraint = ((item.get("applicability") in {"direct", "global"}
                        and item["record"].get("kind") in {"decision", "requirement"})
-                      or "reference:explicit-id" in item.get("reason", []))
+                      or "reference:explicit-id" in item.get("reason", [])
+                      or bool(item.get("exactIdentifiers")) or _declares_qualifiers(item["record"]))
         if not constraint and not (item.get("source") or {}).get("kind") == "markdown" and any(
                 (existing.get("source") or {}).get("kind") != "markdown"
                 and _jaccard(item["record"], existing["record"]) >= threshold for existing in kept):
@@ -497,6 +500,17 @@ def _cue(item: dict[str, Any], *, full: bool, cue_limit: int = 180) -> dict[str,
             base["compactStatus"] = "stale"
     else:
         base.update(compact_cue(record, cue_limit))
+        if base.get("summarySource") != "authored" and item.get("exactIdentifiers"):
+            # Keep a canonical literal excerpt around a requested identifier
+            # if the opening characters do not contain it. Never synthesize a
+            # condition or call this a complete summary.
+            for ident in item["exactIdentifiers"]:
+                match = re.search(re.escape(ident), statement, re.IGNORECASE)
+                if match and ident.casefold() not in base["summary"].casefold():
+                    start = max(0, min(match.start() - cue_limit // 3, len(statement) - cue_limit + 6))
+                    end = min(len(statement), start + cue_limit - 6)
+                    base["summary"] = ("..." if start else "") + statement[start:end] + ("..." if end < len(statement) else "")
+                    break
     return base
 
 
@@ -853,27 +867,49 @@ def _strong_delivery(item: dict[str, Any]) -> bool:
             or any(reason.startswith(_FULL_REASON_PREFIXES) for reason in item["reason"]))
 
 
+def _declares_qualifiers(record: dict[str, Any]) -> bool:
+    compact = record.get("compactKnowledge") or {}
+    return bool(compact.get("constraints") or compact.get("exceptions"))
+
+
+def _delivery_priority(item: dict[str, Any]) -> int:
+    # Structural authority is stronger than lexical evidence. Full identifiers
+    # and explicitly authored qualifiers reserve a place among admitted rows,
+    # not an unconditional semantic applicability or full-disclosure claim.
+    if _protected_delivery(item):
+        return 0
+    if _strong_delivery(item):
+        return 1
+    if _declares_qualifiers(item["record"]):
+        return 2
+    if item.get("exactIdentifiers"):
+        return 3
+    return 4
+
+
 def _protected_delivery(item: dict[str, Any]) -> bool:
     return (_strong_delivery(item) and item["record"].get("kind") in {"requirement", "decision"})
 
 
 def _select_primary(candidates: list[dict[str, Any]], *, budget: int,
-                    dedup_threshold: float) -> tuple[list[dict[str, Any]], int, int, int]:
+                    dedup_threshold: float, outcomes: dict | None = None) -> tuple[list[dict[str, Any]], int, int, int]:
     """Select direct constraints before optional depth upgrades.
 
     This is still a bounded projection, not a proof of protected-context
     completeness. A full record that does not fit remains addressable.
     """
     # Stable partition preserves existing ranking within each delivery class.
-    ordered = sorted(candidates, key=lambda item: (0 if _protected_delivery(item)
-                                                   else 1 if _strong_delivery(item) else 2))
+    ordered = sorted(candidates, key=_delivery_priority)
     deduped, duplicate_omitted = _dedupe(ordered, dedup_threshold)
+    if outcomes is not None:
+        outcomes.clear()
+        outcomes.update((item["record"]["id"], "deduplicated") for item in ordered)
     selected: list[dict[str, Any]] = []
     estimated = 0
     budget_omitted = 0
     constraint_cues = {}
     for index, item in enumerate(deduped):
-        if _protected_delivery(item):
+        if _protected_delivery(item) or _declares_qualifiers(item["record"]):
             cue = _cue(item, full=False, cue_limit=300)
             full = _cue(item, full=True)
             constraint_cues[index] = min((cue, full), key=_estimate_tokens)
@@ -884,7 +920,7 @@ def _select_primary(candidates: list[dict[str, Any]], *, budget: int,
             cue = constraint_cues[index]
             reserved -= _estimate_tokens(cue)
             full_item = _cue(item, full=True)
-            if estimated + _estimate_tokens(full_item) + reserved <= budget:
+            if (_protected_delivery(item) or compact_status(record) == "stale") and estimated + _estimate_tokens(full_item) + reserved <= budget:
                 projected = full_item
             else:
                 projected = cue
@@ -893,22 +929,27 @@ def _select_primary(candidates: list[dict[str, Any]], *, budget: int,
             # cannot use a high stage/term score to spend budget on long bodies.
             full = (_strong_delivery(item) and record.get("kind") in {"decision", "requirement"})
             if not full and record.get("kind") in {"decision", "requirement"}:
-                full = len(str(record.get("statement") or "")) <= 180 and compact_status(record) == "absent"
+                full = len(str(record.get("statement") or "")) <= (360 if item.get("exactIdentifiers") else 180) and compact_status(record) == "absent"
             projected = _cue(item, full=full)
             if full and estimated + _estimate_tokens(projected) > budget:
                 projected = _cue(item, full=False)
         cost = _estimate_tokens(projected)
-        if estimated + cost > budget:
+        if estimated + cost + (reserved if index not in constraint_cues else 0) > budget:
+            if outcomes is not None:
+                outcomes[record["id"]] = "primary-budget"
             budget_omitted += 1
             continue
         selected.append(projected)
+        if outcomes is not None:
+            outcomes[record["id"]] = "delivered-primary"
         estimated += cost
     return selected, estimated, budget_omitted, duplicate_omitted
 
 
-def _select_related(candidates: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+def _select_related(candidates: list[dict[str, Any]], outcomes: dict | None = None) -> tuple[list[dict[str, Any]], int]:
     ordered = sorted(candidates, key=lambda item: (
         0 if item.get("applicability") == "related" else 1,
+        0 if _declares_qualifiers(item["record"]) else 1,
         -item["lexicalWeight"] if "lexicalWeight" in item else
         -sum(len(reason.split(":", 2)[-1].split(",")) for reason in item["reason"]
              if reason.startswith("related:record:")),
@@ -920,12 +961,18 @@ def _select_related(candidates: list[dict[str, Any]]) -> tuple[list[dict[str, An
     estimated = 0
     for item in ordered:
         if len(selected) >= 3:
-            break
+            if outcomes is not None:
+                outcomes[item["record"]["id"]] = "related-limit"
+            continue
         projected = _related_cue(item)
         cost = _estimate_tokens(projected)
         if estimated + cost <= 240:
             selected.append(projected)
             estimated += cost
+            if outcomes is not None:
+                outcomes[item["record"]["id"]] = "delivered-related"
+        elif outcomes is not None:
+            outcomes[item["record"]["id"]] = "related-budget"
     return selected, estimated
 
 
@@ -962,7 +1009,18 @@ def prepare_context(
     include_historical: bool = False,
     sanitation: dict[str, Any] | None = None,
     entry_catalogue: bool = False,
+    preview: bool = False,
+    language_profile_override: Any = _PROFILE_UNSET,
 ) -> dict[str, Any]:
+    if language_profile_override is not _PROFILE_UNSET and not preview:
+        raise ContextProjectionError("language profile overrides are preview-only")
+    if preview and sanitation is not None:
+        raise ContextProjectionError("comparison preview cannot run sanitation")
+    from agent_devtools.core.configuration import require_locks, ConfigurationError
+    try:
+        require_locks(root)
+    except ConfigurationError as exc:
+        raise ContextProjectionError(str(exc)) from exc
     if sanitation is not None and include_historical:
         raise ContextProjectionError("sanitation does not accept historical retrieval")
     if budget < 128:
@@ -972,7 +1030,7 @@ def prepare_context(
     state = load_task_state(root)
     selected_stage = _normalize_stage(stage) if stage else derive_stage(root, state)
     task_info = task_projection(root, state)
-    operational = operational_projection(root, stage=selected_stage, state=state)
+    operational = {} if preview else operational_projection(root, stage=selected_stage, state=state)
     query = str(task or task_info.get("currentObjective") or "").strip()
     query_scopes = _strings([*task_info.get("activeScope", []), *scope])
     query_paths = _strings([*((state or {}).get("changedFiles", []) if isinstance(state, dict) else []), *paths])
@@ -1014,6 +1072,13 @@ def prepare_context(
             continue
         eligible_records.append(record)
     language, language_error = load_profile(root)
+    if language_profile_override is not _PROFILE_UNSET:
+        from agent_devtools.core.lexical import parse_profile, LexicalProfileError
+        try:
+            language = None if language_profile_override is None else parse_profile(language_profile_override)
+            language_error = None
+        except LexicalProfileError as exc:
+            raise ContextProjectionError(str(exc)) from exc
     lexical = LexicalCorpus(language, query, eligible_records) if language is not None else None
     for record in eligible_records:
         life = lifecycle.get(record["id"], "active")
@@ -1033,7 +1098,11 @@ def prepare_context(
             matched = True
         item = {"record": record, "score": score, "reason": reasons, "lifecycle": life, "source": source}
         if lexical is not None:
-            item["lexicalWeight"] = lexical.record(record).weight
+            match = lexical.record(record)
+            item["lexicalWeight"] = match.weight
+            identifiers = [e.query.form for e in match.evidence if e.channel == "identifier"]
+            if identifiers:
+                item["exactIdentifiers"] = identifiers
         scored_records.append(item)
         if not matched:
             related, related_reasons = _possibly_related(record, query=query, task_id=task_id, lexical=lexical)
@@ -1050,8 +1119,9 @@ def prepare_context(
                      if prepared.mapping is not None and not query_scopes else [])
     alias_scopes = sorted({scope for match in alias_matches for scope in match["scopes"]})
     selection_scopes = query_scopes or alias_scopes
+    outcomes: dict[str, str] = {}
     selected, estimated, budget_omitted, duplicate_omitted = _select_primary(
-        candidates, budget=budget, dedup_threshold=dedup_threshold,
+        candidates, budget=budget, dedup_threshold=dedup_threshold, outcomes=outcomes,
     )
     legacy_selected = selected
     legacy_candidates = candidates
@@ -1065,7 +1135,7 @@ def prepare_context(
             preferred = prefer_candidates(prepared.mapping, query_scopes, candidates)
             if preferred != candidates:
                 selected, estimated, budget_omitted, duplicate_omitted = _select_primary(
-                    preferred, budget=budget, dedup_threshold=dedup_threshold,
+                    preferred, budget=budget, dedup_threshold=dedup_threshold, outcomes=outcomes,
                 )
         except Exception as exc:
             # Optional preference must fail back to the canonical result.
@@ -1083,14 +1153,14 @@ def prepare_context(
                     if item.get("applicability") in {"direct", "related"}:
                         item["reason"] = [*item["reason"], "applicability:query-alias"]
             selected, estimated, budget_omitted, duplicate_omitted = _select_primary(
-                proposed, budget=budget, dedup_threshold=dedup_threshold)
+                proposed, budget=budget, dedup_threshold=dedup_threshold, outcomes=outcomes)
             candidates, related_candidates = proposed, related
             relevance_omitted = len(eligible_records) - len(candidates) - len(related_candidates)
         except Exception as exc:
             preference_error = f"{type(exc).__name__}: {exc}"
         preference_elapsed_ms = (perf_counter() - preference_started) * 1000
 
-    possibly_related, related_estimated = _select_related(related_candidates)
+    possibly_related, related_estimated = _select_related(related_candidates, outcomes)
     # The entry call may offer a tiny catalogue when no useful primary item
     # fits/is found. Never mark catalogue entries as relevance matches or
     # feed them into protected context sanitation. Keep one primary budget.
@@ -1102,7 +1172,7 @@ def prepare_context(
         # Avoid showing the same record as both a catalogue and a related cue.
         catalogue_ids = {item["id"] for item in catalogue}
         possibly_related, related_estimated = _select_related([
-            item for item in related_candidates if item["record"]["id"] not in catalogue_ids])
+            item for item in related_candidates if item["record"]["id"] not in catalogue_ids], outcomes)
         legacy_related, _ = _select_related([
             item for item in legacy_related_candidates if item["record"]["id"] not in catalogue_ids])
 
@@ -1138,6 +1208,10 @@ def prepare_context(
         from agent_devtools.core.hashing import stable_fingerprint
         payload["knowledgeRevisionFingerprint"] = stable_fingerprint({
             "schema": "agent-devtools-project-knowledge-v2", "records": sorted(records, key=lambda row: row["id"])})
+    if preview:
+        from agent_devtools.core.hashing import stable_fingerprint
+        payload["comparisonCorpusFingerprint"] = stable_fingerprint({"records": sorted(records, key=lambda row: row["id"]),
+            "sources": sources, "eligibleIds": sorted(r["id"] for r in eligible_records)})
     coverage = {"jsonRecords": len(records) if inventory is None else
                 sum(loc["kind"] == "json" for loc in sources.values()),
                 "markdownConfigured": inventory is not None}
@@ -1228,10 +1302,42 @@ def prepare_context(
     partial_constraints = [item["record"]["id"] for item in candidates if _protected_delivery(item)
                            and selected_by_id.get(item["record"]["id"], {}).get("mode") == "cue"
                            and compact_status(item["record"]) != "bound"]
+    delivered = {row["id"]: row for row in (*selected, *possibly_related)}
+    admitted = {item["record"]["id"]: item["record"] for item in (*candidates, *related_candidates)}
+    qualifier_omissions = [ident for ident, record in admitted.items() if _declares_qualifiers(record)
+                           and (ident not in delivered or compact_status(record) == "stale")]
+    unreviewed_cues = [ident for ident, row in delivered.items()
+                       if row.get("kind") in {"decision", "requirement"} and row.get("mode") != "full"
+                       and row.get("compactStatus") != "bound"]
     payload["deliveryDiagnostics"] = {"full": sum(r["mode"] == "full" for r in selected),
                                       "cue": sum(r["mode"] == "cue" for r in selected),
                                       "undeliveredConstraints": direct_omitted,
-                                      "partialConstraints": partial_constraints}
+                                      "partialConstraints": partial_constraints,
+                                      "undeliveredDeclaredQualifiers": qualifier_omissions,
+                                      "unreviewedCues": unreviewed_cues,
+                                      "semanticCompleteness": "not-inferred"}
+    if qualifier_omissions:
+        quality.append("Declared qualifiers not delivered or stale; read exact canonical knowledge: " +
+                       ", ".join(qualifier_omissions[:8]))
+    if unreviewed_cues:
+        quality.append("Unreviewed decision/requirement excerpts are incomplete; expand before relying on them (" +
+                       str(len(unreviewed_cues)) + ").")
+    if lexical is not None or preview:
+        # Distinguish admission from final delivery. Bounded diagnostics for
+        # the last projection, never included in the normal rendered cue.
+        catalogue_ids = {row["id"] for row in catalogue}
+        rows = []
+        for item in sorted(scored_records, key=lambda x: (x["record"]["id"] not in admitted, x["record"]["id"])):
+            ident = item["record"]["id"]
+            row = {"id": ident, "outcome": "catalogue-only" if ident in catalogue_ids else outcomes.get(ident, "not-admitted"),
+                   "score": round(float(item["score"]), 3)}
+            if lexical is not None:
+                match = lexical.record(item["record"])
+                row.update(lexicalAdmission=match.admission, lexicalReason=match.admission_reason,
+                           exactIdentifier=bool(item.get("exactIdentifiers")))
+            rows.append(row)
+        facts["candidateOutcomes"] = rows[:MAX_OUTCOME_ROWS]
+        facts["candidateOutcomesOmitted"] = max(0, len(rows) - MAX_OUTCOME_ROWS)
     if partial_constraints:
         quality.append("Applicable constraints delivered incompletely; expand exact content: " +
                        ", ".join(partial_constraints[:8]) + (f" (+{len(partial_constraints)-8})" if len(partial_constraints) > 8 else ""))
@@ -1244,6 +1350,9 @@ def prepare_context(
         payload["entryCatalogue"] = catalogue
         payload["entryCatalogueEstimatedTokens"] = catalogue_estimated
         payload["entryCatalogueOmitted"] = len(scored_records) - len(catalogue)
+    if preview:
+        payload["preview"] = True
+        return payload
     if sanitation is not None:
         # Experimental report/preview, not a delivered canonical projection.
         # Do not publish it to the last-projection, usage or delta caches.
@@ -1339,7 +1448,16 @@ def why_selected(root: Path, knowledge_id: str) -> dict[str, Any]:
         raise ContextProjectionError(f"cannot read last context projection: {exc}") from exc
     item = next((row for row in payload.get("knowledge", []) if row.get("id") == knowledge_id), None)
     if item is None:
-        raise ContextProjectionError(f"knowledge record was not selected by the last context projection: {knowledge_id}")
+        item = next((row for row in payload.get("possiblyRelated", []) if row.get("id") == knowledge_id), None)
+    outcome = next((row for row in (payload.get("retrievalDiagnostics") or {}).get("candidateOutcomes", [])
+                    if row["id"] == knowledge_id), None)
+    if item is None:
+        if outcome is not None:
+            return {"format": "agent-devtools-context-selection-explanation", "formatVersion": 1,
+                    "id": knowledge_id, "stage": payload.get("stage"), "query": payload.get("query"),
+                    "outcome": outcome, "score": outcome.get("score"), "reason": [outcome["outcome"]],
+                    "mode": "not-delivered", "expandRef": f"knowledge:{knowledge_id}"}
+        raise ContextProjectionError(f"knowledge record was not selected or observed by the last context projection: {knowledge_id}")
     return {
         "format": "agent-devtools-context-selection-explanation",
         "formatVersion": 1,
@@ -1349,6 +1467,7 @@ def why_selected(root: Path, knowledge_id: str) -> dict[str, Any]:
         "score": item.get("score"),
         "reason": list(item.get("reason", [])),
         "mode": item.get("mode"),
+        **({"outcome": outcome} if outcome else {}),
         "expandRef": item.get("expandRef"),
     }
 

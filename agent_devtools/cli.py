@@ -14,6 +14,8 @@ from . import changes_cli
 from .bootstrap import BootstrapError, initial_language_profile, apply_plan as apply_bootstrap_plan, build_plan as build_bootstrap_plan
 from .context import cli as context_cli
 from .core.workspace import default_work_root
+from .core import configuration_cli
+from .core.configuration import require_locks, ConfigurationError
 from .project import discover_project_root
 from .presets import PresetError, apply_preset, get_preset, list_presets
 from .onboarding import ensure as ensure_onboarding, status as onboarding_status
@@ -65,7 +67,7 @@ def _metric_command(raw_argv: list[str]) -> str:
     if len(raw_argv) > 1 and not str(raw_argv[1]).startswith("-") and first in {
         "workflow", "profile", "onboarding", "changes", "check", "release", "context",
         "source", "verify", "cognition", "knowledge", "work", "task", "handoff",
-        "preserve", "checkpoint", "workspace-snapshot", "preset", "project",
+        "preserve", "checkpoint", "workspace-snapshot", "preset", "project", "config",
     }:
         return first + " " + str(raw_argv[1])
     return first
@@ -238,6 +240,7 @@ def parser() -> argparse.ArgumentParser:
     bootstrap.add_argument("--apply", action="store_true", help="write toolkit/config; default is read-only plan")
     bootstrap.add_argument("--force", action="store_true", help="replace differing existing toolkit/config")
     bootstrap.add_argument("--json", action="store_true", dest="json_output")
+    configuration_cli.configure(sub.add_parser("config", help="optional versioned best practices, comparison and explicit locks"))
     profile = sub.add_parser("profile", help="select the neutral work profile used by Agent DevTools Core")
     profile_sub = profile.add_subparsers(dest="profile_command", required=True)
     profile_sub.add_parser("list", help="list built-in work profiles")
@@ -335,6 +338,15 @@ def _main_impl(argv: list[str] | None = None) -> int:
                   "for multiple typed events use agent cognition batch --stdin (JSON array).",
                   file=sys.stderr)
         raise
+    if args.command == "config":
+        return configuration_cli.main(discover_project_root(), args)
+    if args.command in {"begin", "check", "release", "work", "context", "verify", "profile", "preset", "handoff", "preserve", "checkpoint", "workspace-snapshot"}:
+        # Read-only config review remains accessible to repair a lock conflict.
+        try:
+            require_locks(discover_project_root())
+        except ConfigurationError as exc:
+            print(f"agent configuration: {exc}; inspect with config review", file=sys.stderr)
+            return 2
     if args.command == "bootstrap":
         try:
             language_profile = initial_language_profile(args.primary_language, args.language)
@@ -343,7 +355,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 if args.apply
                 else build_bootstrap_plan(args.target, preset_id=args.preset, language_profile=language_profile)
             )
-        except (BootstrapError, PresetError) as exc:
+        except (BootstrapError, PresetError, ConfigurationError) as exc:
             print(f"agent bootstrap: {exc}", file=sys.stderr)
             return 2
         if args.json_output:

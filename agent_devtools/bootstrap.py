@@ -14,6 +14,7 @@ from agent_devtools.check.config import load_check_config
 from agent_devtools.check.policy import load_policy
 from agent_devtools.core.io import atomic_json_write
 from agent_devtools.core.lexical import LexicalProfileError, parse_profile
+from agent_devtools.core.best_practices import CATALOG_REVISION
 from agent_devtools.presets import Preset, get_preset, list_presets
 from agent_devtools.onboarding import ensure as ensure_onboarding, status as onboarding_status
 
@@ -492,6 +493,11 @@ def build_plan(target: Path, *, preset_id: str | None = None, source_root: Path 
         rendered, roots = rendered_preset(target, get_preset(selected))
         if language_profile is not None:
             rendered["agent-tools.json"]["languageProfile"] = language_profile
+        from agent_devtools.core.configuration import preserve_for_replacement, ConfigurationError
+        try:
+            rendered = preserve_for_replacement(target, rendered)
+        except ConfigurationError as exc:
+            raise BootstrapError(str(exc)) from exc
 
     source_version = _runtime_version(source_root)
     source_fp, source_count = _tree_fingerprint(source_root)
@@ -521,6 +527,7 @@ def build_plan(target: Path, *, preset_id: str | None = None, source_root: Path 
         },
         "selectedPreset": selected,
         "languageProfile": language_profile,
+        "bestPracticesCatalogRevision": CATALOG_REVISION,
         "pythonSourceRoots": roots,
         "vendor": {
             "path": VENDOR_REL.as_posix(),
@@ -628,6 +635,7 @@ def bootstrap_neutral_workspace(target: Path, *, profile_id: str = "general", so
         "format": "agent-devtools-neutral-workspace-bootstrap", "formatVersion": 1,
         "status": "applied", "target": str(target), "profile": profile_id,
         "projectType": "non-development", "config": "agent-tools.json", "languageProfile": language_profile,
+        "bestPracticesCatalogRevision": CATALOG_REVISION,
         "policyCreated": False, "runtimeVersion": installed_version,
         "runtimeFiles": vendor_count, "runtimeFingerprint": vendor_fp,
         "gitignore": gitignore_action, "onboarding": onboarding_action
@@ -643,8 +651,14 @@ def set_workspace_profile(target: Path, profile_id: str) -> dict[str, Any]:
     current = str((data.get("work") or {}).get("profile") or "general")
     if current == "development":
         raise BootstrapError("Refusing to downgrade an existing development workspace through non-development specialization")
-    data.setdefault("work", {})["profile"] = profile_id
-    atomic_json_write(path, data)
+    from agent_devtools.core.configuration import require_locks, ConfigurationError
+    candidate = {**data, "work": {**(data.get("work") or {}), "profile": profile_id}}
+    try:
+        require_locks(target.resolve(), data)
+        require_locks(target.resolve(), data, candidate=candidate)
+    except ConfigurationError as exc:
+        raise BootstrapError(str(exc)) from exc
+    atomic_json_write(path, candidate)
     return {"format":"agent-devtools-workspace-specialization","formatVersion":1,"status":"applied","fromProfile":current,"toProfile":profile_id,"development":False}
 
 
@@ -894,6 +908,11 @@ def apply_plan(target: Path, *, preset_id: str | None = None, source_root: Path 
     rendered, _roots = rendered_preset(target, preset)
     if plan["languageProfile"] is not None:
         rendered["agent-tools.json"]["languageProfile"] = plan["languageProfile"]
+    from agent_devtools.core.configuration import preserve_for_replacement, ConfigurationError
+    try:
+        rendered = preserve_for_replacement(target, rendered)
+    except ConfigurationError as exc:
+        raise BootstrapError(str(exc)) from exc
     for rel, content in rendered.items():
         path = target / rel
         if path.exists() and not force:

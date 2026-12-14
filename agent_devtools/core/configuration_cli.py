@@ -1,0 +1,152 @@
+"""Optional configuration inspection/comparison; no new routine gate or editor."""
+from __future__ import annotations
+
+import argparse
+from copy import deepcopy
+import json
+from pathlib import Path
+import sys
+
+from .configuration import CONFIG, ConfigurationError, lock_status, pin, read_config, require_locks
+from .best_practices import review, remember_review
+from .hashing import stable_fingerprint
+from .lexical import parse_profile, LexicalProfileError
+
+
+def configure(parser: argparse.ArgumentParser) -> None:
+    sub = parser.add_subparsers(dest="config_command", required=True)
+    inspect = sub.add_parser("review", help="compare current settings with local versioned best practices")
+    inspect.add_argument("--json", action="store_true", dest="json_output")
+    compare = sub.add_parser("compare", help="preview retrieval with a candidate language profile; no changes to project settings or projections")
+    mode = compare.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--language-profile", type=Path, help="JSON file containing the languageProfile object")
+    mode.add_argument("--legacy", action="store_true", help="compare with languageProfile absent")
+    compare.add_argument("--query", help="explicit query; default is current task goal")
+    compare.add_argument("--stage", default="planning")
+    compare.add_argument("--scope", action="append", default=[])
+    compare.add_argument("--path", action="append", default=[])
+    compare.add_argument("--budget", type=int, default=1400)
+    compare.add_argument("--json", action="store_true", dest="json_output")
+    lock = sub.add_parser("lock", help="explicitly pin the current value at an object-key JSON pointer")
+    lock.add_argument("pointer")
+    lock.add_argument("--file", default=CONFIG)
+    lock.add_argument("--authority", choices=["project", "user"], default="project")
+    lock.add_argument("--user-approved", action="store_true", help="attest user approval for a user lock")
+    lock.add_argument("--reason", required=True)
+    lock.add_argument("--json", action="store_true", dest="json_output")
+    decide = sub.add_parser("decide", help="retain a version-bound disposition of a reviewed practice (optional)")
+    decide.add_argument("id")
+    decide.add_argument("--revision", required=True, type=int)
+    decide.add_argument("--observation", required=True, help="observationFingerprint from current guidance or config review")
+    decide.add_argument("--disposition", required=True, choices=["adopted", "exception", "deferred"])
+    decide.add_argument("--reason", required=True)
+    decide.add_argument("--json", action="store_true", dest="json_output")
+
+
+def _policy_identity(root: Path, config: dict) -> str | None:
+    from .configuration import _policy_name, _document
+    name = _policy_name(config)
+    if name is None:
+        return None
+    try:
+        return stable_fingerprint(_document(root, config, name))
+    except ConfigurationError:
+        return None
+
+
+def compare_profiles(root: Path, candidate: dict | None, *, query: str | None = None,
+                     stage: str = "planning", scope=(), paths=(), budget: int = 1400) -> dict:
+    from agent_devtools.work.context_projection import prepare_context, ContextProjectionError
+    from agent_devtools.work.state import load_task_state
+    if candidate is not None:
+        parse_profile(candidate)
+    current = read_config(root)
+    require_locks(root, current)
+    proposed = deepcopy(current)
+    if candidate is None:
+        proposed.pop("languageProfile", None)
+    else:
+        proposed["languageProfile"] = candidate
+    state = load_task_state(root)
+    query = query if query is not None else (state or {}).get("goal")
+    if not isinstance(query, str) or not query.strip():
+        raise ConfigurationError("compare requires --query or an active task goal")
+    policy_identity = _policy_identity(root, current)
+    scope, paths = tuple(scope), tuple(paths)
+    kwargs = dict(task=query, stage=stage, scope=scope, paths=paths, budget=budget, preview=True)
+    before = prepare_context(root, **kwargs)
+    after = prepare_context(root, language_profile_override=candidate, **kwargs)
+    after_config = read_config(root)
+    if (before["comparisonCorpusFingerprint"] != after["comparisonCorpusFingerprint"] or
+            current != after_config or policy_identity != _policy_identity(root, after_config) or
+            state != load_task_state(root) or any(before[k] != after[k] for k in ("query", "scope", "paths", "stage", "budget"))):
+        raise ConfigurationError("comparison inputs changed during evaluation; retry with a stable corpus/configuration/task")
+    candidate_locks = lock_status(root, current, candidate=proposed)
+    def ids(p):
+        return {r["id"] for k in ("knowledge", "possiblyRelated") for r in p.get(k, [])}
+    return {"format": "agent-devtools-configuration-comparison", "formatVersion": 1,
+            "comparisonCorpusFingerprint": before["comparisonCorpusFingerprint"],
+            "query": before["query"], "stage": before["stage"], "scope": before["scope"], "paths": before["paths"], "budget": budget,
+            "before": before, "after": after,
+            "added": sorted(ids(after) - ids(before)), "removed": sorted(ids(before) - ids(after)),
+            "candidateLockConflicts": [r for r in candidate_locks if r["status"] == "conflict"],
+            "adoption": "agent-review-required", "writesProjectConfiguration": False,
+            "publishesProjection": False,
+            "limitation": "Same observed corpus/settings; agent must assess actual requirements, constraints and noise. No semantic optimum inferred."}
+
+
+def main(root: Path, args: argparse.Namespace) -> int:
+    from agent_devtools.work.context_projection import ContextProjectionError
+    try:
+        if args.config_command == "review":
+            payload = review(root)
+        elif args.config_command == "compare":
+            candidate = None if args.legacy else json.loads(args.language_profile.read_text(encoding="utf-8"))
+            if not args.legacy and not isinstance(candidate, dict):
+                raise ConfigurationError("candidate languageProfile must be an object; use --legacy to compare absence")
+            payload = compare_profiles(root, candidate, query=args.query, stage=args.stage, scope=args.scope,
+                                       paths=args.path, budget=args.budget)
+        elif args.config_command == "lock":
+            payload = pin(root, file=args.file, pointer=args.pointer, authority=args.authority,
+                          reason=args.reason, user_approved=args.user_approved)
+        else:
+            payload = remember_review(root, args.id, revision=args.revision, observation_fingerprint=args.observation,
+                                      disposition=args.disposition, reason=args.reason)
+    except (ConfigurationError, LexicalProfileError, ContextProjectionError, OSError, UnicodeError, ValueError, TypeError) as exc:
+        print(f"agent config: {exc}", file=sys.stderr)
+        return 2
+    if args.json_output:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    elif args.config_command == "review":
+        print(f"Best Practices catalogue revision {payload['catalogRevision']} · semantic optimality not inferred")
+        for row in payload["practices"]:
+            print(f"  {row['id']} r{row['revision']} · {row['status']} · {row['title']}")
+            if row.get("reviewed"):
+                print(f"    reviewed: {row['reviewed']['disposition']} (project attestation)")
+            elif row["status"] in {"not_configured", "opportunity", "invalid"}:
+                if row.get("file"):
+                    print(f"    {row['file']}#{row['pointer']}")
+                print(f"    {row['action']}")
+                print(f"    verify: {row['verify']}")
+                print(f"    observation: {row['observationFingerprint']}")
+        for row in payload["locks"]:
+            print(f"  {row['status']}: {row['file']}#{row['pointer']} ({row['authority']}) · {row['reason']}")
+    elif args.config_command == "compare":
+        print("Configuration comparison (preview only; review content before adoption)")
+        from agent_devtools.work.agent_context_view import render_item
+        for label in ("before", "after"):
+            p = payload[label]
+            print(f"  {label}: {p['estimatedTokens']} primary + {p['relatedEstimatedTokens']} related estimated tokens")
+            for k in ("knowledge", "possiblyRelated"):
+                for row in p[k]:
+                    print(render_item(row))
+            for note in p.get("knowledgeDiagnostics", []):
+                print("  " + note)
+        print("  added: " + (", ".join(payload["added"]) or "none"))
+        print("  removed: " + (", ".join(payload["removed"]) or "none"))
+        for row in payload["candidateLockConflicts"]:
+            print(f"  candidate conflicts with lock: {row['file']}#{row['pointer']}")
+        print("  " + payload["limitation"])
+    else:
+        print(json.dumps(payload, ensure_ascii=False))
+    return 0

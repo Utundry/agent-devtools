@@ -204,8 +204,13 @@ def get_preset(preset_id: str) -> Preset:
 
 def apply_preset(preset: Preset, project_root: Path, *, force: bool = False) -> list[Path]:
     project_root = project_root.resolve()
+    from agent_devtools.core.configuration import preserve_for_replacement, ConfigurationError
+    try:
+        files = preserve_for_replacement(project_root, preset.files)
+    except ConfigurationError as exc:
+        raise PresetError(str(exc)) from exc
     destinations: list[tuple[Path, Any]] = []
-    for rel, content in preset.files.items():
+    for rel, content in files.items():
         rel_path = Path(str(rel))
         if rel_path.is_absolute() or ".." in rel_path.parts:
             raise PresetError(f"Unsafe preset destination: {rel}")

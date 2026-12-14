@@ -14,16 +14,22 @@ from agent_devtools.core.workspace import default_work_root
 from .projection_delta import fingerprint
 from .task_history import valid_id
 
-CATALOG_VERSION = 1
+CATALOG_VERSION = 2
 MAX_RULES = 32
 MAX_DELIVERY = 4
 RULES = {
-    'language.profile-opportunity': {'version': 1, 'stage': 'begin', 'fact': 'mixedScriptWithoutProfile',
-                                     'priority': 45, 'repeat': 'once-per-task',
+    'language.profile-opportunity': {'version': 2, 'stage': 'begin', 'fact': 'mixedScriptWithoutProfile',
+                                     'priority': 65, 'repeat': 'on-change',
                                      'message': 'Cyrillic query and Latin knowledge subjects observed. If project languages are known, set languageProfile once; do not infer language from the OS locale.'},
-    'language.common-terms': {'version': 1, 'stage': 'begin', 'fact': 'commonLexicalTerms',
+    'language.common-terms': {'version': 2, 'stage': 'begin', 'fact': 'commonLexicalTerms',
                               'priority': 35, 'repeat': 'on-change',
                               'message': 'Common query terms have low corpus discrimination. Review project overrides or lexical aliases only if actual retrieval noise warrants it.'},
+    'configuration.invalid-language-profile': {'version': 1, 'stage': 'begin', 'fact': 'invalidLanguageProfile',
+                                                'priority': 70, 'repeat': 'on-change',
+                                                'message': 'Invalid languageProfile; review the explicit schema and compare a corrected candidate.'},
+    'configuration.unknown-paths': {'version': 1, 'stage': 'complete', 'fact': 'unknownPaths',
+                                    'priority': 65, 'repeat': 'on-change',
+                                    'message': 'Review unknown paths against actual check coverage; preserve fail-safe selection.'},
     'git.existing-changes': {'version': 1, 'stage': 'begin', 'fact': 'initialDirty', 'priority': 80,
                              'repeat': 'once-per-task', 'minChangedFiles': 1,
                              'message': 'Changes existed before task entry; preserve them and do not infer their authorship.'},
@@ -142,7 +148,7 @@ def _knowledge_cue(root: Path, ident: str) -> dict:
 def _observe(root: Path, *, stage: str, task: dict, git: dict | None = None,
             entry_action: str = '', knowledge_fingerprint: str | None = None,
             review: str | None = None, include_knowledge: bool = True, verification_report: dict | None = None,
-            lexical_diagnostics: dict | None = None) -> dict:
+            lexical_diagnostics: dict | None = None, projection: dict | None = None) -> dict:
     """Called at existing entry/completion boundaries. Fail open for guidance only."""
     rules, diagnostics = _settings(root)
     state = _load_state(root)
@@ -175,13 +181,29 @@ def _observe(root: Path, *, stage: str, task: dict, git: dict | None = None,
     reuse_disabled = sorted(suite for suite, row in checks.items()
                             if isinstance(row, dict) and (row.get('taskReuseDiagnostic') or {}).get('reason') == 'policy-disabled-same-key') if isinstance(checks, dict) else []
     lexical = lexical_diagnostics or {}
-    facts = {'mixedScriptWithoutProfile': lexical.get('mode') == 'legacy' and lexical.get('mixedScriptEvidence') is True,
+    selection = (verification_report or {}).get('selection') or {}
+    unknown_paths = sorted(path for path, names in (selection.get('sourceClassification') or {}).items()
+                           if isinstance(names, list) and 'unknown' in names)[:32]
+    facts = {'invalidLanguageProfile': lexical.get('mode') == 'legacy-fallback', 'unknownPaths': unknown_paths,
+             'mixedScriptWithoutProfile': lexical.get('mode') == 'legacy' and lexical.get('mixedScriptEvidence') is True,
              'commonLexicalTerms': sorted(lexical.get('lowDiscriminationTerms') or []),
              'reuseDisabledSuites': reuse_disabled, 'affectedKnowledge': [(r['knowledgeId'], r['revision'], r['reasons']) for r in (maintenance or {}).get('candidates', [])],
              'initialDirty': (saved.get('initialGit') or {}).get('changedCount', 0) if entry_action == 'started' and available else 0,
              'branchChanged': branch if available and saved.get('lastBranch') is not None and branch != saved.get('lastBranch') else None,
              'reviewWithoutChange': review == 'updated' and observation == 'unchanged',
              'scopeAny': list(task.get('scope') or [])}
+    # Best-practice metadata enriches the existing observed Guidance, not a
+    # parallel mandatory workflow. Only attested matching exceptions or
+    # fully pinned targets silence the configuration suggestion.
+    from agent_devtools.core.best_practices import review as review_practices
+    try:
+        practice_report = review_practices(root, projection=projection, facts=facts,
+                                           verification_report=verification_report)
+        by_rule = {r['guidanceId']: r for r in practice_report['practices'] if 'guidanceId' in r}
+        by_rule['configuration.invalid-language-profile'] = by_rule['language.profile-opportunity']
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        diagnostics.append(f'best practices review unavailable: {str(exc)[:160]}')
+        practice_report, by_rule = None, {}
     candidates = []
     for ident, rule in rules.items():
         if not rule['enabled'] or rule['stage'] != stage or ('knowledgeId' in rule and not include_knowledge):
@@ -203,13 +225,31 @@ def _observe(root: Path, *, stage: str, task: dict, git: dict | None = None,
         if ident == 'language.common-terms':
             row['message'] = ('Low-discrimination query terms: ' + ', '.join(str(term)[:64] for term in value[:4]) +
                               '. If they caused actual noise, compare a local languageProfile override on the same query/corpus; retain domain terms if useful.')
+        practice = by_rule.get(ident)
+        if practice:
+            if practice['status'] == 'locked' or practice.get('reviewed'):
+                continue
+            if ident == 'language.profile-opportunity':
+                row['message'] = ('No languageProfile in agent-tools.json; mixed-script context observed. '
+                                  'If project languages are known, autonomously compare and set e.g. '
+                                  '{"primary":"ru","languages":["ru","en"]}; never infer from OS locale. '
+                                  'Preview: config compare --language-profile PROFILE.json --query GOAL. Keep only a useful setting.')
+            elif ident == 'configuration.unknown-paths':
+                row['message'] = ('Unknown paths: ' + ', '.join(value[:3]) + '. Review ' +
+                                  str(practice.get('file') or 'check policy') +
+                                  ' sources; compare plans and ensure real test coverage before keeping a change.')
+            row['practice'] = {key: practice[key] for key in ('id', 'revision', 'observationFingerprint', 'action', 'verify', 'lockScope')}
+            if 'file' in practice:
+                row['practice'].update(file=practice['file'], pointer=practice['pointer'])
+            if practice['lockScope'] == 'partial':
+                row['message'] += ' Respect existing partial configuration locks.'
         if 'knowledgeId' in rule:
             try:
                 row.update(_knowledge_cue(root, rule['knowledgeId']))
             except (RuntimeError, ValueError, OSError, TypeError) as exc:
                 diagnostics.append(f'{ident}: {exc}')
                 continue
-        token = fingerprint([rule, value, row.get('reference')])
+        token = fingerprint([rule, value, row.get('reference'), row.get('practice')])
         if ident in seen and (rule['repeat'] == 'once-per-task' or seen[ident] == token):
             continue
         candidates.append((ident, token, row))
@@ -220,6 +260,8 @@ def _observe(root: Path, *, stage: str, task: dict, git: dict | None = None,
         seen[ident] = token
         counts[ident] = counts.get(ident, 0) + 1
         delivered.append(row)
+    # Observational receipt only; project decisions remain in tracked config.
+    saved['practiceFacts'] = {key: facts[key] for key in ('mixedScriptWithoutProfile', 'commonLexicalTerms', 'unknownPaths', 'reuseDisabledSuites')}
     if stage == 'complete':
         saved['knowledgeReviewObservation'] = {'revisionChange': observation, 'attestation': review, 'completeness': 'not-inferred'}
     if stage == 'begin' and available:
@@ -232,6 +274,11 @@ def _observe(root: Path, *, stage: str, task: dict, git: dict | None = None,
         diagnostics.append(f'guidance delivery state unavailable: {exc}')
     result = {'catalogVersion': CATALOG_VERSION, 'hints': delivered,
               'omitted': max(0, len(candidates) - len(delivered)), 'diagnostics': [d[:500] for d in diagnostics[:8]]}
+    if practice_report is not None:
+        result['bestPractices'] = {'catalogRevision': practice_report['catalogRevision'],
+            'observedOpportunities': [r['id'] for r in practice_report['practices'] if r['status'] in {'opportunity','not_configured','invalid'} and not r['reviewed']],
+            'reviewed': [r['id'] for r in practice_report['practices'] if r['reviewed']],
+            'locks': practice_report['locks'], 'semanticOptimality': 'not-inferred'}
     if maintenance is not None:
         result['knowledgeMaintenance'] = maintenance
     if observation is not None:

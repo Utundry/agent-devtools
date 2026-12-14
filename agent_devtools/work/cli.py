@@ -1297,7 +1297,10 @@ def main_begin(root: Path, args: argparse.Namespace) -> int:
                            entry_action=entry.get("action", ""),
                            knowledge_fingerprint=(projection or {}).get("knowledgeRevisionFingerprint"),
                            include_knowledge=not args.no_context,
-                           lexical_diagnostics=((projection or {}).get("retrievalDiagnostics") or {}).get("lexicalAnalysis"))
+                           lexical_diagnostics=((projection or {}).get("retrievalDiagnostics") or {}).get("lexicalAnalysis"),
+                           projection=projection or {})
+        if guidance.get("bestPractices"):
+            payload["configurationReview"] = guidance["bestPractices"]
         if guidance["hints"] or guidance["diagnostics"] or guidance["omitted"]:
             payload["guidance"] = guidance
         if recovered_context is not None:
@@ -1637,6 +1640,8 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             payload["knowledgeReviewObservation"] = guidance["knowledgeReviewObservation"]
             if "knowledgeMaintenance" in guidance:
                 payload["knowledgeMaintenance"] = guidance["knowledgeMaintenance"]
+            if guidance.get("bestPractices"):
+                payload["configurationReview"] = guidance["bestPractices"]
             if guidance["hints"] or guidance["diagnostics"] or guidance["omitted"]:
                 payload["guidance"] = guidance
         elif args.work_command == "finish":

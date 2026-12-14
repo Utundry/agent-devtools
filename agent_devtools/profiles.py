@@ -53,6 +53,11 @@ def load_profile(root: Path) -> WorkProfile:
         raise ProfileError(f"cannot read agent-tools.json: {exc}") from exc
     if not isinstance(raw, dict):
         raise ProfileError("agent-tools.json root must be an object")
+    from agent_devtools.core.configuration import require_locks, ConfigurationError
+    try:
+        require_locks(root, raw)
+    except ConfigurationError as exc:
+        raise ProfileError(str(exc)) from exc
     work = raw.get("work") or {}
     if not isinstance(work, dict):
         raise ProfileError("agent-tools.json work must be an object")
@@ -75,6 +80,11 @@ def set_profile(root: Path, profile_id: str) -> WorkProfile:
     work = raw.get("work") or {}
     if not isinstance(work, dict):
         raise ProfileError("agent-tools.json work must be an object")
-    raw["work"] = {**work, "profile": profile.profile_id}
-    atomic_json_write(path, raw)
+    from agent_devtools.core.configuration import require_locks, ConfigurationError
+    candidate = {**raw, "work": {**work, "profile": profile.profile_id}}
+    try:
+        require_locks(root, raw, candidate=candidate)
+    except ConfigurationError as exc:
+        raise ProfileError(str(exc)) from exc
+    atomic_json_write(path, candidate)
     return profile
