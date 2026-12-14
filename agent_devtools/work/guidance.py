@@ -200,6 +200,9 @@ def _observe(root: Path, *, stage: str, task: dict, git: dict | None = None,
         row = {'id': ident, 'ruleVersion': rule['version'], 'severity': 'hint',
                'priority': rule['priority'], 'message': rule.get('message', ''),
                'provenance': 'observed-fact', 'fact': rule['fact']}
+        if ident == 'language.common-terms':
+            row['message'] = ('Low-discrimination query terms: ' + ', '.join(str(term)[:64] for term in value[:4]) +
+                              '. If they caused actual noise, compare a local languageProfile override on the same query/corpus; retain domain terms if useful.')
         if 'knowledgeId' in rule:
             try:
                 row.update(_knowledge_cue(root, rule['knowledgeId']))

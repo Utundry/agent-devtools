@@ -1180,6 +1180,11 @@ def _render_begin_knowledge(projection: dict) -> None:
                     matches = [r for r in item.get("reason", []) if r.startswith(("scope:", "applicability:", "path:", "reference:", "subject:", "terms:"))]
                     if matches:
                         print("  match: " + "; ".join(matches[:2]))
+                    # Only one concise provenance explanation; detailed
+                    # evidence remains in the structured projection.
+                    admission = next((r for r in item.get("reason", []) if r.startswith("admission:primary:")), None)
+                    if admission:
+                        print("  " + admission)
                 if label == "possibly related (weaker cues)":
                     # Show why a weak cue was delivered, not a claim of relevance.
                     matches = [r for r in item.get("reason", []) if r.startswith(("related:", "applicability:"))]

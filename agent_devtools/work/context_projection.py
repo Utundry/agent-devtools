@@ -275,8 +275,11 @@ def _score_record(
     reasons: list[str] = []
     matched = not bool(query or query_scopes or paths)
     kind = str(record.get("kind") or "")
-    score = float(_STAGE_KIND_WEIGHT.get(stage, {}).get(kind, 4))
-    reasons.append(f"stage:{stage}:{kind}+{int(score)}")
+    stage_weight = float(_STAGE_KIND_WEIGHT.get(stage, {}).get(kind, 4))
+    # The stage/type preference is a ranking adjustment, not admission.
+    # Keep the no-profile path byte-for-byte compatible.
+    score = stage_weight * .1 if lexical is not None else stage_weight
+    reasons.append(f"stage:{stage}:{kind}+{score:g}")
 
     ident = str(record.get("id") or "")
     if len(ident) >= 4 and re.search(r"(?<![\w.-])" + re.escape(ident) + r"(?![\w.-])", query, re.IGNORECASE):
@@ -309,8 +312,20 @@ def _score_record(
     source_goal_tokens = _lexical_terms(str(session.get("taskGoal") or ""))
     same_task = bool(task_id and source_task_id and source_task_id == task_id)
     cross_task = bool(task_id and source_task_id and source_task_id != task_id)
-    if overlap:
-        term_score = min(30, round(match.weight * 6, 2)) if match is not None else min(30, len(overlap) * 6)
+    if match is not None:
+        # Admission is established by independent evidence only; no source
+        # session goal, type bonus or accumulated split pieces can admit a row.
+        if match.admission != "rejected":
+            score += match.score
+            reasons.append("terms:" + ",".join(overlap[:5]) + f"+{match.score:g}")
+        if match.admission == "primary":
+            matched = True
+        if match.terms:
+            counts = match.explain()["channels"]
+            reasons.append("admission:" + match.admission + ":" + match.admission_reason +
+                           ";" + ",".join(f"{k}={v}" for k, v in counts.items()))
+    elif overlap:
+        term_score = min(30, len(overlap) * 6)
         score += term_score
         lexical_match = False
         if same_task:
@@ -328,21 +343,13 @@ def _score_record(
         query_address_terms = {word.casefold() for word in re.findall(r"[^\W_]+", query)} - _LEXICAL_STOP
         address_overlap = sorted(subject_terms & query_address_terms)
         address_match = bool(address_overlap and len(overlap) >= 3)
-        if lexical is not None:
-            goal_match = lexical.match(str(session.get("taskGoal") or ""))
-            subject_match = lexical.match(str(record.get("subject") or ""))
-            address_overlap = lexical.display_terms(subject_match)
-            address_match = (subject_match.meaningful and match.meaningful
-                             and (len(overlap) >= 2 or subject_match.exact > 0))
-            lexical_match = match.meaningful and (same_task or address_match or match.declared_alias or
-                            (len(overlap) >= 2 and (not cross_task or goal_match.meaningful or match.weight >= 2.0)))
         if address_match:
             lexical_match = True
             score += 12
             reasons.append("subject:corroborated:" + ",".join(address_overlap[:4]))
         if lexical_match:
             reasons.append("terms:" + ",".join(overlap[:5]) + f"+{term_score}")
-            if cross_task and (goal_match.meaningful if lexical else bool(query_tokens & source_goal_tokens)):
+            if cross_task and bool(query_tokens & source_goal_tokens):
                 reasons.append("cross-task-source-goal")
             matched = True
         else:
@@ -366,12 +373,10 @@ def _score_record(
         matched = True
 
     confidence = str(record.get("confidence") or "")
-    if confidence == "high":
-        score += 4
-        reasons.append("confidence:high+4")
-    elif confidence == "medium":
-        score += 2
-        reasons.append("confidence:medium+2")
+    if confidence in {"high", "medium"}:
+        value = (4 if confidence == "high" else 2) * (.1 if lexical is not None else 1)
+        score += value
+        reasons.append(f"confidence:{confidence}+{value:g}")
 
     return score, reasons, matched
 
@@ -384,6 +389,12 @@ def _possibly_related(
     lexical: LexicalCorpus | None = None,
 ) -> tuple[bool, list[str]]:
     """Return a bounded cross-task relevance hint without weakening primary selection."""
+    if lexical is not None:
+        match = lexical.record(record)
+        if match.admission != "related":
+            return False, []
+        return True, ["related:record:" + ",".join(lexical.display_terms(match)[:5]),
+                      "admission:related:" + match.admission_reason]
     query_tokens = _lexical_terms(query)
     if not (lexical.query if lexical else query_tokens):
         return False, []
@@ -402,12 +413,6 @@ def _possibly_related(
     record_overlap = sorted(query_tokens & _lexical_terms(record_text))
     related = (len(source_overlap) >= 2 or (bool(source_overlap) and bool(record_overlap))
                or len(record_overlap) >= 2)
-    if lexical is not None:
-        source_match = lexical.match(str(session.get("taskGoal") or ""))
-        record_match = lexical.record(record)
-        source_overlap, record_overlap = lexical.display_terms(source_match), lexical.display_terms(record_match)
-        # A previous goal alone is not reliable evidence of the content's relevance.
-        related = record_match.meaningful
     if not related:
         return False, []
     reasons = ["related:source-task-goal:" + ",".join(source_overlap[:5])] if source_overlap else []
@@ -1143,7 +1148,8 @@ def prepare_context(
     payload["knowledgeCoverage"] = coverage
     from .knowledge_maintenance import linkage_coverage
     linkage = linkage_coverage(eligible_records, prepared.mapping if (
-        prepared.mapping is not None and prepared.mapping.selection_mode != "shadow") else None)
+        prepared.mapping is not None and prepared.mapping.selection_mode != "shadow") else None,
+        focus_ids=[row["id"] for row in selected])
     payload["knowledgeLinkage"] = linkage
     facts = {"eligibleRecords": len(eligible_records), "primaryCandidates": len(candidates),
              "relatedCandidates": len(related_candidates), "budgetOmitted": budget_omitted,
@@ -1160,6 +1166,18 @@ def prepare_context(
             "budget" if budget_omitted else "selection-filtered")
     if lexical is not None:
         facts["lexicalAnalysis"] = lexical.diagnostics()
+        # Admission counts are lexical only; structural authority may admit a
+        # row independently. Retain bounded details outside the delivery budget.
+        facts["lexicalAnalysis"]["selectedEvidence"] = [
+            {"id": row["id"], **lexical.record({"id": row["id"]}).explain()}
+            for row in (selected + possibly_related)[:12]]
+        selected_ids = {row["id"] for row in selected + possibly_related}
+        facts["lexicalAnalysis"]["rejectedExamples"] = [
+            {"id": item["record"]["id"], **lexical.record(item["record"]).explain(),
+             "terms": lexical.display_terms(lexical.record(item["record"]))[:4]}
+            for item in sorted(scored_records, key=lambda x: (-x.get("lexicalWeight", 0), x["record"]["id"]))
+            if item["record"]["id"] not in selected_ids and
+               lexical.record(item["record"]).admission == "rejected" and lexical.record(item["record"]).terms][:4]
     elif language_error:
         facts["lexicalAnalysis"] = {"mode": "legacy-fallback", "error": language_error}
     elif re.search(r"[А-Яа-яЁё]", query) and any(re.search(r"[A-Za-z]", str(r.get("subject") or "")) for r in eligible_records):
@@ -1198,6 +1216,10 @@ def prepare_context(
             quality.append(f"CLASSIFICATION_GAP: task={task_class.state}, unknown eligible records={unknown}; not proof of irrelevance")
     if linkage["eligibleRecords"] and not linkage["linkedRecords"]:
         quality.append("KNOWLEDGE_LINKAGE_GAP: no eligible record has a supported source anchor or mapped component; improve links when using existing knowledge")
+    if linkage.get("selectedWithoutKnownLinks"):
+        ident = linkage["selectedWithoutKnownLinks"][0]
+        quality.append("Linkage opportunity: knowledge:" + ident +
+                       "; if used, link its canonical record to an implementation source you actually identify. No repository-wide classification needed.")
     if prepared.configured and (prepared.error or preference_error):
         quality.append("RETRIEVAL_CONFIGURATION: applicability unavailable; canonical fallback used")
     selected_by_id = {r["id"]: r for r in selected}

@@ -81,7 +81,8 @@ def _observe_path(root: Path, path: str, fragments: set[str], excluded: tuple[st
     return result, len(data)
 
 
-def linkage_coverage(records: list[dict], mapping, *, links: dict | None = None) -> dict:
+def linkage_coverage(records: list[dict], mapping, *, links: dict | None = None,
+                     focus_ids: list[str] | None = None) -> dict:
     """Counts known structural links, not a score of semantic completeness.
 
     Markdown physical location describes where a fact lives, not necessarily
@@ -89,6 +90,7 @@ def linkage_coverage(records: list[dict], mapping, *, links: dict | None = None)
     """
     by_id = {r['id']: r for r in records}
     anchored, classified, linked = 0, 0, 0
+    unlinked = set()
     for r in records:
         if links is not None:
             has_anchor = bool((links.get(r['id']) or {}).get('anchors'))
@@ -101,11 +103,16 @@ def linkage_coverage(records: list[dict], mapping, *, links: dict | None = None)
         anchored += int(has_anchor)
         classified += int(mapped)
         linked += int(has_anchor or mapped)
-    return {'eligibleRecords': len(records), 'withSupportedAnchors': anchored,
+        if not (has_anchor or mapped):
+            unlinked.add(r['id'])
+    result = {'eligibleRecords': len(records), 'withSupportedAnchors': anchored,
             'withMappedComponents': classified, 'linkedRecords': linked,
             'withoutKnownLinks': len(records)-linked,
             'componentMapping': 'available' if mapping is not None else 'unavailable',
             'semanticCoverage': 'not-inferred'}
+    if focus_ids is not None:
+        result['selectedWithoutKnownLinks'] = [ident for ident in focus_ids if ident in unlinked][:8]
+    return result
 
 
 def snapshot(root: Path, task: dict, git: dict | None = None, baseline: dict | None = None, *, records: list[dict] | None = None) -> dict:
