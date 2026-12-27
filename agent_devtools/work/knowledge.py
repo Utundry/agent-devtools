@@ -104,6 +104,13 @@ def validate_record(payload: Any) -> dict[str, Any]:
     confidence = None if confidence_raw in {None, ""} else str(confidence_raw).strip().lower()
     if confidence is not None and confidence not in _ALLOWED_CONFIDENCE:
         raise KnowledgeError("knowledge confidence must be low, medium or high")
+    if "cue" in payload:
+        cue = payload["cue"]
+        if (not isinstance(cue, dict) or set(cue) != {"when", "level"}
+                or cue.get("level") not in ("conditional", "advisory")
+                or not isinstance(cue.get("when"), list) or not 1 <= len(cue["when"]) <= 16
+                or not all(isinstance(t, str) and re.fullmatch(r"[a-z][a-z0-9_.-]{0,79}", t) for t in cue["when"])):
+            raise KnowledgeError("cue requires conditional/advisory level and 1-16 trigger identifiers")
     clean = dict(payload)
     clean.update({
         "id": record_id,

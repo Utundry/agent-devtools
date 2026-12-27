@@ -10,6 +10,19 @@ from .work.knowledge_compact import compact_cue
 
 # Stable names double as event identifiers. Full text is returned only on expansion.
 _RULES = {
+    "database": (
+        "Check the native migration chain and existing data before schema changes.",
+        "Locate the supported schema versions, migration runner, journal and release manifest. "
+        "Use the project's native upgrade path. Verify upgrades from supported baselines, "
+        "preservation of existing data, interrupted retries and a recovery plan before deployment."
+    ),
+    "project-initialize": (
+        "Ask before installing DevTools in another project.",
+        "Report the observed target and its missing runtime. Offer install and configure, install only, "
+        "defer, decline or suppress. State the affected files and checks. Record the actual choice with "
+        "cue decide. Only use the approved bootstrap within that scope. Verify installation before "
+        "marking applied. A stored decision is history and never grants new permission."
+    ),
     "alignment": (
         "Clarify material gaps before implementing.",
         'Resolve the Task Gap Resolution Gate before substantial work. `begin --goal ...` assumes no material gaps and '
@@ -194,26 +207,68 @@ def render(row: dict) -> str:
     return f"  {row['level']} · context expand {row['expandRef']} · {row['summary']}"
 
 
-def entry_cues(entry: dict, profile: str, guidance: dict) -> list[dict]:
-    """Route observed context without treating a word in the goal as a gate."""
+# Shared normalization and phrase aliases. Matching a cue never authorizes an action.
+_TERMS = {
+    "release": "release publish publishing релиз релиза релизов опубликуй опубликовать публикация выпусти архив сборка",
+    "deployment": "deployment deploy deployed deploying install разверни развернуть развертывание развёртывание установи установить выложи сервере",
+    "database.schema.change": "database migration migrations schema sql ddl миграция миграцию миграций миграции схема таблица таблицы таблицу бд mysql",
+    "docs": "doc docs documentation markdown документация документацию документации разметка разметке разметку задокументируй",
+    "config": "config configuration configure languageprofile env настрой настройки настройка подключи подключить конфигурация конфигурации",
+    "verification": "verification verify test testing проверь проверить проверки проверка тестирование протестируй убедись",
+    "knowledge": "knowledge supersede знания знаний",
+}
+
+
+def intents(text, paths=(), profile=None):
+    from .core.lexical import parse_profile
+    profile = profile or parse_profile({"primary": "ru", "languages": ["ru", "en"]})
+    terms = profile.features(text)
+    found = {name for name, words in _TERMS.items()
+             if any(terms.keys() & profile.features(word).keys() for word in words.split())}
+    # Multi-word aliases can name either side of an intent.
+    for phrase, group in (profile.aliases or {}).items():
+        if any(f.channel == "alias" and key.endswith(":" + group)
+               for key, features in terms.items() for f in features):
+            for name, words in _TERMS.items():
+                if any(profile.normalize(w) in phrase for w in words.split()):
+                    found.add(name)
+    if re.search(r"\.md\b", text, re.I):
+        found.add("docs")
+    for item in paths:
+        path = str(item.get("path", "") if isinstance(item, dict) else item).replace(chr(92), "/").lower()
+        base = path.split("/")[-1]
+        if base.endswith(".md"):
+            found.add("docs")
+        if base in ("agent-tools.json", "agent-check.policy.json") or base == ".env" or base.startswith(".env."):
+            found.add("config")
+        if base.endswith(".sql") or "migrations" in path.split("/") or base in ("schema.prisma", "migration.json"):
+            found.add("database.schema.change")
+        if base in ("release-deployment.json", "release-build.json", "build-release.php", "build_release.py"):
+            found.add("release")
+    return found
+
+
+def entry_cues(entry: dict, profile: str, guidance: dict, *, signals=None) -> list[dict]:
     task = entry.get("task") or {}
-    text = " ".join([task.get("goal") or "", *(task.get("scope") or [])]).casefold()
-    paths = (entry.get("brief") or {}).get("changedFiles") or []
-    hints = [h["id"] for h in guidance.get("hints", [])]
+    brief = entry.get("brief") or {}
+    if signals is None:
+        signals = intents(" ".join([task.get("goal") or "", *(task.get("scope") or [])]),
+                          brief.get("changedFiles") or (brief.get("git") or {}).get("changedFiles", []))
     names = []
     if not entry.get("alignmentReady"):
         names.append("alignment")
-    if task.get("blockers"):
+    if any("tool" in str(b).lower() for b in task.get("blockers") or []):
         names.append("failure")
-    if re.search(r"\b(release|deploy\w*|publish\w*|релиз\w*|опубликов\w*|публикац\w*|разв[её]рт\w*)\b", text):
+    if signals & {"release", "deployment"}:
         names.append("release")
-    if re.search(r"\b(docs?|documentation|markdown|документаци\w*|разметк\w*)\b|\.md\b", text) or any(
-            str(path).lower().endswith(".md") for path in paths):
+    if "database.schema.change" in signals:
+        names.append("database")
+    if "docs" in signals:
         names.append("docs")
-    if (re.search(r"\b(config|configuration|languageprofile|конфигураци\w*)\b", text)
-            or any(p in ("agent-tools.json", "agent-check.policy.json") for p in paths)
-            or any(i.startswith(("configuration.", "language.")) for i in hints)):
+    if "config" in signals or any(h["id"].startswith(("configuration.", "language.")) for h in guidance.get("hints", [])):
         names.append("config")
-    if profile != "development" or re.search(r"\b(verification|verify|проверки|тестирование)\b", text):
+    if profile != "development" or "verification" in signals:
         names.append("verification")
+    if "knowledge" in signals:
+        names.append("knowledge")
     return [cue(name) for name in names]

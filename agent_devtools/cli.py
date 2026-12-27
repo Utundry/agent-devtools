@@ -292,7 +292,8 @@ def parser() -> argparse.ArgumentParser:
     release_cli.configure_parser(release)
     context = sub.add_parser("context", help="local repository context/retrieval facade")
     context_cli.configure_parser(context)
-    from . import projects
+    from . import projects, cues
+    cues.configure(sub.add_parser("cue", help="inspect contextual rules and record project decisions"))
     projects.configure(sub.add_parser("projects", help="manage local project checkouts and snapshots"))
     begin = sub.add_parser("begin", help="canonical Agent Work Lifecycle entry: enter/resume work and immediately project durable context")
     work_cli.configure_begin_parser(begin)
@@ -529,6 +530,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
         return release_cli.main(discover_project_root(), args)
     if args.command == "context":
         return context_cli.main(discover_project_root(), args)
+    if args.command == "cue":
+        from . import cues
+        return cues.main(discover_project_root(), args)
     if args.command == "projects":
         from . import projects
         return projects.main(discover_project_root(), args)

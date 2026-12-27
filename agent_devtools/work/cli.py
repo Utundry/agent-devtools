@@ -15,7 +15,7 @@ from .checkpoint import CheckpointError, create_checkpoint, inspect_checkpoint, 
 from .state import TaskStateError, align_task, clear_task, complete_task, load_task_state, start_task, update_task, utc_now
 from .knowledge_inventory import project_records as load_knowledge_records
 from .knowledge import KnowledgeError, conflicts as knowledge_conflicts, effective_lifecycle_statuses, effective_statuses, explain as explain_knowledge, knowledge_status, promote as promote_knowledge, remember as remember_knowledge, set_lifecycle as set_knowledge_lifecycle, supersede as supersede_knowledge, validate_knowledge, soft_contradictions
-from ..instructions import cue as instruction_cue, entry_cues, render as render_instruction
+from ..instructions import cue as instruction_cue, render as render_instruction
 from .journal import SemanticJournalError, append_event, events_for_task, journal_status, possible_stale_cognition
 from .semantic_closeout import semantic_checkpoint, attest_representations
 from .verification import RESEARCH_CHECKS, VerificationError, latest_verification, record_external_verification, record_verification, verification_history, verification_record, verification_status, record_research_bundle, run_verification_command
@@ -973,6 +973,11 @@ def main_cognition(root: Path, args: argparse.Namespace) -> int:
         if args.cognition_command == "tool-failure":
             payload, state = _tool_failure_recovery(root, args)
             payload["instructionCues"] = [instruction_cue("failure")]
+            if payload["attempts"] >= payload["retryCeiling"]:
+                from .. import cues
+                payload["opportunities"] = cues.guidance_opportunities(root, {}, ["failure.repeated"])
+                if not args.json_output:
+                    cues.display(payload, rules=False)
             if not args.json_output:
                 print(render_instruction(payload["instructionCues"][0]))
             if args.json_output:
@@ -1324,9 +1329,13 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
             payload["configurationReview"] = guidance["bestPractices"]
         if guidance["hints"] or guidance["diagnostics"] or guidance["omitted"]:
             payload["guidance"] = guidance
-        payload["instructionCues"] = entry_cues(entry, current_profile.profile_id, guidance)
         linked = {ref.split(":")[1] for item in (projection or {}).get("knowledge", [])
                   for ref in item.get("references", []) if ref.startswith("project:")}
+        from .. import cues
+        routing = cues.scan(root, entry, current_profile.profile_id, guidance, linked=linked,
+                            include_rules=not args.no_context)
+        payload["instructionCues"] = routing.pop("instructionCues")
+        payload["cueReview"] = routing
         if linked - set(related):
             payload["undeclaredProjects"] = sorted(linked - set(related))
         if project:
@@ -1369,6 +1378,7 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
     if not args.json_output:
         for row in payload["instructionCues"]:
             print(render_instruction(row))
+        cues.display(payload["cueReview"])
         _render_guidance(payload.get("guidance"))
         receipt = payload["recovery"].get("receipt") or {}
         if transferred_history.get("status") == "not-included-legacy":
@@ -1598,6 +1608,10 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             payload = build_brief(root, mode="work", budget=args.budget,
                                   include_context=not args.no_context, before_root=args.before)
         elif args.work_command == "complete":
+            from .. import cues
+            routing = cues.dynamic(root)
+            if not args.json_output:
+                cues.display(routing)
             # Agent-facing review only. The reusable complete_work() retains
             # its original machine/semantic gate behavior for API callers.
             knowledge_review = getattr(args, "knowledge_review", None)
@@ -1685,6 +1699,10 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
                                knowledge_fingerprint=observed, review=knowledge_review,
                                verification_report=payload.get("latestVerification") if payload.get("verificationPerformed") else None)
             payload["instructionCues"] = [instruction_cue("completion")]
+            payload["cueReview"] = routing
+            payload["opportunities"] = cues.guidance_opportunities(root, guidance)
+            if not args.json_output:
+                cues.display(payload, rules=False)
             if (guidance.get("knowledgeMaintenance") or {}).get("candidateCount"):
                 payload["instructionCues"].append(instruction_cue("knowledge"))
             payload["knowledgeReviewObservation"] = guidance["knowledgeReviewObservation"]

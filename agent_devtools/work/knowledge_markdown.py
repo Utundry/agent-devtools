@@ -28,7 +28,7 @@ _DEFAULT_FIELDS = {'kind', 'subject', 'scope', 'status', 'lifecycleStatus'}
 _ARRAY_FIELDS = {'references', 'scope', 'supersedes', 'sourceRefs', 'evidenceRefs', 'anchors'}
 _STRING_FIELDS = {'id', 'kind', 'subject', 'status', 'lifecycleStatus', 'confidence',
                   'url', 'title', 'accessedAtUtc'}
-_METADATA_FIELDS = _STRING_FIELDS | _ARRAY_FIELDS | {'compactKnowledge', 'claims'}
+_METADATA_FIELDS = _STRING_FIELDS | _ARRAY_FIELDS | {'compactKnowledge', 'claims', 'cue'}
 
 
 @dataclass(frozen=True)

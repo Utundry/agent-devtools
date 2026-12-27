@@ -145,6 +145,10 @@ def command_plan(root: Path, args: argparse.Namespace) -> int:
 
 
 def command_run(root: Path, args: argparse.Namespace) -> int:
+    from .. import cues
+    review = cues.dynamic(root)
+    if not args.json_output:
+        cues.display(review)
     try:
         config, plan, fallback = _selection(root, args)
     except CheckConfigError as exc:
@@ -185,7 +189,7 @@ def command_run(root: Path, args: argparse.Namespace) -> int:
         return 2
     record_check_report(root, report)
     if args.json_output:
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+        print(json.dumps({**report, "cueReview": review}, ensure_ascii=False, indent=2))
     else:
         selected = [str(item.get("id")) for item in plan.selected]
         status = str(report.get("status") or "unknown").upper()

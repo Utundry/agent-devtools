@@ -1,0 +1,362 @@
+"""Non-blocking workflow observations. Decisions are private history, never grants."""
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timezone, date
+from pathlib import Path
+
+from . import projects, __version__
+from .core.io import atomic_json_write
+from .core.lexical import load_profile
+from .core.workspace import default_work_root
+from .instructions import entry_cues, intents, render
+from .work.projection_delta import fingerprint
+from .work.task_history import valid_id
+
+INIT = "project.devtools.initialize"
+ACTIONS = {
+    INIT: ("confirm", "Ask: install and configure, install only, defer, decline or suppress?"),
+    "project.update": ("confirm", "Ask before updating the observed older runtime."),
+    "knowledge.register": ("suggest", "Review marked Markdown outside the registered knowledge sources."),
+    "verification.coverage": ("suggest", "Review unclassified paths against the native checks."),
+    "failure.review": ("suggest", "Review repeated unresolved failures and capture a verified recovery rule."),
+    "instructions.shorten": ("suggest", "Review lengthy project instructions for conditional disclosure."),
+    "project.link": ("confirm", "Ask before adding a stable project link."),
+    "database.rule": ("suggest", "Consider documenting the existing schema migration contract."),
+    "knowledge.review": ("suggest", "Review affected knowledge before changing its status."),
+    "config.review": ("suggest", "Review observed configuration improvements."),
+    "project.checkout": ("manual", "Choose a checkout explicitly before inspecting this project."),
+    "project.inspect": ("automatic", "Read project context before edits. Check its local verification policy."),
+}
+DECISIONS = ("accepted", "applied", "deferred", "declined", "suppressed", "obsolete")
+EVENTS = ("offered", "expanded", "used", "irrelevant", "late")
+
+
+def _memory():
+    path = projects.home() / "opportunities-v1.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    if not isinstance(data, dict) or not all(isinstance(v, dict) for v in data.values()):
+        raise ValueError("invalid opportunity memory")
+    return path, data
+
+
+def decide(target, action, decision, *, choice=None, reconsider=None, confirmed=False):
+    if not projects.ID.fullmatch(target) or action not in ACTIONS or decision not in DECISIONS:
+        raise ValueError("unknown target, opportunity or decision")
+    if decision in ("accepted", "declined", "suppressed") and not confirmed:
+        raise ValueError("record the actual user response with --user-confirmed")
+    if choice is not None and (action != INIT or decision != "accepted"):
+        raise ValueError("--choice only applies to agreed initialization")
+    if reconsider and (decision != "deferred" or date.fromisoformat(reconsider) <= datetime.now(timezone.utc).date()):
+        raise ValueError("--reconsider requires a future UTC date and deferred")
+    if decision == "accepted" and action == INIT and choice not in ("install", "configure"):
+        raise ValueError("specify --choice install or configure")
+    key = target + "/" + action
+    with projects.locked():
+        path, data = _memory()
+        previous = data.get(key, {})
+        if decision == "applied" and previous.get("decision") != "accepted":
+            raise ValueError("record acceptance before reporting application")
+        row = dict(target=target, opportunity=action, decision=decision,
+                   choice=previous.get("choice") if decision == "applied" else choice,
+                   reconsider=reconsider, recordedAt=datetime.now(timezone.utc).isoformat())
+        data[key] = row
+        atomic_json_write(path, data)
+    return row
+
+
+def _older(path):
+    version_file = path / "devtools/agent/agent_devtools/__init__.py"
+    if not version_file.is_file() or version_file.is_symlink() or version_file.stat().st_size > 8192:
+        return None
+    match = re.search(r'^__version__ = "(\d+\.\d+\.\d+)"$', version_file.read_text(encoding="utf-8"), re.M)
+    if match and tuple(map(int, match[1].split("."))) < tuple(map(int, __version__.split("."))):
+        return match[1]
+    return None
+
+
+def _inspect(path, target):
+    if not path.is_dir() or not projects.ID.fullmatch(target):
+        raise ValueError("expected an existing checkout and stable project id")
+    identity, _ = projects.config(path)
+    if identity and identity != target:
+        raise ValueError("checkout projectId mismatch")
+    runtime = (path / "devtools/agent/agent.py").is_file() or (
+        (path / "agent.py").is_file() and (path / "agent_devtools/cli.py").is_file())
+    markers = [name for name in (".git", "agent-tools.json", "AGENTS.md", "composer.json",
+                                  "backend/composer.json", "package.json", "frontend/package.json",
+                                  "pyproject.toml", "backend/database/migrations", "docs", "tests")
+               if (path / name).exists()]
+    if not markers and not runtime:
+        raise ValueError("no project markers at checkout")
+    return {"target": target, "runtime": runtime, "observed": markers, "olderVersion": _older(path)}
+
+
+def opportunities(root, signals, guidance, linked=(), explicit=None, local_only=False):
+    project, relations = projects.config(root)
+    candidates, observations = [], []
+    if explicit:
+        target, path = explicit
+        observations.append(_inspect(path, target))
+    elif relations and not local_only:
+        registry = projects.registry()
+        for target in sorted(relations):
+            info = projects.describe(target, registry.get(target, {}))
+            if info["status"] == "available":
+                observations.append(_inspect(Path(info["checkouts"][0]["path"]), target))
+            elif info["status"] in ("ambiguous", "explicit-only"):
+                candidates.append((target, "project.checkout", info["status"]))
+    for obs in observations:
+        target = obs["target"]
+        if not obs["runtime"]:
+            candidates.append((target, INIT, "runtime missing"))
+        elif obs["olderVersion"]:
+            candidates.append((target, "project.update", obs["olderVersion"]+" -> "+__version__))
+        elif explicit:
+            candidates.append((target, "project.inspect", "runtime present"))
+        if obs["runtime"] and target != project and target not in relations:
+            candidates.append((target, "project.link", "undeclared checkout"))
+    for target in sorted(set(linked) - set(relations)):
+        if projects.ID.fullmatch(target) and target != project:
+            candidates.append((target, "project.link", "undeclared knowledge reference"))
+    if project:
+        if "docs" in signals:
+            from .work.knowledge_inventory import project_inventory
+            inv = project_inventory(root, audit_registration=True)
+            if inv and any(d["code"] == "unregistered-markdown" for d in inv.diagnostics):
+                candidates.append((project, "knowledge.register", "unregistered marker"))
+            guide = root / "AGENTS.md"
+            if guide.is_file() and guide.stat().st_size > 12000:
+                candidates.append((project, "instructions.shorten", "AGENTS.md over 12 KB"))
+        if "failure.repeated" in signals:
+            candidates.append((project, "failure.review", "retry limit reached"))
+        if any(h["id"] == "configuration.unknown-paths" for h in guidance.get("hints", [])):
+            candidates.append((project, "verification.coverage", "unknown paths"))
+        if "database.schema.change" in signals and (root / "backend/database/migrations").is_dir():
+            candidates.append((project, "database.rule", "existing migrations"))
+        if (guidance.get("knowledgeMaintenance") or {}).get("candidateCount"):
+            candidates.append((project, "knowledge.review", "affected records"))
+        if any(h["id"].startswith("configuration.") for h in guidance.get("hints", [])):
+            candidates.append((project, "config.review", "configuration guidance"))
+    result = []
+    memory = _memory()[1] if candidates else {}
+    for target, action, reason in candidates:
+        prior = memory.get(target + "/" + action, {})
+        if prior.get("decision") == "deferred" and prior.get("reconsider"):
+            if date.fromisoformat(prior["reconsider"]) <= datetime.now(timezone.utc).date():
+                prior = {}
+        if prior and action != "project.checkout":
+            continue
+        level, message = ACTIONS[action]
+        result.append(dict(target=target, opportunity=action, level=level, reason=reason,
+                           summary=message, **({"expandRef": "instruction:project-initialize"} if action == INIT else {})))
+    return {"opportunities": result[:4], "projectsObserved": observations, "omittedOpportunities": max(0, len(result)-4)}
+
+
+def _history(root, task):
+    key = (task or {}).get("taskId")
+    if not valid_id(key):
+        return None, {}
+    path = default_work_root(root) / "cue-history-v1.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    if not isinstance(data, dict):
+        raise ValueError("invalid cue history")
+    if data.get("taskId") != key:
+        data = {"taskId": key, "events": {}}
+    if not isinstance(data.get("events"), dict) or not all(isinstance(row, dict) for row in data["events"].values()):
+        raise ValueError("invalid cue event history")
+    return path, data
+
+
+def event(root, reference, kind, task=None):
+    from .work.state import load_task_state
+    path, data = _history(root, task or load_task_state(root))
+    if (not path or kind not in EVENTS or
+            not re.fullmatch(r"(?:instruction|knowledge):[A-Za-z0-9._-]{1,128}(?:@[a-f0-9]{64})?", reference)):
+        raise ValueError("expected active task and cue reference")
+    rows = data["events"]
+    if reference not in rows and len(rows) >= 256:
+        return
+    row = rows.setdefault(reference, {})
+    row[kind] = row.get(kind, 0) + 1
+    atomic_json_write(path, data)
+
+
+def expanded(root, payload):
+    try:
+        record = payload["record"]
+        if payload.get("format") == "agent-devtools-instruction":
+            event(root, payload["reference"], "expanded")
+        elif record.get("cue") and "origin" not in payload:
+            event(root, "knowledge:" + record["id"] + "@" + fingerprint(record), "expanded")
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError):
+        pass  # Telemetry cannot prevent reading a rule.
+
+
+def _rules(root, signals):
+    from .work.knowledge_inventory import require_project_inventory, read_inventory
+    from .work.knowledge import effective_lifecycle_statuses, effective_statuses
+    inv = require_project_inventory(root) or read_inventory(root)
+    if not inv.validation["ok"]:
+        raise ValueError("invalid knowledge inventory")
+    records = list(inv.records)
+    lifecycle, status = effective_lifecycle_statuses(records), effective_statuses(records)
+    for record in records:
+        meta, key = record.get("cue"), record["id"]
+        if not meta or lifecycle[key] != "active" or status[key] != "active" or not valid_id(key):
+            continue
+        if signals.intersection(meta["when"]):
+            ref = "knowledge:" + key
+            yield dict(level=meta["level"], expandRef=ref, revisionRef=ref+"@"+fingerprint(record),
+                       summary="Review the project rule before this action.", source="project")
+
+
+def scan(root, entry, profile, guidance, *, extra=(), linked=(), explicit=None, include_rules=True, repeat=False):
+    task = entry.get("task") or {}
+    brief = entry.get("brief") or {}
+    paths = brief.get("changedFiles") or (brief.get("git") or {}).get("changedFiles", [])
+    language, diagnostic = load_profile(root)
+    signals = intents(" ".join([task.get("goal") or "", *(task.get("scope") or [])]), paths, language)
+    signals.update(extra)
+    rows = entry_cues(entry, profile, guidance, signals=signals)
+    data = {"signals": sorted(signals), "instructionCues": rows, "diagnostics": []}
+    if diagnostic:
+        data["diagnostics"].append("Language profile unavailable. Using built-in terms.")
+    try:
+        if include_rules and signals:
+            rules = sorted(_rules(root, signals), key=lambda r: (r["level"] != "conditional", r["expandRef"]))
+            rows.extend(rules)
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
+        data["diagnostics"].append(str(exc))
+    try:
+        data.update(opportunities(root, signals, guidance, linked, explicit))
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
+        if explicit:
+            raise
+        data["diagnostics"].append(str(exc))
+    try:
+        path, history = _history(root, task)
+        if not repeat:
+            rows[:] = [r for r in rows if not history.get("events", {}).get(r["revisionRef"], {}).get("expanded")]
+        count = sum(r.get("source") == "project" for r in rows)
+        if count > 5:
+            data["omittedRules"] = count-5
+            del rows[-(count-5):]
+        if path and rows:
+            for row in rows:
+                events = history["events"]
+                ref = row["revisionRef"]
+                if ref in events or len(events) < 256:
+                    counts = events.setdefault(ref, {})
+                    counts["offered"] = counts.get("offered", 0) + 1
+            atomic_json_write(path, history)
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
+        data["diagnostics"].append(str(exc))
+    return data
+
+
+def display(data, *, rules=True):
+    if rules:
+        for row in data.get("instructionCues", []):
+            print(render(row))
+    for row in data.get("opportunities", []):
+        print(f"  {row['level']} · {row['target']} · {row['opportunity']} · {row['reason']} · {row['summary']}")
+        if row.get("expandRef"):
+            print("  context expand", row["expandRef"])
+    for key in ("omittedRules", "omittedOpportunities"):
+        if data.get(key):
+            print(f"  {key}: {data[key]}")
+    for msg in data.get("diagnostics", []):
+        print("  cue diagnostic:", msg)
+
+
+def current(root, **kwargs):
+    from .work.state import load_task_state
+    from .work.brief import git_state
+    from .profiles import load_profile
+    task = dict(load_task_state(root) or {})
+    if kwargs.get("goal"):
+        task["goal"] = kwargs["goal"]
+    entry = {"task": task, "alignmentReady": True, "brief": git_state(root)}
+    entry["brief"]["changedFiles"].extend(kwargs.get("paths") or [])
+    return scan(root, entry, load_profile(root).profile_id, {}, extra=kwargs.get("extra", ()),
+                explicit=kwargs.get("explicit"), repeat=kwargs.get("repeat", False))
+
+
+def configure(parser):
+    commands = parser.add_subparsers(dest="cue_command", required=True)
+    view = commands.add_parser("scan", help="reassess goal, files and project opportunities")
+    view.add_argument("--goal")
+    view.add_argument("--path", action="append", default=[])
+    view.add_argument("--trigger", action="append", default=[])
+    view.add_argument("--project", nargs=2, metavar=("ID", "PATH"))
+    view.add_argument("--repeat", action="store_true")
+    pick = commands.add_parser("decide", help="record a response, never execute a change")
+    pick.add_argument("target")
+    pick.add_argument("opportunity", choices=ACTIONS)
+    pick.add_argument("decision", choices=DECISIONS)
+    pick.add_argument("--choice", choices=("install", "configure"))
+    pick.add_argument("--user-confirmed", action="store_true")
+    pick.add_argument("--reconsider")
+    feedback = commands.add_parser("feedback")
+    feedback.add_argument("reference")
+    feedback.add_argument("outcome", choices=("used", "irrelevant", "late"))
+    for p in (view, pick, feedback, commands.add_parser("report")):
+        p.add_argument("--json", action="store_true", dest="json_output")
+
+
+def main(root, args):
+    from .work.state import load_task_state
+    try:
+        if args.cue_command == "scan":
+            target = (args.project[0], Path(args.project[1]).resolve()) if args.project else None
+            result = current(root, explicit=target, paths=args.path, goal=args.goal, extra=args.trigger, repeat=args.repeat)
+            if not args.json_output:
+                print("signals:", ", ".join(result["signals"]) or "none")
+                display(result)
+                return 0
+        elif args.cue_command == "decide":
+            result = decide(args.target, args.opportunity, args.decision, choice=args.choice,
+                            confirmed=args.user_confirmed, reconsider=args.reconsider)
+        elif args.cue_command == "feedback":
+            ref = args.reference
+            if "@" not in ref:
+                matches = [r for r in _history(root, load_task_state(root))[1].get("events", {})
+                           if r.startswith(ref+"@")]
+                if len(matches) > 1:
+                    raise ValueError("specify the revision from cue report")
+                if matches:
+                    ref = matches[0]
+            event(root, ref, args.outcome)
+            result = {"recorded": args.outcome}
+        else:
+            result = {"history": _history(root, load_task_state(root))[1], "decisions": _memory()[1]}
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+        print("agent cue:", exc)
+        return 2
+
+
+def guidance_opportunities(root, guidance, signals=()):
+    try:
+        # Only the current project's observed facts belong to this stage.
+        project = projects.config(root)[0]
+        if not project:
+            return []
+        rows = opportunities(root, set(signals), guidance, local_only=True)
+        return rows["opportunities"]
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+        return []
+
+
+def dynamic(root):
+    try:
+        from .work.state import load_task_state
+        task = load_task_state(root)
+        if not task or task.get("status") == "completed":
+            return {}
+        return current(root)
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+        return {"diagnostics": [str(exc)]}

@@ -396,6 +396,8 @@ def main(root: Path, args: argparse.Namespace) -> int:
                 raise ContextProjectionError("--checkout requires a project reference")
             else:
                 payload = expand_context(root, args.reference)
+                from ..cues import expanded
+                expanded(root, payload)
             if args.json_output:
                 print(json.dumps(payload, ensure_ascii=False, indent=2))
             else:

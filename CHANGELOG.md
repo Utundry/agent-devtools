@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Route workflow and project cues by intent and changed paths. Record consent for project improvements and track feedback separately from delivery.
+
 - Shorten the managed AGENTS.md workflow and expose detailed rules through versioned instruction cues.
 
 
