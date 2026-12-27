@@ -6,6 +6,7 @@ local, disposable and never a source of project policy or semantic truth.
 from __future__ import annotations
 
 import json
+from agent_devtools.core.config_view import config_text
 from pathlib import Path
 from typing import Any
 
@@ -68,7 +69,7 @@ def _settings(root: Path) -> tuple[dict, list[str]]:
     rules = {key: {**rule, 'enabled': True} for key, rule in RULES.items()}
     try:
         path = root / 'agent-tools.json'
-        raw = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+        raw = json.loads(config_text(path, encoding='utf-8')) if path.is_file() else {}
         cfg = raw.get('guidance', {})
         if not isinstance(cfg, dict) or set(cfg) - {'overrides', 'rules'}:
             raise ValueError('guidance permits overrides and rules only')

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from agent_devtools.core.config_view import config_text
 from pathlib import Path
 
 
@@ -17,7 +18,7 @@ def load_verbosity(root: Path) -> str:
     """
     path = root.resolve() / "agent-tools.json"
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(config_text(path, encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return VERBOSITY_COMPACT
     if not isinstance(raw, dict):

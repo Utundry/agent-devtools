@@ -196,6 +196,10 @@ def command_run(root: Path, args: argparse.Namespace) -> int:
             item = (report.get("checks") or {}).get(suite) or {}
             cache = ((item.get("cache") or {}).get("status"))
             suffix = " · reuse=task PASS" if item.get("taskReuse") else f" · cache={cache}" if cache else ""
+            if item.get("crossTaskReuse"):
+                suffix = " · reuse=previous task PASS"
+            if item.get("taskReuseDiagnostic", {}).get("reason") == "cross-task-policy-disabled-same-key":
+                suffix += " · repeated key: review reuseAcrossTasksSeconds for deterministic suites only"
             print(f"  {suite}: {item.get('status', 'not-run')}{suffix}")
         disabled = [suite for suite in selected if (report.get("checks", {}).get(suite) or {}).get("taskReuseDiagnostic", {}).get("reason") == "policy-disabled-same-key"]
         if disabled:

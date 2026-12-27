@@ -131,6 +131,67 @@ def reusable_task_suite(root: Path, prior: tuple[dict, dict] | None, binding: di
         return None
 
 
+def previous_pass(root, binding):
+    """Consider only the latest check, never jump over a failure."""
+    if not binding.get("taskId") or binding.get("configPath") != "agent-tools.json":
+        return None
+    records = load_verification(root)["records"]
+    for record in reversed(records):
+        if record.get("status") != "pass":
+            return None
+        if record.get("label") != "check":
+            continue
+        if record.get("verificationKind") != "machine-check":
+            return None
+        try:
+            origin = {"report": record["evidence"][0], "reportSha256": record["reportSha256"]}
+            path = (root / origin["report"]).resolve()
+            path.relative_to(root.resolve())
+            if sha256_file(path) != origin["reportSha256"]:
+                return None
+            report = json.loads(path.read_text(encoding="utf-8"))
+            prior = report["verificationBinding"]
+            if (not prior["taskId"] or prior["taskId"] == binding["taskId"]
+                    or report["mode"] != "check-affected" or report["status"] != "pass"
+                    or any(prior[k] != binding[k] for k in ("engineFingerprint", "configFingerprint", "configPath", "version"))):
+                return None
+            return report, dict(origin, taskId=prior["taskId"])
+        except (OSError, ValueError, KeyError, TypeError, IndexError):
+            return None
+    return None
+
+
+def cross_suite(root, prior, binding, plan, spec, suite, key):
+    """Validate the physical source even when the most recent report reused it."""
+    if not prior or not spec.reuse_across_tasks_seconds:
+        return None
+    report, origin = prior
+    try:
+        if report["verificationBinding"]["suites"].get(suite) != key:
+            return None
+        previous = report["checks"][suite]
+        if previous.get("crossTaskReuse"):
+            origin = previous["crossTaskReuse"]
+            report = _bound_task_report(root, origin["report"], origin["reportSha256"],
+                                        dict(binding, taskId=origin["taskId"]), "")
+            if not report or report["mode"] != "check-affected":
+                return None
+        groups = {item["id"] for item in report["selection"].get("selectedApplicationGroups", [])}
+        if any(group["id"] not in groups for group in plan.selected_application_groups):
+            return None
+        row = _physical_task_suite(report, suite, key)
+        if not row or not cached_outputs_match(root, spec.outputs, row["result"]):
+            return None
+        now = datetime.now(timezone.utc)
+        start = datetime.fromisoformat(row["startedAtUtc"].replace("Z", "+00:00"))
+        end = datetime.fromisoformat(report["completedAtUtc"].replace("Z", "+00:00"))
+        if not start <= end <= now or (now - start).total_seconds() >= spec.reuse_across_tasks_seconds:
+            return None
+        return row["result"], origin
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
 def validated_check_report(root: Path, state: dict[str, Any], *, allow_previous: bool = False) -> dict[str, Any]:
     """Validate report integrity, coverage and inputs without executing commands."""
     from .runner import _file_set_paths
@@ -210,6 +271,15 @@ def validated_check_report(root: Path, state: dict[str, Any], *, allow_previous:
                     paths = sorted((changed or set()) | set(state.get("changedFiles", [])))
                     detail = ". Changed paths: " + ", ".join(paths[:5]) if paths else ""
                     raise TaskStateError(f"inputs, environment or execution changed for {suite}" + detail)
+            if "crossTaskReuse" in row:
+                origin = row["crossTaskReuse"]
+                source = _bound_task_report(root, origin["report"], origin["reportSha256"],
+                                            dict(binding, taskId=origin["taskId"]), "")
+                match = cross_suite(root, (source, origin) if source else None, binding, plan,
+                                    spec, suite, binding["suites"].get(suite))
+                if not match or match != (result, origin):
+                    stale.append(suite + " (previous task provenance or TTL)")
+                    continue
             if "taskReuse" in row:
                 origin_row = _task_reuse_origin(root, row["taskReuse"], binding,
                     state.get("startedAtUtc", ""), suite, binding["suites"].get(suite))

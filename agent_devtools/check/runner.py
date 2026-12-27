@@ -15,7 +15,7 @@ from agent_devtools.core.provenance import seal_origins, origin_status
 from agent_devtools.core.process import ManagedProcessRunner
 from agent_devtools.core.workspace import RunWorkspace, WorkspaceError, default_work_root, utc_now
 
-from .freshness import begin_binding, latest_task_pass, reusable_task_suite
+from .freshness import begin_binding, latest_task_pass, reusable_task_suite, previous_pass, cross_suite
 from .adapters import evaluate_suite_result
 from .cache import StageCache, matching_input_hashes
 from .config import CheckConfig, FileSetSpec, SuiteCommand
@@ -315,6 +315,10 @@ def run_plan(
     workspace.report["verificationBinding"] = begin_binding(root, config)
     prior_task_pass = (latest_task_pass(root, workspace.report["verificationBinding"])
                        if reuse_within_task and cache_enabled and not resume else None)
+    previous = None
+    if (reuse_within_task and cache_enabled and not resume and plan.profile == "affected"
+            and not prior_task_pass and any(not c.cache and not c.chunks for c in config.commands.values())):
+        previous = previous_pass(root, workspace.report["verificationBinding"])
     workspace.report["selection"] = plan.to_dict()
     workspace.report["resumable"] = True
     workspace.report["resumeRequested"] = bool(resume)
@@ -381,6 +385,21 @@ def run_plan(
                     "taskReuse": origin, "resultAdapter": spec.adapter.kind, "result": result,
                 })
                 continue
+            if previous:
+                match = cross_suite(root, previous, workspace.report["verificationBinding"], plan, spec, suite, cache_key)
+                if match:
+                    result, origin = match
+                    workspace.stage_finished(suite, {
+                        "status": "pass", "durationSeconds": 0.0, "cache": {"status": "bypass", "key": None},
+                        "crossTaskReuse": origin, "resultAdapter": spec.adapter.kind, "result": result,
+                        "taskReuseDiagnostic": {"reason": "reused-previous-task"},
+                    })
+                    continue
+                old = previous[0]["checks"].get(suite, {})
+                if (not spec.reuse_across_tasks_seconds and not spec.cache and not spec.chunks
+                        and input_hashes and old.get("status") == "pass"
+                        and previous[0]["verificationBinding"]["suites"].get(suite) == cache_key):
+                    row["taskReuseDiagnostic"] = {"reason": "cross-task-policy-disabled-same-key"}
             cached = cache.probe(cache_key, suite) if cache_enabled and spec.cache else None
             if cached is not None and origin_status(root, cached).get("integrityMismatch"):
                 cached = None

@@ -277,12 +277,12 @@ def complete_work(
         _check_knowledge(knowledge)
 
     if no_change:
-        from .state import clean_head
+        from .read_only import project_boundary
         from .verification import _load
         if adaptive or resume or no_cache or not run_verification or profile.verification_mode != "check":
             raise TaskStateError("--no-change requires development completion without explicit verification flags")
-        if not state.get("cleanStartHead") or state.get("changedFiles") or clean_head(root) != state["cleanStartHead"]:
-            raise TaskStateError("clean unchanged Git baseline unavailable; retry work complete without --no-change")
+        if not state.get("readOnlyBoundary") or state.get("changedFiles") or project_boundary(root) != state["readOnlyBoundary"]:
+            raise TaskStateError("unchanged project baseline unavailable; retry work complete without --no-change")
         records = _load(root)["records"]
         check = next((r for r in reversed(records) if r.get("label") == "check"), None)
         if (check and check.get("status") != "pass") or any(
@@ -290,7 +290,7 @@ def complete_work(
             raise TaskStateError("unsuccessful verification; retry work complete without --no-change")
         latest = None
         verification_action = "no-change"
-        verification_reason = "Clean Git tree at both boundaries, same HEAD. No suite PASS claimed"
+        verification_reason = "Project snapshot unchanged. No suite PASS claimed"
     elif profile.verification_mode == "check":
         latest = executed if _executed_verification_covers_affected(executed) else None
         if latest is not None:
@@ -330,6 +330,11 @@ def complete_work(
                 latest = validated_check_report(root, state)
                 reused_suites = [suite for suite, row in latest.get("checks", {}).items()
                                  if row.get("taskReuse")]
+                previous_suites = [suite for suite, row in latest.get("checks", {}).items()
+                                   if row.get("crossTaskReuse")]
+                if previous_suites:
+                    verification_action = "affected-with-cross-task-reuse"
+                    verification_reason += "; previous task PASS for " + ", ".join(previous_suites)
                 if reused_suites:
                     verification_action = "affected-with-task-reuse"
                     verification_reason += "; reused current task PASS for " + ", ".join(reused_suites)
@@ -361,14 +366,16 @@ def complete_work(
         rows = (latest or {}).get("checks", {})
         decision["executedSuites"] = [
             name for name, row in rows.items()
-            if verification_performed and not row.get("taskReuse")
+            if verification_performed and not row.get("taskReuse") and not row.get("crossTaskReuse")
             and row.get("cache", {}).get("status") in ("miss", "bypass")]
         if latest:
             decision["sourceTaskId"] = latest.get("verificationBinding", {}).get("taskId")
             decision["sourceReport"] = latest.get("runDirectory")
             decision["coveredSuites"] = sorted(rows)
-        if no_change and clean_head(root) != state["cleanStartHead"]:
-            raise TaskStateError("Git tree changed during closeout; retry without --no-change")
+            decision["previousSuiteSources"] = {name: row["crossTaskReuse"] for name, row in rows.items()
+                                                if row.get("crossTaskReuse")}
+        if no_change and project_boundary(root) != state["readOnlyBoundary"]:
+            raise TaskStateError("Project changed during closeout; retry without --no-change")
     task = complete_task(root, summary=summary, verification_decision=decision)
     return {
         "format": "agent-devtools-work-complete",

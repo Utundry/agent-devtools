@@ -99,6 +99,7 @@
         "agent_devtools/work/source_snapshot.py",
         "agent_devtools/work/sources.py",
         "agent_devtools/work/state.py",
+        "agent_devtools/work/read_only.py",
         "agent_devtools/work/task_history.py",
         "agent_devtools/work/history_transfer.py"
       ],

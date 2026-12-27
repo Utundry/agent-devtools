@@ -10,6 +10,7 @@ import sys
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from agent_devtools.core.config_view import config_text
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -30,7 +31,7 @@ def parse_reference(value):
 
 def config(root):
     path = root / "agent-tools.json"
-    data = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    data = json.loads(config_text(path, encoding="utf-8-sig")) if path.exists() else {}
     if not isinstance(data, dict):
         raise ValueError("invalid agent-tools.json")
     project = data.get("projectId")

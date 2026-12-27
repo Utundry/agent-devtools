@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from functools import cached_property
 import json
 import math
+from agent_devtools.core.config_view import config_text
 from pathlib import Path
 import re
 import unicodedata
@@ -283,7 +284,7 @@ def load_profile(root: Path) -> tuple[LanguageProfile | None, str | None]:
     if not path.is_file():
         return None, None
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(config_text(path, encoding="utf-8"))
         if not isinstance(raw, dict) or "languageProfile" not in raw:
             return None, None
         return parse_profile(raw["languageProfile"]), None

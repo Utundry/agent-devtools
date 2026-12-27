@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from agent_devtools.core.config_view import config_text
 from pathlib import Path
 from typing import Any
 
@@ -162,7 +163,7 @@ def load_check_config(root: Path, config_path: Path | None = None) -> CheckConfi
         path = config_path if config_path.is_absolute() else (root / config_path)
         path = path.resolve()
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(config_text(path, encoding="utf-8"))
     except FileNotFoundError as exc:
         raise CheckConfigError(f"Agent DevTools config not found: {path}") from exc
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:

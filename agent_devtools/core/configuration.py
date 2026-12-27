@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import json
+from agent_devtools.core.config_view import config_text
 from pathlib import Path
 import re
 from typing import Any
@@ -30,7 +31,7 @@ def read_config(root: Path) -> dict:
     if not path.exists():
         return {}
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(config_text(path, encoding="utf-8"))
     except (OSError, ValueError, UnicodeError) as exc:
         raise ConfigurationError("cannot read project configuration") from exc
     if not isinstance(raw, dict):
@@ -90,7 +91,7 @@ def _document(root: Path, config: dict, file: str, replacements: dict | None = N
     if replacements is not None and file in replacements:
         return replacements[file]
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(config_text(path, encoding="utf-8"))
     except (OSError, ValueError, UnicodeError) as exc:
         raise ConfigurationError("locked policy is missing or unreadable") from exc
 

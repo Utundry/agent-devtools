@@ -8,6 +8,7 @@ import json
 import os
 import tempfile
 from datetime import datetime, timezone
+from agent_devtools.core.config_view import config_text
 from pathlib import Path
 from typing import Any
 
@@ -124,7 +125,7 @@ class ShadowState:
     @classmethod
     def load(cls, path: Path) -> ShadowState:
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw = json.loads(config_text(path, encoding="utf-8"))
             if not isinstance(raw, dict) or type(raw.get("version")) is not int or raw["version"] != STATE_VERSION:
                 raise ValueError("unknown shadow state version")
             history = raw.get("history")

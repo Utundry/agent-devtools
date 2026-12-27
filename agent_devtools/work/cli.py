@@ -1205,7 +1205,8 @@ def _render_begin_knowledge(projection: dict) -> None:
 
 def main_begin(root: Path, args: argparse.Namespace) -> int:
     from .knowledge_inventory import begin_inventory_view
-    with begin_inventory_view():
+    from ..core.config_view import config_view
+    with config_view(), begin_inventory_view():
         return _main_begin(root, args)
 
 
@@ -1319,6 +1320,10 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
             payload["configurationReview"] = guidance["bestPractices"]
         if guidance["hints"] or guidance["diagnostics"] or guidance["omitted"]:
             payload["guidance"] = guidance
+        linked = {ref.split(":")[1] for item in (projection or {}).get("knowledge", [])
+                  for ref in item.get("references", []) if ref.startswith("project:")}
+        if linked - set(related):
+            payload["undeclaredProjects"] = sorted(linked - set(related))
         if project:
             payload["projects"] = projects.on_begin(root, project, related)
         if recovered_context is not None:
@@ -1377,6 +1382,8 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
             print(f"  recovery: unavailable ({receipt.get('reason')}); do not assume context is complete")
         if recovered_context is not None:
             print(json.dumps(recovered_context, ensure_ascii=False, separators=(",", ":")))
+    if not args.json_output and payload.get("undeclaredProjects"):
+        print("  Review projectId and relatedProjects for references to: " + ", ".join(payload["undeclaredProjects"]))
     if project and not args.json_output:
         info = payload["projects"]
         if "warning" in info:
@@ -1447,7 +1454,7 @@ def configure_work_parser(parser: argparse.ArgumentParser) -> None:
                           help="user-visible acceptance outcome; pending for untested/delegated scenarios (required)")
     complete.add_argument("--review-note", default="",
                           help="specific evidence, reason or delegated-test reference (required)")
-    complete.add_argument("--no-change", action="store_true", help="close a read-only task with unchanged clean Git HEAD and no suite PASS claim")
+    complete.add_argument("--no-change", action="store_true", help="close a read-only task with unchanged project snapshot and no suite PASS claim")
     complete.add_argument("--no-cache", action="store_true", help="force selected checks to execute even when current PASS exists")
     complete.add_argument("--resume", action="store_true", help="resume compatible development verification chunks")
     complete.add_argument("--verify", action="store_true", help="execute the command after `--` before adaptive completion")
@@ -1505,8 +1512,10 @@ def _work_report(root: Path) -> dict:
         raise TaskStateError("no task state exists; use begin --goal to start work")
     task_id = str(state.get("taskId") or "")
     from .guidance import status as guidance_status
+    from .verification import external_task_evidence
     return {
         "format": "agent-devtools-work-report",
+        "externalEvidence": external_task_evidence(root, task_id),
         "formatVersion": 1,
         "taskId": task_id,
         "goal": state.get("goal"),
@@ -1710,6 +1719,9 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             )
             for kind, value in semantic_history:
                 print(f"  [unscoped {kind}] {value}")
+        for evidence in payload.get("externalEvidence", []):
+            artifacts = ", ".join(f"{r['path']} ({r['status']})" for r in evidence["artifacts"])
+            print(f"External attestation: {evidence['tool']} · {evidence['label']} · {evidence['status']} {artifacts}")
         decision = payload.get("completionVerification") or {}
         if decision:
             print(f"Closeout: {decision['action']} · {decision['reason']}")

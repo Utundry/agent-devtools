@@ -657,3 +657,14 @@ def record_check_report(root: Path, report: dict[str, Any]) -> dict[str, Any] | 
             "checkCompletedAtUtc": report.get("completedAtUtc"),
         },
     )
+
+
+def external_task_evidence(root: Path, task_id: str) -> list[dict]:
+    """Report builder artifacts even after a later native check became the latest record."""
+    from .journal import events_for_task
+    ids = {(event.get("metadata") or {}).get("recordId") for event in events_for_task(root, task_id)
+           if event.get("kind") == "verification"}
+    return [{"tool": row["externalTool"], "label": row["label"], "status": row["status"],
+             "recordId": row["id"], "artifacts": assess_verification_record(root, row)["externalArtifactStatus"]}
+            for row in _load(root)["records"]
+            if row.get("verificationKind") == "external-attestation" and row.get("id") in ids]

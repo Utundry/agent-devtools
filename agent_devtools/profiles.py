@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from agent_devtools.core.config_view import config_text
 from pathlib import Path
 from typing import Any
 
@@ -48,7 +49,7 @@ def load_profile(root: Path) -> WorkProfile:
     if not path.is_file():
         return _PROFILES["development"]
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(config_text(path, encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ProfileError(f"cannot read agent-tools.json: {exc}") from exc
     if not isinstance(raw, dict):
@@ -70,7 +71,7 @@ def set_profile(root: Path, profile_id: str) -> WorkProfile:
     raw: dict[str, Any] = {}
     if path.is_file():
         try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
+            loaded = json.loads(config_text(path, encoding="utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise ProfileError(f"cannot read agent-tools.json: {exc}") from exc
         if not isinstance(loaded, dict):

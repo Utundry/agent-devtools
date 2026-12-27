@@ -20,6 +20,83 @@ from agent_devtools.work.state import TaskStateError, align_task, load_task_stat
 
 @unittest.skipUnless(shutil.which("git"), "Git is required")
 class RoutineCompletionTests(unittest.TestCase):
+    def test_external_artifact_after_native_closeout(self):
+        from agent_devtools.work.verification import record_external_verification
+        from agent_devtools.work.cli import _work_report
+        path = self.root / "build.log"
+        path.write_text("pass")
+        record_external_verification(self.root, label="builder", tool="native", status="pass",
+                                     artifacts=["build.log"], summary="build")
+        result = complete_work(self.root)
+        self.assertEqual("executed", result["verificationAction"])
+        report = _work_report(self.root)
+        self.assertEqual("current", report["externalEvidence"][0]["artifacts"][0]["status"])
+        path.write_text("modified")
+        self.assertEqual("changed", _work_report(self.root)["externalEvidence"][0]["artifacts"][0]["status"])
+        self.new_task()
+        self.assertEqual([], _work_report(self.root)["externalEvidence"])
+
+    def test_config_view_only_reuses_unchanged_files(self):
+        from agent_devtools.core.config_view import config_view, config_text
+        path = self.root / "agent-tools.json"
+        with patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as read:
+            with config_view():
+                self.assertEqual(config_text(path), config_text(path))
+                self.assertEqual(1, read.call_count)
+                path.write_text("{}")
+                self.assertEqual("{}", config_text(path))
+            config_text(path)
+            self.assertEqual(3, read.call_count)
+
+    def test_dirty_boundaries_include_index_and_new_files(self):
+        path = self.root / "src/item.txt"
+        path.write_text("before task")
+        extra = self.root / "new file"
+        extra.write_text("one")
+        self.new_task()
+        self.assertEqual("no-change", complete_work(self.root, no_change=True)["verificationAction"])
+        self.new_task()
+        extra.write_text("two")
+        with self.assertRaises(TaskStateError):
+            complete_work(self.root, no_change=True)
+        extra.write_text("one")
+        self.git("add", "src/item.txt")
+        with self.assertRaises(TaskStateError):
+            complete_work(self.root, no_change=True)
+
+    def test_gitless_boundary(self):
+        shutil.rmtree(self.root / ".git")
+        self.new_task()
+        self.assertEqual("no-change", complete_work(self.root, no_change=True)["verificationAction"])
+        self.new_task()
+        (self.root / "src/item.txt").write_text("different")
+        with self.assertRaises(TaskStateError):
+            complete_work(self.root, no_change=True)
+
+    def test_previous_pass_mixed_suites_keep_original_source(self):
+        path = self.root / "agent-tools.json"
+        config = json.loads(path.read_text())
+        commands = config["check"]["commands"]
+        commands["src"].update(cache=False, reuseAcrossTasksSeconds=3600)
+        commands["docs"].update(cache=False)
+        path.write_text(json.dumps(config))
+        self.commit()
+        first = complete_work(self.root)
+        for calls in [2, 3]:
+            self.new_task()
+            result = complete_work(self.root)
+            self.assertEqual("affected-with-cross-task-reuse", result["verificationAction"])
+            decision = result["task"]["completionVerification"]
+            self.assertEqual(["docs"], decision["executedSuites"])
+            self.assertEqual(first["task"]["taskId"], decision["previousSuiteSources"]["src"]["taskId"])
+            self.assertEqual((1, calls), (self.calls("src"), self.calls("docs")))
+            self.assertIn("review reuseAcrossTasksSeconds", result["verificationOutput"])
+        self.new_task()
+        (self.root / "src/item.txt").write_text("different")
+        self.commit()
+        complete_work(self.root)
+        self.assertEqual((2, 4), (self.calls("src"), self.calls("docs")))
+
     def test_no_change_cli_and_report(self):
         stream = io.StringIO()
         with patch("agent_devtools.cli.discover_project_root", return_value=self.root), redirect_stdout(stream):

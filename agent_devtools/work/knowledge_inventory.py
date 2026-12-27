@@ -8,6 +8,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from agent_devtools.core.config_view import config_text
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -166,7 +167,7 @@ def _project_inventory(root: Path, *, audit_registration: bool = False) -> Knowl
     if not config_path.is_file():
         return None
     try:
-        raw = json.loads(config_path.read_text(encoding='utf-8'))
+        raw = json.loads(config_text(config_path, encoding='utf-8'))
         sources = raw.get('knowledgeSources', {}) if isinstance(raw, dict) else {}
         if not isinstance(sources, dict):
             raise ValueError('knowledgeSources must be an object')
@@ -294,7 +295,7 @@ def preservation_sources(root: Path) -> dict[str, str] | None:
     # A literal configured document must survive even if still unmarked;
     # otherwise the restored policy would report a missing declared source.
     import json
-    config = json.loads(config_path.read_text(encoding='utf-8'))
+    config = json.loads(config_text(config_path, encoding='utf-8'))
     if not isinstance(config.get('knowledgeSources'), dict) or not isinstance(config['knowledgeSources'].get('markdown'), dict):
         raise KnowledgeError('knowledge source policy changed during handoff inventory; retry')
     literals = {p for p in config['knowledgeSources']['markdown'].get('include', [])

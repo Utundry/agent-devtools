@@ -2,7 +2,20 @@
 
 ## Unreleased
 
+## 0.17.14
+
+- Support explicit read-only closeout on unchanged dirty and Gitless trees. Reuse eligible suites independently across tasks and retain their original evidence. Surface unchanged disabled keys and undeclared links.
+- Share unchanged configuration text during begin, shorten managed instructions and show external artifact freshness in work report. See [verification reuse](docs/verification-reuse.md).
+
+## 0.17.13
+
+- Added clean Git read-only closeout, time-limited cross-task reuse and closeout diagnostics. Shared a single knowledge inventory per begin.
+
+## 0.17.12
+
 - Add portable project links, local checkout selection and explicit offline snapshots. See [related projects](docs/related-projects.md).
+
+## 0.17.11
 
 - Support nested Markdown knowledge with independent revisions and ancestor references. Add standalone constraint records and show source errors during completion. See [knowledge hierarchy](docs/knowledge-hierarchy.md).
 
