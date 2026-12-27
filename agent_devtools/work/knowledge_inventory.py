@@ -120,7 +120,7 @@ def read_inventory(root: Path, markdown_paths: Iterable[str] = (), *,
     return KnowledgeInventory(tuple(records), sources, sections, tuple(diagnostics), validation)
 
 
-def project_inventory(root: Path) -> KnowledgeInventory | None:
+def project_inventory(root: Path, *, audit_registration: bool = False) -> KnowledgeInventory | None:
     """Opt-in project source policy; use existing context exclusions and limits.
 
     No scan for legacy workspaces. Literal missing sources fail explicitly;
@@ -195,11 +195,37 @@ def project_inventory(root: Path) -> KnowledgeInventory | None:
                 add(path.relative_to(root).as_posix())
     except OSError as exc:
         raise KnowledgeError(f'Markdown source discovery failed: {exc}') from exc
+    if audit_registration:
+        # Discovery never imports documents or changes retrieval authority.
+        from agent_devtools.check.changes import git_changed_files
+        candidates = git_changed_files(root) or set()
+        docs = root / 'docs'
+        if docs.is_dir() and not docs.is_symlink():
+            candidates.update(p.relative_to(root).as_posix()
+                              for p in iter_paths(root, ['docs/**/*.md'], exclude=exclusions))
+        checked = 0
+        for path in sorted(candidates - paths):
+            rel = PurePosixPath(path)
+            if rel.suffix.lower() != '.md' or any(
+                    matches_any(p.as_posix(), exclusions) for p in (rel, *rel.parents)
+                    if p.as_posix() != '.'):
+                continue
+            checked += 1
+            if checked > MAX_SOURCES:
+                diagnostics.append({'code': 'registration-limit', 'severity': 'warning',
+                                    'message': 'Partial Markdown audit. Register document globs or exclude unrelated paths.'})
+                break
+            parsed = read_markdown(root, path)
+            if parsed.has_marker:
+                diagnostics.append({'code': 'unregistered-markdown', 'severity': 'error',
+                                    'path': path, 'message': 'Add this document to knowledgeSources.markdown.include '
+                                    'or fence illustrative markers, then run knowledge validate.'})
     inv = read_inventory(root, sorted(paths))
     if diagnostics:
         all_diagnostics = (*inv.diagnostics, *diagnostics)
         inv = replace(inv, diagnostics=all_diagnostics,
-                      validation={**inv.validation, 'ok': False, 'sourceDiagnostics': list(all_diagnostics)})
+                      validation={**inv.validation, 'ok': inv.validation['ok'] and
+                                  not any(d['severity'] == 'error' for d in diagnostics), 'sourceDiagnostics': list(all_diagnostics)})
     return inv
 
 

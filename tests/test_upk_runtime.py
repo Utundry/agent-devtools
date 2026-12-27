@@ -202,6 +202,41 @@ class UPKRuntimeTests(unittest.TestCase):
         self.assertTrue(inv.sections['docs/UPDATES.md'])
         self.assertTrue(inv.validation['ok'])
 
+    def test_registration_gate_preserves_authority_and_ignores_examples(self):
+        self.config['knowledgeSources']['markdown']['include'] = ['docs/registered.md']
+        self.config['context']['exclude'] = ['docs/private/**']
+        self.write_config()
+        self.doc(self.section('known'), 'docs/registered.md')
+        self.doc(self.section('secret'), 'docs/private/secret.md')
+        self.doc('~~~md\n' + self.section() + '~~~', 'docs/example.md')
+        self.assertTrue(validate_knowledge(self.root)['ok'])
+        self.doc(self.section('missing'))
+        report = validate_knowledge(self.root)
+        self.assertFalse(report['ok'])
+        self.assertEqual('unregistered-markdown', report['sourceDiagnostics'][0]['code'])
+        self.assertEqual(['known'], [r['id'] for r in project_inventory(self.root).records])
+        self.config['knowledgeSources']['markdown']['include'].append('docs/UPDATES.md')
+        self.write_config()
+        self.assertTrue(validate_knowledge(self.root)['ok'])
+
+    def test_complete_rejects_missing_registration_then_recovers(self):
+        self.config['knowledgeSources']['markdown']['include'] = []
+        self.write_config()
+        self.task()
+        self.doc(self.section(text=''))
+        self.assertFalse(validate_knowledge(self.root)['ok'])
+        self.doc(self.section())
+        record_verification(self.root, label='review', status='pass')
+        args = ['complete', '--knowledge-review', 'updated', '--acceptance-review', 'not-applicable',
+                '--review-note', 'Review registration and recovery']
+        code, out, err = self.command(configure_work_parser, main_work, args)
+        self.assertNotEqual(0, code)
+        self.assertIn('docs/UPDATES.md', out + err)
+        self.config['knowledgeSources']['markdown']['include'] = ['docs/**/*.md']
+        self.write_config()
+        code, out, err = self.command(configure_work_parser, main_work, args)
+        self.assertEqual(0, code, out + err)
+
     def test_literal_missing_source_is_error(self):
         self.config['knowledgeSources']['markdown']['include'] = ['docs/missing.md']
         self.write_config()

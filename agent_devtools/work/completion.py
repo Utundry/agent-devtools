@@ -202,6 +202,12 @@ def complete_work(
 ) -> dict[str, Any]:
     state = _require_ready_task(root)
     knowledge = validate_knowledge(root)
+    unregistered = [d["path"] for d in knowledge.get("sourceDiagnostics", [])
+                    if d["code"] == "unregistered-markdown"]
+    if unregistered:
+        raise TaskStateError("Unregistered Markdown knowledge: " + ", ".join(unregistered[:5])
+                             + ". Add to knowledgeSources.markdown.include or fence examples, "
+                             "then run knowledge validate and retry work complete.")
     if not knowledge.get("ok"):
         raise TaskStateError(
             "cannot complete work while durable knowledge has conflicts or dangling supersedes; run knowledge validate to inspect source diagnostics"

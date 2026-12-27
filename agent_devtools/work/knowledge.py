@@ -630,7 +630,7 @@ def validate_records(records: list[dict[str, Any]]) -> dict[str, Any]:
 
 def validate_knowledge(root: Path) -> dict[str, Any]:
     from .knowledge_inventory import project_inventory
-    inv = project_inventory(root)
+    inv = project_inventory(root, audit_registration=True)
     return inv.validation if inv is not None else validate_records(load_records(root))
 
 

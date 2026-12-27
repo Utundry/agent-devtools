@@ -49,6 +49,17 @@ class MaintenanceTests(unittest.TestCase):
     def result(self, before, git=None):
         return compare(self.root, load_task_state(self.root), before, git)
 
+    def test_focus_linkage_hint_on_new_unlinked_record(self):
+        from agent_devtools.work.cli import _maintenance_text, _maintenance_visible
+        self.task()
+        self.knowledge('Existing', anchor=None)
+        before = self.baseline()
+        self.knowledge('Added', anchor=None, subject='other')
+        result = self.result(before)
+        self.assertEqual(['Added'], result['linkageCoverage']['selectedWithoutKnownLinks'])
+        self.assertTrue(_maintenance_visible(result))
+        self.assertIn('Added', _maintenance_text(result))
+
     def test_non_git_anchor_change_preserves_revision(self):
         self.task()
         p = self.file('src/store.py', 'old')

@@ -1445,17 +1445,20 @@ def _maintenance_text(maintenance: dict) -> str:
     details = '; '.join(r['knowledgeId'] + ' (' + ', '.join(x['kind'] + (': ' + x['anchor'] if 'anchor' in x else '') for x in r['reasons']) + ')' for r in rows[:4])
     count = maintenance.get('candidateCount', len(rows))
     linkage = maintenance.get('linkageCoverage') or {}
+    missing = linkage.get('selectedWithoutKnownLinks', [])
+    hint = (' Review verified source anchors or component mappings for: ' + ', '.join(missing)
+            + '.' if missing else '')
     if not count and linkage.get('eligibleRecords') and not linkage.get('linkedRecords'):
         coverage = maintenance.get('sourceCoverage') or {}
         return (f"Affected knowledge: no addressable candidates; {linkage['eligibleRecords']} evaluated active records without supported anchors or mapped components. "
                 f"Observed source units: {coverage.get('observedAnchors', 0)}/{coverage.get('current', 0)}. "
-                "Source observation is not semantic coverage; link existing facts when relevant.")
-    return f'Affected knowledge: {count} review candidate(s)' + (f'; {details}' if details else '') + (f'; +{count-4} more' if count > 4 else '') + '; semantic freshness not inferred.'
+                "Source observation is not semantic coverage; link existing facts when relevant." + hint)
+    return f'Affected knowledge: {count} review candidate(s)' + (f'; {details}' if details else '') + (f'; +{count-4} more' if count > 4 else '') + '; semantic freshness not inferred.' + hint
 
 
 def _maintenance_visible(maintenance: dict) -> bool:
     linkage = maintenance.get('linkageCoverage') or {}
-    return bool(maintenance.get('candidateCount') or (linkage.get('eligibleRecords') and not linkage.get('linkedRecords')))
+    return bool(linkage.get('selectedWithoutKnownLinks') or maintenance.get('candidateCount') or (linkage.get('eligibleRecords') and not linkage.get('linkedRecords')))
 
 
 def _render_guidance(guidance: dict | None) -> None:

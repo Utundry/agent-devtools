@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- 0.17.10 adds managed documentation guidance and identifies changed active knowledge without supported source anchors or component mappings. These hints are advisory.
+- Projects with `knowledgeSources.markdown` enabled now check unregistered markers in `docs/**/*.md` and Git changes during `knowledge validate` and `work complete`. Register the file or a matching glob in `knowledgeSources.markdown.include`. Fence examples. Excluded files stay outside the audit. Without Git, automatic registration checks cover docs only. Discovery never imports extra records.
+
 - R7 introduces the Declarative Update Executor: `scripts/update_release.py --scenario <json>` applies a strict stdlib-only scenario in the existing isolated preparation clone, then reuses the canonical release builder and publication/synchronization path.
 - Scenario format v1 supports exact `baseBlobs` plus idempotent `replace`, guarded `write`, hash-guarded `delete`, and `assert_contains`; arbitrary shell/Python hooks are intentionally forbidden. Scenario SHA-256 is committed as provenance so retries and already-published verification are deterministic.
 - This replaces generated one-off publisher/recovery scripts as the intended future release-update mechanism while preserving `--patch` compatibility.

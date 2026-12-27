@@ -228,7 +228,8 @@ def compare(root: Path, task: dict, baseline: dict | None, git: dict | None = No
                  'enteredActiveInventory': sorted(new_links.keys() - old_links.keys()),
                  'leftActiveInventory': sorted(old_links.keys() - new_links.keys())}
     revision_summary = {k: {'count': len(v), 'ids': v[:MAX_ROWS]} for k,v in revisions.items()}
-    linkage = linkage_coverage([by_id[ident] for ident in current['links']], mapping, links=current['links'])
+    linkage = linkage_coverage([by_id[ident] for ident in current['links']], mapping, links=current['links'],
+                               focus_ids=revisions['changed'] + revisions['enteredActiveInventory'])
     linkage['notEvaluated'] = current['limitedRecords']
     return {'status': 'observed', 'candidates': candidates[:MAX_ROWS], 'candidateCount': len(candidates),
             'omitted': max(0, len(candidates)-MAX_ROWS), 'revisionChanges': revision_summary,

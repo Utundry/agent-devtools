@@ -53,6 +53,7 @@ class MarkdownResult:
     knowledge: tuple[ParsedKnowledge, ...]
     diagnostics: tuple[dict[str, Any], ...]
     source_sha256: str | None = None
+    has_marker: bool = False
 
 
 def _diag(path: str, line: int, code: str, message: str, *, severity: str = 'error') -> dict[str, Any]:
@@ -142,6 +143,7 @@ def parse_markdown(text: str, *, path: str, defaults: dict[str, Any] | None = No
     bad: set[int] = set()
     fence: tuple[str, int] | None = None
     html_comment = False
+    has_marker = False
     i = 0
     while i < len(lines):
         line = lines[i]
@@ -166,11 +168,12 @@ def parse_markdown(text: str, *, path: str, defaults: dict[str, Any] | None = No
             title = re.sub(r'[ \t]+#+[ \t]*$', '', heading[2]).strip()
             headings.append((i, len(heading[1]), title))
             if len(headings) > MAX_SECTIONS:
-                return MarkdownResult((), (), (_diag(path, i + 1, 'section-limit', 'too many sections'),))
+                return MarkdownResult((), (), (_diag(path, i + 1, 'section-limit', 'too many sections'),), has_marker=has_marker)
             i += 1
             continue
         marker = _MARKER.match(line)
         if marker:
+            has_marker = True
             start = i
             owner = headings[-1][0] if headings else None
             adjacent = owner is not None and all(not row.strip() for row in lines[owner + 1:i])
@@ -260,7 +263,7 @@ def parse_markdown(text: str, *, path: str, defaults: dict[str, Any] | None = No
             diagnostics.append(_diag(path, start + 1, 'empty-statement', 'knowledge body is empty'))
             continue
         knowledge.append(ParsedKnowledge(section, data, body))
-    return MarkdownResult(tuple(sections), tuple(knowledge), tuple(diagnostics))
+    return MarkdownResult(tuple(sections), tuple(knowledge), tuple(diagnostics), has_marker=has_marker)
 
 
 def _open_source(root: Path, rel: PurePosixPath, target: Path) -> int:
