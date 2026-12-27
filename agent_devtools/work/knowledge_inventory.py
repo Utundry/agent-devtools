@@ -5,6 +5,8 @@ managed. Locators are sidecar data, not revision content.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
@@ -122,7 +124,30 @@ def read_inventory(root: Path, markdown_paths: Iterable[str] = (), *,
     return KnowledgeInventory(tuple(records), sources, sections, tuple(diagnostics), validation)
 
 
+# Only begin shares a read-only view. Never reuse it during validation or writes.
+_begin_view = ContextVar("begin_knowledge_view", default=None)
+
+
+@contextmanager
+def begin_inventory_view():
+    token = _begin_view.set({})
+    try:
+        yield
+    finally:
+        _begin_view.reset(token)
+
+
 def project_inventory(root: Path, *, audit_registration: bool = False) -> KnowledgeInventory | None:
+    view = _begin_view.get()
+    if view is None or audit_registration:
+        return _project_inventory(root, audit_registration=audit_registration)
+    key = root.resolve()
+    if key not in view:
+        view[key] = _project_inventory(key)
+    return view[key]
+
+
+def _project_inventory(root: Path, *, audit_registration: bool = False) -> KnowledgeInventory | None:
     """Opt-in project source policy; use existing context exclusions and limits.
 
     No scan for legacy workspaces. Literal missing sources fail explicitly;

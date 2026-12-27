@@ -191,6 +191,7 @@
     {
       "patterns": [
         "docs/**",
+        "AGENTS.md",
         "README.md",
         "CHANGELOG.md",
         "*.example.json"

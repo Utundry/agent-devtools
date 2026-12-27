@@ -1204,6 +1204,12 @@ def _render_begin_knowledge(projection: dict) -> None:
 
 
 def main_begin(root: Path, args: argparse.Namespace) -> int:
+    from .knowledge_inventory import begin_inventory_view
+    with begin_inventory_view():
+        return _main_begin(root, args)
+
+
+def _main_begin(root: Path, args: argparse.Namespace) -> int:
     from .. import projects
     try:
         try:
@@ -1450,7 +1456,7 @@ def configure_work_parser(parser: argparse.ArgumentParser) -> None:
     complete.add_argument("--json", action="store_true", dest="json_output")
     complete.add_argument("verify_argv", nargs=argparse.REMAINDER, help="command argv after `--`; executed directly without a shell")
 
-    finish = sub.add_parser("finish", help="advanced no-execution primitive; routine agents should use cognition checkpoint then work complete")
+    finish = sub.add_parser("finish", help="advanced no-execution primitive; routine agents should use work complete (checkpoint is automatic)")
     finish.add_argument("--summary")
     finish.add_argument("--json", action="store_true", dest="json_output")
 

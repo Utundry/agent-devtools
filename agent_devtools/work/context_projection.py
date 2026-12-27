@@ -1128,7 +1128,6 @@ def prepare_context(
     legacy_selected = selected
     legacy_candidates = candidates
     legacy_related_candidates = related_candidates
-    legacy_related, _ = _select_related(related_candidates)
     preference_error = None
     preference_elapsed_ms = 0.0
     if prepared.mapping is not None and prepared.mapping.selection_mode == "prefer":
@@ -1175,8 +1174,15 @@ def prepare_context(
         catalogue_ids = {item["id"] for item in catalogue}
         possibly_related, related_estimated = _select_related([
             item for item in related_candidates if item["record"]["id"] not in catalogue_ids], outcomes)
-        legacy_related, _ = _select_related([
-            item for item in legacy_related_candidates if item["record"]["id"] not in catalogue_ids])
+    # Outcomes are diagnostic only. Share identical baseline selection without
+    # sharing a mutable list with the later sanitation stage.
+    if related_candidates is legacy_related_candidates:
+        legacy_related = list(possibly_related)
+    else:
+        baseline = legacy_related_candidates
+        if catalogue:
+            baseline = [item for item in baseline if item["record"]["id"] not in catalogue_ids]
+        legacy_related, _ = _select_related(baseline)
 
     payload = {
         "format": PROJECTION_FORMAT,
