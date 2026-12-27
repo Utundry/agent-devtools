@@ -340,6 +340,10 @@ def _main_impl(argv: list[str] | None = None) -> int:
                   "for multiple typed events use agent cognition batch --stdin (JSON array).",
                   file=sys.stderr)
         raise
+    # Static rules must remain readable even when repairing a broken project config.
+    if (args.command == "context" and args.context_command == "expand"
+            and args.reference.startswith("instruction:")):
+        return context_cli.main(discover_project_root(), args)
     if args.command == "config":
         return configuration_cli.main(discover_project_root(), args)
     if args.command in {"begin", "check", "release", "work", "context", "verify", "profile", "preset", "handoff", "preserve", "checkpoint", "workspace-snapshot"}:

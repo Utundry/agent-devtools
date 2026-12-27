@@ -115,6 +115,13 @@ def main(root: Path, args: argparse.Namespace) -> int:
     except (ConfigurationError, LexicalProfileError, ContextProjectionError, OSError, UnicodeError, ValueError, TypeError) as exc:
         print(f"agent config: {exc}", file=sys.stderr)
         return 2
+    if args.config_command in ("review", "compare"):
+        from ..instructions import cue, render
+        instruction = cue("config")
+        if args.json_output:
+            payload = {**payload, "instructionCues": [instruction]}
+        else:
+            print(render(instruction))
     if args.json_output:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     elif args.config_command == "review":

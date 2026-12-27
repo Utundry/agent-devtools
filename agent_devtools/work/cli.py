@@ -15,6 +15,7 @@ from .checkpoint import CheckpointError, create_checkpoint, inspect_checkpoint, 
 from .state import TaskStateError, align_task, clear_task, complete_task, load_task_state, start_task, update_task, utc_now
 from .knowledge_inventory import project_records as load_knowledge_records
 from .knowledge import KnowledgeError, conflicts as knowledge_conflicts, effective_lifecycle_statuses, effective_statuses, explain as explain_knowledge, knowledge_status, promote as promote_knowledge, remember as remember_knowledge, set_lifecycle as set_knowledge_lifecycle, supersede as supersede_knowledge, validate_knowledge, soft_contradictions
+from ..instructions import cue as instruction_cue, entry_cues, render as render_instruction
 from .journal import SemanticJournalError, append_event, events_for_task, journal_status, possible_stale_cognition
 from .semantic_closeout import semantic_checkpoint, attest_representations
 from .verification import RESEARCH_CHECKS, VerificationError, latest_verification, record_external_verification, record_verification, verification_history, verification_record, verification_status, record_research_bundle, run_verification_command
@@ -971,6 +972,9 @@ def main_cognition(root: Path, args: argparse.Namespace) -> int:
             return code
         if args.cognition_command == "tool-failure":
             payload, state = _tool_failure_recovery(root, args)
+            payload["instructionCues"] = [instruction_cue("failure")]
+            if not args.json_output:
+                print(render_instruction(payload["instructionCues"][0]))
             if args.json_output:
                 print(json.dumps(payload, ensure_ascii=False, indent=2))
             else:
@@ -1320,6 +1324,7 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
             payload["configurationReview"] = guidance["bestPractices"]
         if guidance["hints"] or guidance["diagnostics"] or guidance["omitted"]:
             payload["guidance"] = guidance
+        payload["instructionCues"] = entry_cues(entry, current_profile.profile_id, guidance)
         linked = {ref.split(":")[1] for item in (projection or {}).get("knowledge", [])
                   for ref in item.get("references", []) if ref.startswith("project:")}
         if linked - set(related):
@@ -1362,6 +1367,8 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
         print("  advanced primitives are not routine: " + ", ".join(payload["normalSurface"]["advancedPrimitives"]))
         print("  canonical routine: work -> checkpoint -> complete")
     if not args.json_output:
+        for row in payload["instructionCues"]:
+            print(render_instruction(row))
         _render_guidance(payload.get("guidance"))
         receipt = payload["recovery"].get("receipt") or {}
         if transferred_history.get("status") == "not-included-legacy":
@@ -1677,6 +1684,9 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             guidance = observe(root, stage="complete", task=task,
                                knowledge_fingerprint=observed, review=knowledge_review,
                                verification_report=payload.get("latestVerification") if payload.get("verificationPerformed") else None)
+            payload["instructionCues"] = [instruction_cue("completion")]
+            if (guidance.get("knowledgeMaintenance") or {}).get("candidateCount"):
+                payload["instructionCues"].append(instruction_cue("knowledge"))
             payload["knowledgeReviewObservation"] = guidance["knowledgeReviewObservation"]
             if "knowledgeMaintenance" in guidance:
                 payload["knowledgeMaintenance"] = guidance["knowledgeMaintenance"]
@@ -1693,6 +1703,10 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             return 2
     except (TaskStateError, WorkEntryError, VerificationError, KnowledgeError) as exc:
         print(f"agent work: {exc}")
+        if args.work_command == "complete":
+            print(render_instruction(instruction_cue("completion")))
+            if "knowledge" in str(exc).casefold() or "checkpoint" in str(exc).casefold():
+                print(render_instruction(instruction_cue("knowledge")))
         return 2
     if args.json_output:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -1760,6 +1774,9 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
         if payload.get("semanticPromotions"):
             print(f"  durable promotions: {len(payload['semanticPromotions'])}")
         maintenance = payload.get("knowledgeMaintenance")
+        for row in payload.get("instructionCues", []):
+            if row["expandRef"] == "instruction:knowledge":
+                print(render_instruction(row))
         if maintenance and _maintenance_visible(maintenance):
             print("  " + _maintenance_text(maintenance))
         print(f"  knowledge: {'PASS' if payload['knowledgeValidation']['ok'] else 'RECONCILE'}")

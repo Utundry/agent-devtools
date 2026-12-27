@@ -260,7 +260,7 @@ def _observe(root: Path, *, stage: str, task: dict, git: dict | None = None,
     for ident, token, row in candidates[:MAX_DELIVERY]:
         seen[ident] = token
         counts[ident] = counts.get(ident, 0) + 1
-        delivered.append(row)
+        delivered.append({**row, "level": "advisory"})
     # Observational receipt only; project decisions remain in tracked config.
     saved['practiceFacts'] = {key: facts[key] for key in ('mixedScriptWithoutProfile', 'commonLexicalTerms', 'unknownPaths', 'reuseDisabledSuites')}
     if stage == 'complete':

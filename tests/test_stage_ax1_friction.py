@@ -250,10 +250,15 @@ class FrictionIntegrationTests(unittest.TestCase):
         from agent_devtools.workflow import capabilities, workflow_contract
         self.init_task()
         block = managed_block()
-        self.assertIn("cognition batch --stdin --promote-required", block)
+        from agent_devtools.work.context_projection import expand_context
+        self.assertIn("cognition:", block)
+        cognition = expand_context(Path.cwd(), "instruction:cognition")["record"]["statement"]
+        self.assertIn("knowledge:", block)
+        knowledge = expand_context(Path.cwd(), "instruction:knowledge")["record"]["statement"]
+        self.assertIn("cognition batch --stdin --promote-required", knowledge)
         self.assertIn("check run --profile affected", block)
         self.assertIn("--knowledge-review", block)
-        self.assertIn("checkpoint only when semantic closeout needs review", block)
+        self.assertIn("checkpoint only when semantic closeout needs review", cognition)
         self.assertTrue(capabilities(self.root)["commands"]["cognition"]["batchPromoteRequired"])
         self.assertEqual(["begin", "work", "checkpoint", "complete"],
                          workflow_contract(self.root)["routineRoute"]["canonicalRoutine"])

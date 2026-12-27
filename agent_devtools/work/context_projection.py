@@ -1482,6 +1482,12 @@ def why_selected(root: Path, knowledge_id: str) -> dict[str, Any]:
 
 def expand_context(root: Path, reference: str) -> dict[str, Any]:
     value = str(reference or "").strip()
+    if value.startswith("instruction:"):
+        from ..instructions import expand
+        try:
+            return expand(value)
+        except ValueError as exc:
+            raise ContextProjectionError(str(exc)) from exc
     from .short_refs import resolve
     try:
         value = resolve(root, value)

@@ -7,6 +7,7 @@ from typing import Any
 
 from . import __version__
 from .profiles import load_profile
+from .instructions import catalog
 
 CLI_CONTRACT_VERSION = 46
 WORKFLOW_CONTRACT_VERSION = 28
@@ -16,6 +17,7 @@ def workflow_contract(root: Path) -> dict[str, Any]:
     profile = load_profile(root)
     return {
         "format": "agent-devtools-workflow",
+        "instructionDisclosure": catalog(),
         "formatVersion": WORKFLOW_CONTRACT_VERSION,
         "cliContractVersion": CLI_CONTRACT_VERSION,
         "toolVersion": __version__,

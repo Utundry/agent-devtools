@@ -15,8 +15,11 @@ class CompletionResponsibilityInstructionsTests(unittest.TestCase):
         self.assertIn("user acceptance pending", block)
         self.assertIn("delegation is not evidence", block)
         self.assertIn("perform a Knowledge Review", block)
-        self.assertIn("reviewed with no additions needed", block)
-        self.assertIn("never claim knowledge was preserved", block)
+        from agent_devtools.work.context_projection import expand_context
+        self.assertIn("completion:", block)
+        completion = expand_context(Path.cwd(), "instruction:completion")["record"]["statement"]
+        self.assertIn("reviewed with no additions needed", completion)
+        self.assertIn("never claim knowledge was preserved", completion)
 
     def test_reconciles_managed_block_without_touching_local_policy(self):
         with tempfile.TemporaryDirectory() as td:

@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Shorten the managed AGENTS.md workflow and expose detailed rules through versioned instruction cues.
+
 
 ## 0.17.14
 

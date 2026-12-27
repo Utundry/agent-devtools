@@ -38,10 +38,15 @@ class CliErgonomicsDogfoodTests(unittest.TestCase):
 
     def test_agents_prefer_robust_text_transport_for_shell_sensitive_content(self):
         block = managed_block()
-        self.assertIn("for multiline text, Unicode, quotes, or other shell-sensitive content prefer UTF-8 `--stdin` or `--from-file`", block)
-        self.assertIn("especially on Windows or through intermediate command layers", block)
-        self.assertIn("When the agent already holds the text, prefer `--stdin`", block)
-        self.assertIn("A materially different error or failed precondition is a distinct failure", block)
+        from agent_devtools.work.context_projection import expand_context
+        self.assertIn("cognition:", block)
+        cognition = expand_context(Path.cwd(), "instruction:cognition")["record"]["statement"]
+        self.assertIn("failure:", block)
+        failure = expand_context(Path.cwd(), "instruction:failure")["record"]["statement"]
+        self.assertIn("for multiline text, Unicode, quotes, or other shell-sensitive content prefer UTF-8 `--stdin` or `--from-file`", cognition)
+        self.assertIn("especially on Windows or through intermediate command layers", cognition)
+        self.assertIn("When the agent already holds the text, prefer `--stdin`", cognition)
+        self.assertIn("A materially different error or failed precondition is a distinct failure", failure)
 
     def test_verify_status_parser_exposes_compact_json_controls(self):
         args = parser().parse_args(["verify", "status", "--summary", "--json"])

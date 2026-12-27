@@ -23,6 +23,10 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
 def main(root: Path, args: argparse.Namespace) -> int:
     try:
         if args.release_command == "build":
+            from ..instructions import cue, render
+            instruction = cue("release")
+            if not args.json_output:
+                print(render(instruction), flush=True)
             code, report = build_release(
                 root=root,
                 version=args.version,
@@ -31,7 +35,7 @@ def main(root: Path, args: argparse.Namespace) -> int:
                 config_path=args.config,
             )
             if args.json_output:
-                print(json.dumps(report, ensure_ascii=False, indent=2))
+                print(json.dumps({**report, "instructionCues": [instruction]}, ensure_ascii=False, indent=2))
             else:
                 print(f"{str(report.get('status') or 'unknown').upper()}: release {args.version}")
                 for row in report.get("packages") or []:

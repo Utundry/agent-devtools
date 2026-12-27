@@ -63,7 +63,7 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     why.add_argument("knowledge_id")
     why.add_argument("--json", action="store_true", dest="json_output")
     why.add_argument("--projection", metavar="ID", help="read retained diagnostic metadata for an earlier projection; no historical content guarantee")
-    expand = sub.add_parser("expand", help="expand a knowledge:<id> reference from a compact context cue")
+    expand = sub.add_parser("expand", help="expand knowledge:<id>, project or instruction:<name> cues")
     expand.add_argument("reference")
     expand.add_argument("--checkout", help="explicit local checkout id from projects list")
     expand.add_argument("--json", action="store_true", dest="json_output")
@@ -400,6 +400,9 @@ def main(root: Path, args: argparse.Namespace) -> int:
                 print(json.dumps(payload, ensure_ascii=False, indent=2))
             else:
                 record = payload["record"]
+                if payload.get("format") == "agent-devtools-instruction":
+                    print(f"{record['level']} · {record['id']}\n{record['statement']}")
+                    return 0
                 if "origin" in payload:
                     print(payload["reference"], json.dumps(payload["origin"], ensure_ascii=False))
                 for ref in record.get("references", []):

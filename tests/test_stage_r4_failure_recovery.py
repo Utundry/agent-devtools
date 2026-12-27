@@ -138,12 +138,15 @@ class FailureRecoveryTests(unittest.TestCase):
     def test_onboarding_contract_bounds_retries_and_preserves_progress(self):
         block = managed_block()
         self.assertIn("record each observed external-tool failure once", block)
-        self.assertIn("do not manually count equivalent attempts", block)
-        self.assertIn("A materially different error or failed precondition is a distinct failure", block)
+        from agent_devtools.work.context_projection import expand_context
+        self.assertIn("failure:", block)
+        failure = expand_context(Path.cwd(), "instruction:failure")["record"]["statement"]
+        self.assertIn("do not manually count equivalent attempts", failure)
+        self.assertIn("A materially different error or failed precondition is a distinct failure", failure)
         self.assertIn("Do not loop", block)
-        self.assertIn("Optional work", block)
-        self.assertIn("mandatory work", block)
-        self.assertIn("preserve already completed findings", block)
+        self.assertIn("Optional work", failure)
+        self.assertIn("mandatory work", failure)
+        self.assertIn("preserve already completed findings", failure)
 
     def test_workflow_and_capabilities_advertise_progress_guarantee(self):
         tmp, root = self.make_root()
