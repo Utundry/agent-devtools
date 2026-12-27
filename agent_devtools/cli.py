@@ -222,7 +222,7 @@ def _natural_guess_hint(argv: list[str]) -> str | None:
     if len(argv) >= 2 and argv[0] == "cognition" and argv[1] == "add":
         return (
             "agent cognition add: `add` is not a semantic type. "
-            "Choose observation | finding | assumption | decision | requirement | open-question | evidence | blocker. "
+            "Choose observation | finding | assumption | decision | requirement | constraint | open-question | evidence | blocker. "
             "For general notes use `agent cognition observation --stdin` or `agent cognition observation --from-file <path>`."
         )
     return None

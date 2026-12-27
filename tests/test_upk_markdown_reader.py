@@ -54,10 +54,20 @@ class MarkdownReaderTests(unittest.TestCase):
         result = self.parse(text)
         self.assertEqual(['d1'], [k.metadata['id'] for k in result.knowledge])
 
-    def test_nested_markers_rejected(self):
-        result = self.parse(section('outer') + section('inner', level=3) + section('valid'))
-        self.assertEqual(['valid'], [k.metadata['id'] for k in result.knowledge])
-        self.assertIn('nested-knowledge', [d['code'] for d in result.diagnostics])
+    def test_nested_markers_own_only_their_own_text(self):
+        text = (section('outer', 'Root') + '### Notes\nBefore\n'
+                + section('inner', 'Child', level=4, kind='constraint')
+                + section('leaf', 'Leaf', level=5)
+                + '### More\nAfter\n' + section('next'))
+        items = self.parse(text).knowledge
+        self.assertEqual(['Root\n### Notes\nBefore\n### More\nAfter', 'Child', 'Leaf', 'Required.'],
+                         [k.statement for k in items])
+        self.assertEqual([(), ('outer',), ('outer', 'inner'), ()], [k.ancestor_ids for k in items])
+
+    def test_empty_parent_cannot_borrow_child_statement(self):
+        result = self.parse(section('outer', '') + section('child', level=3))
+        self.assertIn('empty-statement', [d['code'] for d in result.diagnostics])
+        self.assertEqual(['child'], [k.metadata['id'] for k in result.knowledge])
 
     def test_malformed_metadata_and_healthy_section(self):
         text = '## Bad\n<!-- knowledge: {broken} -->\nText.\n' + section()

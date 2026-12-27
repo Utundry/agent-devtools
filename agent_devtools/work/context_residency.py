@@ -20,7 +20,7 @@ COLUMNS = ("seq", "knowledge_id", "digest", "body", "reason", "captured_at_utc")
 MAX_ITEM_BYTES = 256 * 1024
 MAX_BATCH_BYTES = 2 * 1024 * 1024
 MAX_BATCH = 32
-KINDS = {"decision", "requirement"}
+KINDS = {"decision", "requirement", "constraint"}
 RESTORE_WHEN = ["scope-overlap", "affected-component", "unknown-applicability",
                 "retrieval-matched", "current-or-pending-task-source", "explicit-dependency",
                 "revision-changed", "scope-attestation-revoked"]
@@ -228,7 +228,7 @@ def retain_knowledge(root: Path, references: Iterable[str], *, reason: str) -> d
             if (not record or digest is None or fingerprint(record) != digest
                     or record.get("kind") not in KINDS or statuses.get(ids[0]) != "active"
                     or lifecycle.get(ids[0]) != "active" or not _scoped(record.get("scope"))):
-                raise ResidencyError(f"retention rejected: {ref}; require exact active decision/requirement with explicit scoped applicability")
+                raise ResidencyError(f"retention rejected: {ref}; require exact active decision/requirement/constraint with explicit scoped applicability")
             body = _json(record)
             size += len(body.encode("utf-8"))
             if size > MAX_BATCH_BYTES:

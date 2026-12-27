@@ -97,7 +97,7 @@ def applicable_candidates(mapping: ScopeMapping, scopes: Iterable[str],
         record = item["record"]
         direct = item.get("applicability") in {"direct", "global"}
         # Direct constraints must not compete on lexical score alone.
-        rank = (0 if record["kind"] in {"decision", "requirement"} else 1) if direct else 2
+        rank = (0 if record["kind"] in {"decision", "requirement", "constraint"} else 1) if direct else 2
         return rank, -float(item["score"]), str(record["id"])
 
     return sorted(primary_by_id.values(), key=primary_key), list(related_by_id.values())

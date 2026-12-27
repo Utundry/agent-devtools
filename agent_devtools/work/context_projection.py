@@ -230,7 +230,7 @@ def operational_projection(root: Path, *, stage: str, state: dict[str, Any] | No
             except Exception:
                 closeout = {"requiredPromotions": []}
             if closeout.get("requiredPromotions"):
-                required.append("represent subject-bearing decisions/requirements in durable knowledge")
+                required.append("represent subject-bearing decisions/requirements/constraints in durable knowledge")
                 next_safe_action = "review semantic checkpoint and promote required durable knowledge"
             else:
                 latest = _latest_verification(root)
@@ -450,7 +450,7 @@ def _dedupe(items: list[dict[str, Any]], threshold: float) -> tuple[list[dict[st
     omitted = 0
     for item in items:
         constraint = ((item.get("applicability") in {"direct", "global"}
-                       and item["record"].get("kind") in {"decision", "requirement"})
+                       and item["record"].get("kind") in {"decision", "requirement", "constraint"})
                       or "reference:explicit-id" in item.get("reason", [])
                       or bool(item.get("exactIdentifiers")) or _declares_qualifiers(item["record"]))
         if not constraint and not (item.get("source") or {}).get("kind") == "markdown" and any(
@@ -472,6 +472,7 @@ def _source_fields(item: dict[str, Any]) -> dict[str, Any]:
         return {}
     path = source["relativePath"]
     return {"source": {"path": path, "anchor": source.get("anchor"),
+                       **({"ancestorIds": source["ancestorIds"]} if source.get("ancestorIds") else {}),
                        "startLine": source["startLine"], "endLine": source["endLine"]},
             "revisionRef": source["reference"]}
 
@@ -888,7 +889,7 @@ def _delivery_priority(item: dict[str, Any]) -> int:
 
 
 def _protected_delivery(item: dict[str, Any]) -> bool:
-    return (_strong_delivery(item) and item["record"].get("kind") in {"requirement", "decision"})
+    return (_strong_delivery(item) and item["record"].get("kind") in {"requirement", "decision", "constraint"})
 
 
 def _select_primary(candidates: list[dict[str, Any]], *, budget: int,
@@ -927,8 +928,8 @@ def _select_primary(candidates: list[dict[str, Any]], *, budget: int,
         else:
             # Short complete statements are harmless; weak lexical matches
             # cannot use a high stage/term score to spend budget on long bodies.
-            full = (_strong_delivery(item) and record.get("kind") in {"decision", "requirement"})
-            if not full and record.get("kind") in {"decision", "requirement"}:
+            full = (_strong_delivery(item) and record.get("kind") in {"decision", "requirement", "constraint"})
+            if not full and record.get("kind") in {"decision", "requirement", "constraint"}:
                 full = len(str(record.get("statement") or "")) <= (360 if item.get("exactIdentifiers") else 180) and compact_status(record) == "absent"
             projected = _cue(item, full=full)
             if full and estimated + _estimate_tokens(projected) > budget:
@@ -981,7 +982,7 @@ def _entry_catalogue(eligible: list[dict[str, Any]], budget: int) -> tuple[list[
     selected: list[dict[str, Any]] = []
     estimated = 0
     ordered = sorted(eligible, key=lambda item: (
-        item["record"]["kind"] not in {"decision", "requirement"},
+        item["record"]["kind"] not in {"decision", "requirement", "constraint"},
         item["record"]["subject"], item["record"]["id"]))
     for item in ordered:
         projected = _cue(item, full=False, cue_limit=240)
@@ -1060,7 +1061,7 @@ def prepare_context(
         status = semantic_status.get(record["id"], str(record.get("status") or ""))
         allowed_semantic = {
             "decision": {"active"},
-            "requirement": {"active"},
+            "requirement": {"active"}, "constraint": {"active"},
             "finding": {"open", "confirmed"},
             "assumption": {"active", "confirmed"},
             "open_question": {"open"},
@@ -1307,7 +1308,7 @@ def prepare_context(
     qualifier_omissions = [ident for ident, record in admitted.items() if _declares_qualifiers(record)
                            and (ident not in delivered or compact_status(record) == "stale")]
     unreviewed_cues = [ident for ident, row in delivered.items()
-                       if row.get("kind") in {"decision", "requirement"} and row.get("mode") != "full"
+                       if row.get("kind") in {"decision", "requirement", "constraint"} and row.get("mode") != "full"
                        and row.get("compactStatus") != "bound"]
     payload["deliveryDiagnostics"] = {"full": sum(r["mode"] == "full" for r in selected),
                                       "cue": sum(r["mode"] == "cue" for r in selected),
@@ -1320,7 +1321,7 @@ def prepare_context(
         quality.append("Declared qualifiers not delivered or stale; read exact canonical knowledge: " +
                        ", ".join(qualifier_omissions[:8]))
     if unreviewed_cues:
-        quality.append("Unreviewed decision/requirement excerpts are incomplete; expand before relying on them (" +
+        quality.append("Unreviewed decision/requirement/constraint excerpts are incomplete; expand before relying on them (" +
                        str(len(unreviewed_cues)) + ").")
     if lexical is not None or preview:
         # Distinguish admission from final delivery. Bounded diagnostics for

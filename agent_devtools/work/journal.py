@@ -17,6 +17,7 @@ ALLOWED_KINDS = {
     "assumption",
     "decision",
     "requirement",
+    "constraint",
     "verification",
     "question",
     "evidence",

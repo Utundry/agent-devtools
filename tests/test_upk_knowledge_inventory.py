@@ -36,6 +36,21 @@ class InventoryTests(unittest.TestCase):
     def inventory(self, *paths):
         return read_inventory(self.root, paths)
 
+    def test_nested_revisions_and_context(self):
+        from agent_devtools.work.context_projection import _source_fields
+        from agent_devtools.work.agent_context_view import render_item
+        path = 'docs/decisions.md'
+        p = self.markdown_knowledge('outer', 'Parent', path)
+        meta = dict(id='child', kind='constraint', subject='sharing', status='active')
+        p.write_text(p.read_text() + '### Limit\n<!-- knowledge: ' + json.dumps(meta) + ' -->\nFirst')
+        before = self.inventory(path).sources
+        p.write_text(p.read_text().replace('First', 'Second'))
+        after = self.inventory(path).sources
+        self.assertEqual(before['outer']['revision'], after['outer']['revision'])
+        self.assertNotEqual(before['child']['revision'], after['child']['revision'])
+        fields = _source_fields({'source': after['child']})
+        self.assertIn('knowledge:outer', render_item(dict(id='child', **fields)))
+
     def test_legacy_record_shape_and_digest_unchanged(self):
         p = self.json_knowledge('old')
         original_bytes = p.read_bytes()

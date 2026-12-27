@@ -12,11 +12,11 @@ from .context_units import parse_reference
 from .knowledge_compact import qualifiers
 from .projection_delta import fingerprint
 
-PROTECTED_KINDS = {"decision", "requirement", "open_question", "assumption"}
+PROTECTED_KINDS = {"decision", "requirement", "constraint", "open_question", "assumption"}
 MAX_DEFER = 32
 ADVISORY_LIMIT = 20
 ACTIVE_STATUS = {
-    "decision": {"active"}, "requirement": {"active"}, "open_question": {"open"},
+    "decision": {"active"}, "requirement": {"active"}, "constraint": {"active"}, "open_question": {"open"},
     "assumption": {"active", "confirmed"}, "finding": {"open", "confirmed"},
     "evidence": {"active"}, "source": {"active"},
 }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Support nested Markdown knowledge with independent revisions and ancestor references. Add standalone constraint records and show source errors during completion. See [knowledge hierarchy](docs/knowledge-hierarchy.md).
+
 - 0.17.10 adds managed documentation guidance and identifies changed active knowledge without supported source anchors or component mappings. These hints are advisory.
 - Projects with `knowledgeSources.markdown` enabled now check unregistered markers in `docs/**/*.md` and Git changes during `knowledge validate` and `work complete`. Register the file or a matching glob in `knowledgeSources.markdown.include`. Fence examples. Excluded files stay outside the audit. Without Git, automatic registration checks cover docs only. Discovery never imports extra records.
 

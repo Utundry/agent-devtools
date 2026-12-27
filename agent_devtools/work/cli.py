@@ -516,7 +516,7 @@ def configure_cognition_parser(parser: argparse.ArgumentParser) -> None:
         "agent cognition checkpoint --promote-required (after reviewing required candidates)."
     )
     sub = parser.add_subparsers(dest="cognition_command", required=True)
-    for name in ("observation", "decision", "finding", "assumption", "requirement", "open-question", "evidence", "blocker"):
+    for name in ("observation", "decision", "finding", "assumption", "requirement", "constraint", "open-question", "evidence", "blocker"):
         cmd = sub.add_parser(name, help=f"record one {name} in current task state")
         cmd.add_argument("text", nargs="?", help="semantic text (canonical positional form)")
         cmd.add_argument("--text", dest="text_option", help="natural alias for the positional semantic text")
@@ -608,6 +608,7 @@ _COGNITION_BATCH_KINDS = {
     "finding",
     "assumption",
     "requirement",
+    "constraint",
     "open-question",
     "question",
     "evidence",
@@ -619,6 +620,7 @@ _COGNITION_BATCH_STATE = {
     "finding": ("add_findings", "findings"),
     "assumption": ("add_assumptions", "assumptions"),
     "requirement": ("add_requirements", "requirements"),
+    "constraint": ("add_constraints", "constraints"),
     "open-question": ("add_open_questions", "openQuestions"),
     "evidence": ("add_evidence", "evidence"),
     "blocker": ("add_blockers", "blockers"),
@@ -1083,6 +1085,8 @@ def main_cognition(root: Path, args: argparse.Namespace) -> int:
                 kwargs["add_findings"], subject_key = [semantic_text], "findings"
             elif args.cognition_command == "assumption":
                 kwargs["add_assumptions"], subject_key = [semantic_text], "assumptions"
+            elif args.cognition_command == "constraint":
+                kwargs["add_constraints"], subject_key = [semantic_text], "constraints"
             elif args.cognition_command == "requirement":
                 kwargs["add_requirements"], subject_key = [semantic_text], "requirements"
             elif args.cognition_command == "open-question":
@@ -1110,6 +1114,7 @@ def main_cognition(root: Path, args: argparse.Namespace) -> int:
         "taskId": state.get("taskId"), "status": state.get("status"),
         "decisions": state.get("decisions", []), "findings": state.get("findings", []),
         "assumptions": state.get("assumptions", []), "requirements": state.get("requirements", []),
+        "constraints": state.get("constraints", []),
         "openQuestions": state.get("openQuestions", []), "evidence": state.get("evidence", []), "blockers": state.get("blockers", []),
         "nextAction": state.get("nextStep", ""), "subject": subject or None, "knowledgeWarnings": warnings,
         "journal": journal_status(root, str(state.get("taskId") or "")),
@@ -1119,7 +1124,7 @@ def main_cognition(root: Path, args: argparse.Namespace) -> int:
     else:
         if args.cognition_command == "status":
             print(f"Cognition: task={payload['taskId']} status={payload['status']}")
-            for key, title in (("decisions","decisions"),("findings","findings"),("assumptions","assumptions"),("requirements","requirements"),("openQuestions","open questions"),("evidence","evidence"),("blockers","blockers")):
+            for key, title in (("decisions","decisions"),("findings","findings"),("assumptions","assumptions"),("requirements","requirements"),("constraints","constraints"),("openQuestions","open questions"),("evidence","evidence"),("blockers","blockers")):
                 values = payload[key]
                 if values:
                     print(f"{title}: " + "; ".join(values))
@@ -1495,6 +1500,7 @@ def _work_report(root: Path) -> dict:
         "findings": list(state.get("findings", [])),
         "assumptions": list(state.get("assumptions", [])),
         "requirements": list(state.get("requirements", [])),
+        "constraints": list(state.get("constraints", [])),
         "openQuestions": list(state.get("openQuestions", [])),
         "evidence": list(state.get("evidence", [])),
         "blockers": list(state.get("blockers", [])),
@@ -1669,6 +1675,7 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             ("findings", "finding"),
             ("assumptions", "assumption"),
             ("requirements", "requirement"),
+            ("constraints", "constraint"),
             ("openQuestions", "question"),
             ("evidence", "evidence"),
             ("blockers", "blocker"),
@@ -1750,7 +1757,7 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
 def configure_knowledge_parser(parser: argparse.ArgumentParser) -> None:
     sub = parser.add_subparsers(dest="knowledge_command", required=True)
     promote = sub.add_parser("promote", help="expert primitive: promote exact recorded cognition; routine workflow should use cognition + checkpoint classification")
-    promote.add_argument("kind", choices=("decision", "finding", "assumption", "requirement", "open_question", "evidence"))
+    promote.add_argument("kind", choices=("decision", "finding", "assumption", "requirement", "constraint", "open_question", "evidence"))
     promote.add_argument("text", help="exact cognition text already recorded in current task")
     promote.add_argument("--subject", required=True, help="stable human-readable knowledge subject")
     promote.add_argument("--anchor", action="append", default=[], help="semantic identity related to this knowledge")
@@ -1788,7 +1795,7 @@ def configure_knowledge_parser(parser: argparse.ArgumentParser) -> None:
     why.add_argument("--json", action="store_true", dest="json_output")
 
     listing = sub.add_parser("list", help="list durable tracked project knowledge")
-    listing.add_argument("--kind", choices=("decision", "finding", "assumption", "requirement", "open_question", "evidence", "source"))
+    listing.add_argument("--kind", choices=("decision", "finding", "assumption", "requirement", "constraint", "open_question", "evidence", "source"))
     listing.add_argument("--subject")
     listing.add_argument("--json", action="store_true", dest="json_output")
     status = sub.add_parser("status", help="show durable knowledge counts and reconciliation health")

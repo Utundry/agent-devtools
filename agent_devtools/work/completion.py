@@ -188,6 +188,24 @@ def _executed_verification_covers_affected(item: dict[str, Any] | None) -> bool:
     )
 
 
+def _check_knowledge(knowledge: dict[str, Any]) -> None:
+    unregistered = [d["path"] for d in knowledge.get("sourceDiagnostics", [])
+                    if d["code"] == "unregistered-markdown"]
+    if unregistered:
+        raise TaskStateError("Unregistered Markdown knowledge: " + ", ".join(unregistered[:5])
+                             + ". Add to knowledgeSources.markdown.include or fence examples, "
+                             "then run knowledge validate and retry work complete.")
+    errors = [d for d in knowledge.get("sourceDiagnostics", []) if d.get("severity") == "error"]
+    if errors:
+        details = [f"{d.get('path', 'knowledge')}:{d.get('line', '?')} [{d['code']}] {d['message']}"
+                   for d in errors[:5]]
+        raise TaskStateError("Fix knowledge sources and retry work complete.\n" + "\n".join(details))
+    if not knowledge.get("ok"):
+        raise TaskStateError(
+            "cannot complete work while durable knowledge has conflicts or dangling supersedes; run knowledge validate to inspect source diagnostics"
+        )
+
+
 def complete_work(
     root: Path,
     *,
@@ -202,16 +220,7 @@ def complete_work(
 ) -> dict[str, Any]:
     state = _require_ready_task(root)
     knowledge = validate_knowledge(root)
-    unregistered = [d["path"] for d in knowledge.get("sourceDiagnostics", [])
-                    if d["code"] == "unregistered-markdown"]
-    if unregistered:
-        raise TaskStateError("Unregistered Markdown knowledge: " + ", ".join(unregistered[:5])
-                             + ". Add to knowledgeSources.markdown.include or fence examples, "
-                             "then run knowledge validate and retry work complete.")
-    if not knowledge.get("ok"):
-        raise TaskStateError(
-            "cannot complete work while durable knowledge has conflicts or dangling supersedes; run knowledge validate to inspect source diagnostics"
-        )
+    _check_knowledge(knowledge)
 
     adaptive = bool(verification_command)
     semantic_promotions: list[str] = []
@@ -264,10 +273,7 @@ def complete_work(
         executed = latest_verification(root) or executed_raw
         semantic, semantic_promotions = _promote_required_semantics(root)
         knowledge = validate_knowledge(root)
-        if not knowledge.get("ok"):
-            raise TaskStateError(
-                "cannot complete work while durable knowledge has conflicts or dangling supersedes; run knowledge validate to inspect source diagnostics"
-            )
+        _check_knowledge(knowledge)
 
     if profile.verification_mode == "check":
         latest = executed if _executed_verification_covers_affected(executed) else None

@@ -45,6 +45,7 @@ class ParsedKnowledge:
     section: Section
     metadata: dict[str, Any]
     statement: str
+    ancestor_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -218,7 +219,7 @@ def parse_markdown(text: str, *, path: str, defaults: dict[str, Any] | None = No
             html_comment = True
         i += 1
 
-    # One reverse pass computes boundaries; a forward stack detects nested
+    # One reverse pass computes boundaries; a forward stack links nested
     # semantic sections even if a containing section is malformed.
     ends: dict[int, int] = {}
     stack: list[tuple[int, int]] = []
@@ -227,16 +228,18 @@ def parse_markdown(text: str, *, path: str, defaults: dict[str, Any] | None = No
             stack.pop()
         ends[start] = stack[-1][0] if stack else len(lines)
         stack.append((start, level))
-    active: list[tuple[int, int]] = []
+    active: list[int] = []
+    children: dict[int, list[int]] = {}
+    ancestors: dict[int, tuple[int, ...]] = {}
     for start, level, _ in headings:
-        while active and active[-1][1] >= level:
+        if start not in markers:
+            continue
+        while active and ends[active[-1]] <= start:
             active.pop()
-        if start in markers:
-            if active:
-                bad.update(p for p, _ in active)
-                bad.add(start)
-                diagnostics.append(_diag(path, start + 1, 'nested-knowledge', 'nested semantic sections are not supported'))
-            active.append((start, level))
+        if active:
+            children.setdefault(active[-1], []).append(start)
+        ancestors[start] = tuple(active)
+        active.append(start)
 
     slugs = {start: _simple_slug(title) for start, _, title in headings}
     counts = Counter(slug for slug in slugs.values() if slug is not None)
@@ -258,11 +261,21 @@ def parse_markdown(text: str, *, path: str, defaults: dict[str, Any] | None = No
         marker_end, data = markers[start]
         if data is None:
             continue
-        body = '\n'.join(lines[marker_end + 1:ends[start]]).strip()
+        # Exclude whole direct child subtrees. Resume at the next sibling,
+        # including ordinary unmarked subsections owned by this record.
+        cursor = marker_end + 1
+        parts = []
+        for child in children.get(start, ()):
+            parts.extend(lines[cursor:child])
+            cursor = ends[child]
+        parts.extend(lines[cursor:ends[start]])
+        body = '\n'.join(parts).strip()
         if not body:
             diagnostics.append(_diag(path, start + 1, 'empty-statement', 'knowledge body is empty'))
             continue
-        knowledge.append(ParsedKnowledge(section, data, body))
+        ids = tuple(markers[parent][1]['id'] for parent in ancestors[start]
+                    if parent not in bad and isinstance((markers[parent][1] or {}).get('id'), str))
+        knowledge.append(ParsedKnowledge(section, data, body, ids))
     return MarkdownResult(tuple(sections), tuple(knowledge), tuple(diagnostics), has_marker=has_marker)
 
 

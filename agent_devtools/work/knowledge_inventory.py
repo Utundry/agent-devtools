@@ -83,6 +83,8 @@ def read_inventory(root: Path, markdown_paths: Iterable[str] = (), *,
             locator = {'kind': 'markdown', 'relativePath': path, 'heading': sec.title,
                        'startLine': sec.start_line, 'endLine': sec.end_line,
                        'anchor': sec.anchor, 'sourceSha256': parsed.source_sha256}
+            if item.ancestor_ids:
+                locator['ancestorIds'] = list(item.ancestor_ids)
             candidates.append((record, locator))
 
     by_id: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {}

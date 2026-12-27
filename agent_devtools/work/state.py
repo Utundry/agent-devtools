@@ -359,6 +359,7 @@ def update_task(
         "findings": "finding",
         "assumptions": "assumption",
         "requirements": "requirement",
+        "constraints": "constraint",
         "openQuestions": "question",
         "evidence": "evidence",
         "blockers": "blocker",
@@ -395,7 +396,7 @@ def update_task(
     if semantic_compact is not None:
         from .knowledge_compact import validate_compact
         if (len(new_events) != 1 or not new_events[0][2]
-                or new_events[0][0] not in {"decision", "finding", "assumption", "requirement", "question", "evidence"}):
+                or new_events[0][0] not in {"decision", "finding", "assumption", "requirement", "constraint", "question", "evidence"}):
             raise TaskStateError("compact knowledge requires exactly one new subject-bearing promotable event")
         try:
             semantic_compact = validate_compact(semantic_compact)

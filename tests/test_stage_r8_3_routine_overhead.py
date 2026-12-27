@@ -27,6 +27,21 @@ class RoutineOverheadReductionTests(unittest.TestCase):
         align_task(root, no_material_gaps=True, resolution="ready")
         return tmp, root, state["taskId"]
 
+    def test_constraint_capture_and_promotion(self):
+        from agent_devtools.work.knowledge import load_records
+        tmp, root, task_id = self.make_root()
+        self.addCleanup(tmp.cleanup)
+        cmds = [
+            ['constraint', 'First rule', '--subject', 'project.limit'],
+            ['batch', '--stdin', '--promote-required'],
+        ]
+        payload = [dict(kind='constraint', text='Second rule', subject='project.size')]
+        with patch('sys.stdin', io.StringIO(json.dumps(payload))), contextlib.redirect_stdout(io.StringIO()):
+            for cmd in cmds:
+                self.assertEqual(0, main_cognition(root, parser().parse_args(['cognition', *cmd])))
+        self.assertEqual(['First rule', 'Second rule'], load_task_state(root)['constraints'])
+        self.assertEqual(['constraint', 'constraint'], [r['kind'] for r in load_records(root)])
+
     def test_batch_cognition_preserves_distinct_typed_events_and_sources(self) -> None:
         tmp, root, task_id = self.make_root()
         try:

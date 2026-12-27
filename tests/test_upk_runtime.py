@@ -219,6 +219,16 @@ class UPKRuntimeTests(unittest.TestCase):
         self.write_config()
         self.assertTrue(validate_knowledge(self.root)['ok'])
 
+    def test_closeout_reports_location_and_supported_kinds(self):
+        self.task()
+        self.doc(self.section(kind='unknown'))
+        args = ['complete', '--knowledge-review', 'updated', '--acceptance-review', 'not-applicable',
+                '--review-note', 'Review Markdown errors']
+        code, out, err = self.command(configure_work_parser, main_work, args)
+        self.assertNotEqual(0, code)
+        self.assertIn('docs/UPDATES.md:1 [invalid-knowledge]', out + err)
+        self.assertIn('requirement, constraint', out + err)
+
     def test_complete_rejects_missing_registration_then_recovers(self):
         self.config['knowledgeSources']['markdown']['include'] = []
         self.write_config()

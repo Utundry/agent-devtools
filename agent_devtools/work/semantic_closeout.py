@@ -15,10 +15,11 @@ _KNOWLEDGE_KIND = {
     "finding": "finding",
     "assumption": "assumption",
     "requirement": "requirement",
+    "constraint": "constraint",
     "question": "open_question",
     "evidence": "evidence",
 }
-_REQUIRED_DURABLE_KINDS = {"decision", "requirement"}
+_REQUIRED_DURABLE_KINDS = {"decision", "requirement", "constraint"}
 _ADVISORY_DURABLE_KINDS = {"finding", "assumption", "question"}
 
 
@@ -218,7 +219,7 @@ def semantic_checkpoint(root: Path) -> dict[str, Any]:
         "possibleStaleCognition": possible_stale_cognition(events),
         "clean": not required,
         "policy": {
-            "required": "subject-bearing decisions and requirements must have durable representation",
+            "required": "subject-bearing decisions, requirements and constraints must have durable representation",
             "advisory": "subject-bearing findings, assumptions and questions are review candidates only",
             "subjectless": "session-local cognition does not create promotion bureaucracy",
             "stale": "same/refined subject with different task-local assumption/question text is a review warning only; never auto-delete or supersede",

@@ -14,12 +14,13 @@ from .state import load_task_state, utc_now
 
 KNOWLEDGE_FORMAT = "agent-devtools-project-knowledge"
 KNOWLEDGE_VERSION = 1
-_ALLOWED_KINDS = {"decision", "finding", "assumption", "requirement", "open_question", "evidence", "source"}
+_ALLOWED_KINDS = {"decision", "finding", "assumption", "requirement", "constraint", "open_question", "evidence", "source"}
 _ALLOWED_STATUS = {
     "decision": {"active", "superseded"},
     "finding": {"open", "confirmed", "resolved", "invalidated"},
     "assumption": {"active", "confirmed", "rejected", "expired"},
     "requirement": {"active", "superseded"},
+    "constraint": {"active", "superseded"},
     "open_question": {"open", "resolved", "superseded"},
     "evidence": {"active", "superseded"},
     "source": {"active", "superseded"},
@@ -31,6 +32,7 @@ _EVENT_TO_KNOWLEDGE_KIND = {
     "finding": "finding",
     "assumption": "assumption",
     "requirement": "requirement",
+    "constraint": "constraint",
     "question": "open_question",
     "evidence": "evidence",
 }
@@ -82,7 +84,7 @@ def validate_record(payload: Any) -> dict[str, Any]:
         raise KnowledgeError("unsupported knowledge record format/version")
     kind = str(payload.get("kind") or "").strip()
     if kind not in _ALLOWED_KINDS:
-        raise KnowledgeError("knowledge kind must be decision, finding, assumption, requirement, open_question, evidence or source")
+        raise KnowledgeError("knowledge kind must be decision, finding, assumption, requirement, constraint, open_question, evidence or source")
     statement = str(payload.get("statement") or "").strip()
     if not statement:
         raise KnowledgeError("knowledge statement is empty")
@@ -200,7 +202,7 @@ def effective_statuses(records: list[dict[str, Any]]) -> dict[str, str]:
     status: dict[str, str] = {}
     for item in records:
         value = item["status"]
-        if item["kind"] in {"decision", "requirement", "open_question", "evidence", "source"} and item["id"] in superseded:
+        if item["kind"] in {"decision", "requirement", "constraint", "open_question", "evidence", "source"} and item["id"] in superseded:
             value = "superseded"
         status[item["id"]] = value
     return status
@@ -259,11 +261,11 @@ def promote(
 ) -> dict[str, Any]:
     kind = kind.strip()
     if kind not in _ALLOWED_KINDS or kind == "source":
-        raise KnowledgeError("knowledge kind must be decision, finding, assumption, requirement, open_question or evidence")
+        raise KnowledgeError("knowledge kind must be decision, finding, assumption, requirement, constraint, open_question or evidence")
     state = load_task_state(root)
     if state is None:
         raise KnowledgeError("no task state exists; durable promotion requires current task provenance")
-    key = {"decision": "decisions", "finding": "findings", "assumption": "assumptions", "requirement": "requirements", "open_question": "openQuestions", "evidence": "evidence"}[kind]
+    key = {"decision": "decisions", "finding": "findings", "assumption": "assumptions", "requirement": "requirements", "constraint": "constraints", "open_question": "openQuestions", "evidence": "evidence"}[kind]
     text = text.strip()
     if text not in state.get(key, []):
         raise KnowledgeError(f"cannot promote unrecorded session {kind}; record it with cognition first")

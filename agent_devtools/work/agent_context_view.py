@@ -107,6 +107,8 @@ def render_item(item: dict[str, Any]) -> str:
             lines.append(_field("activeScope" if field == "scope" else field, item[field]))
     source = item.get("source")
     if source:
+        if source.get("ancestorIds"):
+            lines.append("Ancestors: " + " → ".join("knowledge:" + ident for ident in source["ancestorIds"]))
         path = source["path"]
         anchor = source.get("anchor")
         lines.append(f"Source: {path}#{anchor}" if anchor else f"Source: {path}")
