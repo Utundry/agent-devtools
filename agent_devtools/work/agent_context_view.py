@@ -32,7 +32,7 @@ _LABELS = {
     "omitted": "Omitted", "runtimeWarnings": "Warnings",
 }
 _ITEM_FIELDS = ("id", "kind", "subject", "mode", "statement", "summary", "summarySource", "compactStatus",
-                "constraints", "exceptions", "scope", "confidence", "evidenceRefs", "sourceRefs", "source", "revisionRef", "shortRef")
+                "constraints", "exceptions", "scope", "confidence", "evidenceRefs", "references", "sourceRefs", "source", "revisionRef", "shortRef")
 
 
 def _json(value: Any) -> str:
@@ -102,7 +102,7 @@ def render_item(item: dict[str, Any]) -> str:
     if item.get("compactStatus") == "stale":
         lines.append("Authored summary is stale; read the exact statement.")
 
-    for field in ("constraints", "exceptions", "scope", "confidence", "evidenceRefs", "sourceRefs"):
+    for field in ("constraints", "exceptions", "scope", "confidence", "evidenceRefs", "references", "sourceRefs"):
         if item.get(field):
             lines.append(_field("activeScope" if field == "scope" else field, item[field]))
     source = item.get("source")

@@ -1204,7 +1204,12 @@ def _render_begin_knowledge(projection: dict) -> None:
 
 
 def main_begin(root: Path, args: argparse.Namespace) -> int:
+    from .. import projects
     try:
+        try:
+            project, related = projects.config(root)
+        except (ValueError, OSError) as exc:
+            raise WorkEntryError(str(exc)) from exc
         current_profile = load_profile(root)
         profile_hint = str(getattr(args, "profile", "") or "").strip()
         if profile_hint and profile_hint != current_profile.profile_id:
@@ -1308,6 +1313,8 @@ def main_begin(root: Path, args: argparse.Namespace) -> int:
             payload["configurationReview"] = guidance["bestPractices"]
         if guidance["hints"] or guidance["diagnostics"] or guidance["omitted"]:
             payload["guidance"] = guidance
+        if project:
+            payload["projects"] = projects.on_begin(root, project, related)
         if recovered_context is not None:
             payload["recoveredContext"] = recovered_context
     except (TaskStateError, WorkEntryError, KnowledgeError, ContextProjectionError) as exc:
@@ -1364,6 +1371,12 @@ def main_begin(root: Path, args: argparse.Namespace) -> int:
             print(f"  recovery: unavailable ({receipt.get('reason')}); do not assume context is complete")
         if recovered_context is not None:
             print(json.dumps(recovered_context, ensure_ascii=False, separators=(",", ":")))
+    if project and not args.json_output:
+        info = payload["projects"]
+        if "warning" in info:
+            print("  registry warning: " + info["warning"])
+        for name, row in info.get("related", {}).items():
+            print(f"  project {name} ({row['relation']}): {row['status']}")
     return 2 if recovered_context is not None and recovered_context.get("status") != "ok" else 0
 
 

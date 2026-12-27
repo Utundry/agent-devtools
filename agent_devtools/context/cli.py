@@ -65,6 +65,7 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     why.add_argument("--projection", metavar="ID", help="read retained diagnostic metadata for an earlier projection; no historical content guarantee")
     expand = sub.add_parser("expand", help="expand a knowledge:<id> reference from a compact context cue")
     expand.add_argument("reference")
+    expand.add_argument("--checkout", help="explicit local checkout id from projects list")
     expand.add_argument("--json", action="store_true", dest="json_output")
     history = sub.add_parser("task-history", help="list preserved task boundary snapshots")
     history.add_argument("--limit", type=int, default=20)
@@ -384,11 +385,25 @@ def main(root: Path, args: argparse.Namespace) -> int:
                     print("Exact historical content reference unavailable.")
             return 0
         if args.context_command == "expand":
-            payload = expand_context(root, args.reference)
+            if args.reference.startswith("project:"):
+                from .. import projects
+                from ..work.knowledge import KnowledgeError
+                try:
+                    payload = projects.expand(root, args.reference, args.checkout)
+                except (ValueError, OSError, KeyError, TypeError, KnowledgeError) as exc:
+                    raise ContextProjectionError(str(exc)) from exc
+            elif args.checkout:
+                raise ContextProjectionError("--checkout requires a project reference")
+            else:
+                payload = expand_context(root, args.reference)
             if args.json_output:
                 print(json.dumps(payload, ensure_ascii=False, indent=2))
             else:
                 record = payload["record"]
+                if "origin" in payload:
+                    print(payload["reference"], json.dumps(payload["origin"], ensure_ascii=False))
+                for ref in record.get("references", []):
+                    print("reference: " + ref)
                 print(
                     f"{record['id']} {record['kind']} {payload['effectiveLifecycleStatus']} · "
                     f"{record['subject']} · {record['statement']}"

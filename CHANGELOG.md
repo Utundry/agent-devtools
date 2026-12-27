@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add portable project links, local checkout selection and explicit offline snapshots. See [related projects](docs/related-projects.md).
+
 - Support nested Markdown knowledge with independent revisions and ancestor references. Add standalone constraint records and show source errors during completion. See [knowledge hierarchy](docs/knowledge-hierarchy.md).
 
 - 0.17.10 adds managed documentation guidance and identifies changed active knowledge without supported source anchors or component mappings. These hints are advisory.

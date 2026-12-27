@@ -25,7 +25,7 @@ _HEADING = re.compile(r'^ {0,3}(#{1,6})[ \t]+(.*)$')
 _FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
 _MARKER = re.compile(r'^ {0,3}<!--\s*knowledge\s*:')
 _DEFAULT_FIELDS = {'kind', 'subject', 'scope', 'status', 'lifecycleStatus'}
-_ARRAY_FIELDS = {'scope', 'supersedes', 'sourceRefs', 'evidenceRefs', 'anchors'}
+_ARRAY_FIELDS = {'references', 'scope', 'supersedes', 'sourceRefs', 'evidenceRefs', 'anchors'}
 _STRING_FIELDS = {'id', 'kind', 'subject', 'status', 'lifecycleStatus', 'confidence',
                   'url', 'title', 'accessedAtUtc'}
 _METADATA_FIELDS = _STRING_FIELDS | _ARRAY_FIELDS | {'compactKnowledge', 'claims'}

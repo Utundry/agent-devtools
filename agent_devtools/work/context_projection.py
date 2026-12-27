@@ -489,6 +489,7 @@ def _cue(item: dict[str, Any], *, full: bool, cue_limit: int = 180) -> dict[str,
         "confidence": record.get("confidence"),
         "expandRef": f"knowledge:{record['id']}",
         "mode": "full" if full else "cue",
+        **({"references": record["references"]} if record.get("references") else {}),
         **_source_fields(item),
     }
     statement = str(record.get("statement") or "")

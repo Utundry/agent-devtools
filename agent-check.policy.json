@@ -204,6 +204,7 @@
         "agent.py",
         "agent_devtools/cli.py",
         "agent_devtools/project.py",
+        "agent_devtools/projects.py",
         "agent-tools.json",
         "agent-check.policy.json"
       ],

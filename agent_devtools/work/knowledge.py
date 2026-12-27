@@ -134,7 +134,18 @@ def validate_record(payload: Any) -> dict[str, Any]:
         if not isinstance(value, list):
             raise KnowledgeError(f"knowledge {key} must be an array")
         clean[key] = _strings(str(item) for item in value)
-    for key in ("scope", "evidenceRefs"):
+    if "references" in clean:
+        from ..projects import parse_reference
+        if not isinstance(clean["references"], list):
+            raise KnowledgeError("references must be an array")
+        for ref in clean["references"]:
+            try:
+                if not isinstance(ref, str):
+                    raise ValueError("expected string")
+                parse_reference(ref)
+            except ValueError as exc:
+                raise KnowledgeError(f"invalid project reference: {ref}") from exc
+    for key in ("scope", "evidenceRefs", "references"):
         if key not in clean:
             continue
         value = clean.get(key)

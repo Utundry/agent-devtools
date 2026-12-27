@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "knowledgeSources": {"markdown": {"include": ["docs/knowledge-hierarchy.md"]}},
+  "knowledgeSources": {"markdown": {"include": ["docs/knowledge-hierarchy.md", "docs/related-projects.md"]}},
   "runtimeUpdate": {
     "mode": "auto",
     "checkIntervalHours": 24
