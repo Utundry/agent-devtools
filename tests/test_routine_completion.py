@@ -20,6 +20,112 @@ from agent_devtools.work.state import TaskStateError, align_task, load_task_stat
 
 @unittest.skipUnless(shutil.which("git"), "Git is required")
 class RoutineCompletionTests(unittest.TestCase):
+    def test_no_change_cli_and_report(self):
+        stream = io.StringIO()
+        with patch("agent_devtools.cli.discover_project_root", return_value=self.root), redirect_stdout(stream):
+            self.assertEqual(0, cli.main(["work", "complete", "--no-change", "--knowledge-review", "unchanged",
+                                          "--acceptance-review", "not-applicable", "--review-note", "Read only"]))
+            self.assertEqual(0, cli.main(["work", "report"]))
+        self.assertIn("executed suites: 0", stream.getvalue())
+        self.assertIn("Closeout: no-change", stream.getvalue())
+        self.assertEqual([], self.reports())
+
+    def test_no_change_rejects_failure_or_forced_execution(self):
+        from agent_devtools.work.verification import record_verification
+        with self.assertRaises(TaskStateError):
+            complete_work(self.root, no_change=True, no_cache=True)
+        record_verification(self.root, label="check", status="fail", evidence=["log"], summary="failed")
+        with self.assertRaises(TaskStateError):
+            complete_work(self.root, no_change=True)
+
+    def test_previous_pass_requires_explicit_policy(self):
+        complete_work(self.root)
+        self.new_task()
+        out = complete_work(self.root)
+        self.assertEqual("executed", out["verificationAction"])
+        self.assertIn("disabled", out["verificationReason"])
+        self.assertEqual([], out["task"]["completionVerification"]["executedSuites"])
+
+    def test_previous_pass_tamper(self):
+        self.enable_previous()
+        self.reports()[0].write_text("{}")
+        out = complete_work(self.root)
+        self.assertIn("integrity", out["verificationReason"])
+        self.assertEqual((2, 2), (self.calls("src"), self.calls("docs")))
+
+    def test_previous_pass_environment(self):
+        self.enable_previous()
+        with patch.dict("os.environ", {"TEST_AFFECTED_ENV": "changed"}):
+            out = complete_work(self.root)
+        self.assertEqual("executed", out["verificationAction"])
+        self.assertEqual((2, 2), (self.calls("src"), self.calls("docs")))
+
+    def new_task(self):
+        start_task(self.root, goal="Read documentation", replace=True)
+        align_task(self.root, no_material_gaps=True)
+
+    def test_explicit_no_change(self):
+        out = complete_work(self.root, no_change=True)
+        self.assertEqual("no-change", out["verificationAction"])
+        self.assertIsNone(out["latestVerification"])
+        self.assertFalse(out["verificationPerformed"])
+        self.assertEqual([], self.reports())
+
+    def test_no_change_refuses_dirty_committed_and_missing_baseline(self):
+        path = self.root / "src/item.txt"
+        path.write_text("changed")
+        with self.assertRaises(TaskStateError):
+            complete_work(self.root, no_change=True)
+        self.commit()
+        with self.assertRaises(TaskStateError):
+            complete_work(self.root, no_change=True)
+        path.write_text("dirty")
+        self.new_task()
+        path.write_text("changed")
+        with self.assertRaises(TaskStateError):
+            complete_work(self.root, no_change=True)
+
+    def enable_previous(self):
+        path = self.root / "agent-tools.json"
+        config = json.loads(path.read_text())
+        for suite in config["check"]["commands"].values():
+            suite.update(cache=False, reuseAcrossTasksSeconds=3600)
+        path.write_text(json.dumps(config))
+        self.commit()
+        first = complete_work(self.root)
+        self.new_task()
+        return first
+
+    def test_previous_pass_reuse(self):
+        first = self.enable_previous()
+        out = complete_work(self.root)
+        self.assertEqual("reused-across-tasks", out["verificationAction"], out["verificationReason"])
+        self.assertIn(first["task"]["taskId"], out["verificationReason"])
+        self.assertEqual((1, 1), (self.calls("src"), self.calls("docs")))
+        self.assertEqual(1, len(self.reports()))
+
+    def test_previous_pass_changed_input(self):
+        self.enable_previous()
+        (self.root / "src/item.txt").write_text("new")
+        out = complete_work(self.root)
+        self.assertEqual("executed", out["verificationAction"])
+        self.assertEqual((2, 1), (self.calls("src"), self.calls("docs")))
+        self.assertIn("src", out["verificationReason"])
+
+    def test_previous_pass_force(self):
+        self.enable_previous()
+        complete_work(self.root, no_cache=True)
+        self.assertEqual((2, 2), (self.calls("src"), self.calls("docs")))
+
+    def test_previous_pass_expired(self):
+        from datetime import datetime, timedelta, timezone
+        self.enable_previous()
+        with patch("agent_devtools.check.freshness.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime.now(timezone.utc) + timedelta(days=1)
+            out = complete_work(self.root)
+        self.assertIn("expired", out["verificationReason"])
+        self.assertEqual((2, 2), (self.calls("src"), self.calls("docs")))
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

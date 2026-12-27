@@ -211,6 +211,7 @@ def complete_work(
     *,
     summary: str | None = None,
     run_verification: bool = True,
+    no_change: bool = False,
     no_cache: bool = False,
     resume: bool = False,
     verification_command: list[str] | tuple[str, ...] | None = None,
@@ -275,7 +276,22 @@ def complete_work(
         knowledge = validate_knowledge(root)
         _check_knowledge(knowledge)
 
-    if profile.verification_mode == "check":
+    if no_change:
+        from .state import clean_head
+        from .verification import _load
+        if adaptive or resume or no_cache or not run_verification or profile.verification_mode != "check":
+            raise TaskStateError("--no-change requires development completion without explicit verification flags")
+        if not state.get("cleanStartHead") or state.get("changedFiles") or clean_head(root) != state["cleanStartHead"]:
+            raise TaskStateError("clean unchanged Git baseline unavailable; retry work complete without --no-change")
+        records = _load(root)["records"]
+        check = next((r for r in reversed(records) if r.get("label") == "check"), None)
+        if (check and check.get("status") != "pass") or any(
+                r.get("status") != "pass" and r.get("completedAtUtc", "") >= state["startedAtUtc"] for r in records):
+            raise TaskStateError("unsuccessful verification; retry work complete without --no-change")
+        latest = None
+        verification_action = "no-change"
+        verification_reason = "Clean Git tree at both boundaries, same HEAD. No suite PASS claimed"
+    elif profile.verification_mode == "check":
         latest = executed if _executed_verification_covers_affected(executed) else None
         if latest is not None:
             verification_action = "executed-command"
@@ -291,7 +307,11 @@ def complete_work(
                 verification_reason = "Current successful check covers this task and project state"
             if not run_verification or not (no_cache or resume):
                 try:
-                    latest = validated_check_report(root, state)
+                    latest = validated_check_report(root, state, allow_previous=run_verification and not adaptive)
+                    origin = latest.get("verificationBinding", {}).get("taskId")
+                    if origin and origin != state["taskId"]:
+                        verification_action = "reused-across-tasks"
+                        verification_reason = f"Previous task {origin}, current inputs and coverage, within suite TTL"
                 except TaskStateError as exc:
                     if not run_verification:
                         raise
@@ -336,7 +356,20 @@ def complete_work(
         if not knowledge.get("ok"):
             raise TaskStateError("unified knowledge changed or became invalid during verification; run knowledge validate")
         semantic = require_semantic_closeout(root)
-    task = complete_task(root, summary=summary)
+    decision = {"action": verification_action, "reason": verification_reason}
+    if profile.verification_mode == "check" and verification_action != "executed-command":
+        rows = (latest or {}).get("checks", {})
+        decision["executedSuites"] = [
+            name for name, row in rows.items()
+            if verification_performed and not row.get("taskReuse")
+            and row.get("cache", {}).get("status") in ("miss", "bypass")]
+        if latest:
+            decision["sourceTaskId"] = latest.get("verificationBinding", {}).get("taskId")
+            decision["sourceReport"] = latest.get("runDirectory")
+            decision["coveredSuites"] = sorted(rows)
+        if no_change and clean_head(root) != state["cleanStartHead"]:
+            raise TaskStateError("Git tree changed during closeout; retry without --no-change")
+    task = complete_task(root, summary=summary, verification_decision=decision)
     return {
         "format": "agent-devtools-work-complete",
         "formatVersion": 1,

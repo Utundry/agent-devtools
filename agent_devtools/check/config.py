@@ -95,6 +95,7 @@ class SuiteCommand:
     chunks: tuple[ChunkCommand, ...] = ()
     idle_timeout_seconds: float | None = None
     reuse_within_task: bool = False
+    reuse_across_tasks_seconds: int = 0
 
 
 
@@ -361,6 +362,11 @@ def load_check_config(root: Path, config_path: Path | None = None) -> CheckConfi
             capture=_string_list(raw_outputs.get("capture", []), f"check.commands.{suite}.outputs.capture"),
         )
 
+        ttl = item.get("reuseAcrossTasksSeconds", 0)
+        if type(ttl) is not int or ttl < 0:
+            raise CheckConfigError(f"check.commands.{suite}.reuseAcrossTasksSeconds must be a nonnegative integer")
+        if ttl and (item.get("cache") is not False or chunks or not (inputs or file_set)):
+            raise CheckConfigError(f"check.commands.{suite}.reuseAcrossTasksSeconds requires cache:false, declared inputs and no chunks")
         reuse_within_task = item.get("reuseWithinTask", False)
         if type(reuse_within_task) is not bool:
             raise CheckConfigError(f"check.commands.{suite}.reuseWithinTask must be a boolean")
@@ -386,6 +392,7 @@ def load_check_config(root: Path, config_path: Path | None = None) -> CheckConfi
             chunks=tuple(chunks),
             idle_timeout_seconds=idle_timeout_seconds,
             reuse_within_task=reuse_within_task,
+            reuse_across_tasks_seconds=ttl,
         )
 
     raw_certification = check.get("certification", {})

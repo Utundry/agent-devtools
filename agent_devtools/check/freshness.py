@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -130,7 +131,7 @@ def reusable_task_suite(root: Path, prior: tuple[dict, dict] | None, binding: di
         return None
 
 
-def validated_check_report(root: Path, state: dict[str, Any]) -> dict[str, Any]:
+def validated_check_report(root: Path, state: dict[str, Any], *, allow_previous: bool = False) -> dict[str, Any]:
     """Validate report integrity, coverage and inputs without executing commands."""
     from .runner import _file_set_paths
     records = load_verification(root)["records"]
@@ -146,9 +147,21 @@ def validated_check_report(root: Path, state: dict[str, Any]) -> dict[str, Any]:
         binding = report.get("verificationBinding") or {}
         if report.get("status") != "pass" or not str(report.get("mode", "")).startswith("check-"):
             raise TaskStateError("verification is not a completed check run")
-        if binding.get("version") != 1 or binding.get("taskId") != state.get("taskId"):
+        previous = binding.get("taskId") != state.get("taskId")
+        if binding.get("version") != 1 or (previous and not allow_previous):
             raise TaskStateError("check is not bound to the current task; run work complete")
-        if report.get("completedAtUtc", "") < state.get("startedAtUtc", ""):
+        if previous:
+            if (not binding.get("taskId") or record.get("verificationKind") != "machine-check"
+                    or Path(binding["configPath"]) != Path("agent-tools.json")
+                    or report.get("mode") != "check-affected"):
+                raise TaskStateError("previous report is not a canonical affected check")
+            if any(r.get("status") != "pass" for r in records[records.index(record) + 1:]):
+                raise TaskStateError("unsuccessful verification after previous check")
+            completed = datetime.fromisoformat(report["completedAtUtc"].replace("Z", "+00:00"))
+            age = (datetime.now(timezone.utc) - completed).total_seconds()
+            if age < 0:
+                raise TaskStateError("previous check timestamp is in the future")
+        elif report.get("completedAtUtc", "") < state.get("startedAtUtc", ""):
             raise TaskStateError("verification is older than the current task")
         config = load_check_config(root, Path(binding["configPath"]))
         if (binding.get("engineFingerprint") != engine_fingerprint()
@@ -170,6 +183,10 @@ def validated_check_report(root: Path, state: dict[str, Any]) -> dict[str, Any]:
         if not current_groups.issubset(prior_groups):
             raise TaskStateError("current changes exceed check group coverage; run work complete")
         covered = {item["id"] for item in plan.selected}
+        if previous and (changed is None or not (changed or state.get("changedFiles")) or current_plan.fallback_full):
+            required = set(config.suite_order)
+        if previous and not covered:
+            raise TaskStateError("previous report contains no suites")
         if not required.issubset(covered):
             raise TaskStateError("current changes exceed check coverage; run work complete")
         inventory = FileInventory(root, config.ignore)
@@ -179,6 +196,20 @@ def validated_check_report(root: Path, state: dict[str, Any]) -> dict[str, Any]:
             files = _file_set_paths(root, spec.file_set, config.ignore) if spec.file_set else []
             row = report.get("checks", {}).get(suite) or {}
             result = row.get("result", {})
+            if previous:
+                ttl = spec.reuse_across_tasks_seconds
+                if not ttl:
+                    raise TaskStateError(f"cross-task reuse disabled for {suite}")
+                started = datetime.fromisoformat(row["startedAtUtc"].replace("Z", "+00:00"))
+                if started > completed or (datetime.now(timezone.utc) - started).total_seconds() >= ttl:
+                    raise TaskStateError(f"previous PASS expired for {suite} (TTL {ttl}s)")
+                key = binding["suites"].get(suite)
+                if not _physical_task_suite(report, suite, key):
+                    raise TaskStateError(f"no stable physical PASS for {suite}")
+                if key != suite_key(root, config, current_plan, suite, inventory.hashes(spec.inputs, files)):
+                    paths = sorted((changed or set()) | set(state.get("changedFiles", [])))
+                    detail = ". Changed paths: " + ", ".join(paths[:5]) if paths else ""
+                    raise TaskStateError(f"inputs, environment or execution changed for {suite}" + detail)
             if "taskReuse" in row:
                 origin_row = _task_reuse_origin(root, row["taskReuse"], binding,
                     state.get("startedAtUtc", ""), suite, binding["suites"].get(suite))

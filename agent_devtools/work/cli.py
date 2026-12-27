@@ -1447,6 +1447,7 @@ def configure_work_parser(parser: argparse.ArgumentParser) -> None:
                           help="user-visible acceptance outcome; pending for untested/delegated scenarios (required)")
     complete.add_argument("--review-note", default="",
                           help="specific evidence, reason or delegated-test reference (required)")
+    complete.add_argument("--no-change", action="store_true", help="close a read-only task with unchanged clean Git HEAD and no suite PASS claim")
     complete.add_argument("--no-cache", action="store_true", help="force selected checks to execute even when current PASS exists")
     complete.add_argument("--resume", action="store_true", help="resume compatible development verification chunks")
     complete.add_argument("--verify", action="store_true", help="execute the command after `--` before adaptive completion")
@@ -1524,6 +1525,7 @@ def _work_report(root: Path) -> dict:
         "evidence": list(state.get("evidence", [])),
         "blockers": list(state.get("blockers", [])),
         "nextAction": state.get("nextStep") or "",
+        "completionVerification": state.get("completionVerification"),
         "verification": verification_status(root),
         "knowledge": knowledge_status(root),
         "semanticJournal": journal_status(root, task_id),
@@ -1632,6 +1634,7 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
                 summary=args.summary,
                 run_verification=True,
                 no_cache=bool(args.no_cache),
+                no_change=getattr(args, "no_change", False),
                 resume=bool(args.resume),
                 verification_command=verify_argv or None,
                 verification_label=args.verify_label,
@@ -1707,6 +1710,9 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             )
             for kind, value in semantic_history:
                 print(f"  [unscoped {kind}] {value}")
+        decision = payload.get("completionVerification") or {}
+        if decision:
+            print(f"Closeout: {decision['action']} · {decision['reason']}")
         latest = payload["verification"].get("latest")
         if latest:
             assessment = str(latest.get("assessmentStatus") or latest["status"]).upper()
@@ -1732,6 +1738,11 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
         print(f"PASS: work completed · {payload['task']['goal']}")
         action = payload.get("verificationAction", "recorded")
         print(f"  verification: {action}")
+        if payload.get("verificationReason"):
+            print("  reason: " + payload["verificationReason"])
+        decision = payload["task"].get("completionVerification") or {}
+        if "executedSuites" in decision:
+            print(f"  executed suites: {len(decision['executedSuites'])}")
         if payload.get("verificationPerformed") and payload.get("verificationOutput"):
             print("  " + payload["verificationOutput"].replace("\n", "\n  "))
         if payload.get("semanticPromotions"):

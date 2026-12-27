@@ -490,7 +490,7 @@ def run_plan(
             if not accepted:
                 payload["diagnostics"] = list(dict.fromkeys(diagnostics))
             inventory.invalidate()
-            if accepted and spec.reuse_within_task and not spec.chunks:
+            if accepted and (spec.reuse_within_task or spec.reuse_across_tasks_seconds) and not spec.chunks:
                 # Bind only checks whose declared inputs did not change during execution.
                 after_files = _file_set_paths(root, spec.file_set, config.ignore) if spec.file_set else []
                 payload["taskReuseEligible"] = bool(input_hashes) and input_hashes == _input_hashes(root, spec, config, after_files, inventory)

@@ -276,6 +276,28 @@ def _preserve_outgoing_task(root: Path, *, reason: str) -> None:
         raise TaskStateError("current task changed during archival; retry the boundary operation")
 
 
+def clean_head(root: Path) -> str | None:
+    """One Git observation. Missing, dirty and unborn trees have no baseline."""
+    import subprocess
+    if not (root / ".git").exists():
+        return None
+    try:
+        lines = subprocess.check_output(
+            ["git", "--no-optional-locks", "status", "--porcelain=v2", "--branch",
+             "--untracked-files=normal", "--ignore-submodules=none"],
+            cwd=root, stderr=subprocess.DEVNULL, timeout=10).splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if not lines or any(not line.startswith(b"# ") for line in lines):
+        return None
+    for line in lines:
+        if line.startswith(b"# branch.oid "):
+            oid = line.split()[-1]
+            if len(oid) in (40, 64) and all(c in b"0123456789abcdef" for c in oid):
+                return oid.decode("ascii")
+    return None
+
+
 def start_task(
     root: Path,
     *,
@@ -290,6 +312,9 @@ def start_task(
     if path.exists() and not replace:
         raise TaskStateError("task state already exists; use task update or task start --replace")
     state = _base_state(goal)
+    baseline = clean_head(root)
+    if baseline:
+        state["cleanStartHead"] = baseline
     state["scope"] = _strings(scope)
     state["constraints"] = _strings(constraints)
     state["definitionOfDone"] = _strings(definition_of_done)
@@ -445,7 +470,8 @@ def clear_task(root: Path) -> bool:
     return True
 
 
-def complete_task(root: Path, *, summary: str | None = None) -> dict[str, Any]:
+def complete_task(root: Path, *, summary: str | None = None,
+                  verification_decision: dict[str, Any] | None = None) -> dict[str, Any]:
     state = load_task_state(root)
     if state is None:
         raise TaskStateError("no task state exists; use task start first")
@@ -455,6 +481,8 @@ def complete_task(root: Path, *, summary: str | None = None) -> dict[str, Any]:
         raise TaskStateError("cannot finish task before the task-gap alignment gate is ready")
     if summary is not None:
         state["summary"] = summary.strip()
+    if verification_decision is not None:
+        state["completionVerification"] = verification_decision
     state["status"] = "completed"
     state["nextStep"] = ""
     state["completedAtUtc"] = utc_now()
