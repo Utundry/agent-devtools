@@ -184,7 +184,7 @@ def invoke(root, name, args, parser):
         if "events" in args:
             parsed.batch_json = json.dumps(args["events"], ensure_ascii=False)
         parsed.operation_sink = results.append
-        code = dispatch(parsed, argv)
+        code = dispatch(parsed, argv, parser)
     if results:
         return code, results[0]
     return code or 2, {"status": "blocked", "diagnostic": diagnostics.getvalue().strip()[:4096]}

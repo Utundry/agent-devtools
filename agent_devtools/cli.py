@@ -346,10 +346,10 @@ def _main_impl(argv: list[str] | None = None) -> int:
                   "for multiple typed events use agent cognition batch --stdin (JSON array).",
                   file=sys.stderr)
         raise
-    return dispatch(args, raw_argv)
+    return dispatch(args, raw_argv, cli_parser)
 
 
-def dispatch(args: argparse.Namespace, raw_argv: list[str]) -> int:
+def dispatch(args: argparse.Namespace, raw_argv: list[str], cli_parser: argparse.ArgumentParser) -> int:
     if args.command == "launchers":
         from .bootstrap import local_launchers
         try:

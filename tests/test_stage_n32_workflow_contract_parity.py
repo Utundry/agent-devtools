@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,6 +20,23 @@ class ExecutableWorkflowContractTests(unittest.TestCase):
             encoding="utf-8",
         )
         return tmp, root
+
+    def test_cli_inventory_through_real_entrypoint(self) -> None:
+        agent = Path(__file__).resolve().parents[1] / "agent.py"
+        tmp, root = self.make_root()
+        with tmp:
+            def run(*args):
+                result = subprocess.run(
+                    [sys.executable, str(agent), *args, "--json"],
+                    cwd=root, capture_output=True, encoding="utf-8",
+                )
+                self.assertEqual(0, result.returncode, result.stderr)
+                return json.loads(result.stdout)
+
+            capabilities = run("capabilities")
+            self.assertTrue(capabilities["toolVersion"])
+            self.assertIn("workflow validate", capabilities["cliCommands"])
+            self.assertEqual("pass", run("workflow", "validate")["status"])
 
     def test_real_parser_inventory_contains_workflow_paths(self) -> None:
         commands = set(_command_inventory(parser()))
