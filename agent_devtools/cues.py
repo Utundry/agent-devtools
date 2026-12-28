@@ -93,7 +93,7 @@ def _inspect(path, target):
     return {"target": target, "runtime": runtime, "observed": markers, "olderVersion": _older(path)}
 
 
-def opportunities(root, signals, guidance, linked=(), explicit=None, local_only=False):
+def opportunities(root, signals, guidance, linked=(), explicit=None, local_only=False, *, task=None, repeat=False):
     project, relations = projects.config(root)
     candidates, observations = [], []
     if explicit:
@@ -149,7 +149,37 @@ def opportunities(root, signals, guidance, linked=(), explicit=None, local_only=
         level, message = ACTIONS[action]
         result.append(dict(target=target, opportunity=action, level=level, reason=reason,
                            summary=message, **({"expandRef": "instruction:project-initialize"} if action == INIT else {})))
+    if result and task and task.get("taskId"):
+        result = _task_offers(root, task, result, repeat)
     return {"opportunities": result[:4], "projectsObserved": observations, "omittedOpportunities": max(0, len(result)-4)}
+
+
+def _task_offers(root, task, offers, repeat):
+    """Filter before pagination. Delivery never changes a user's decision."""
+    try:
+        path, history = _history(root, task)
+        if not path:
+            return offers
+        seen = history.setdefault("offeredOpportunities", [])
+        if not isinstance(seen, list) or not all(isinstance(key, str) for key in seen):
+            return offers
+        known = set(seen)
+        initial_count = len(known)
+        visible = []
+        for offer in offers:
+            if offer["level"] in ("suggest", "confirm"):
+                key = fingerprint([offer["target"], offer["opportunity"], offer["reason"]])
+                if not repeat and key in known:
+                    continue
+                if len(visible) < 4 and key not in known and len(seen) < 256:
+                    seen.append(key)
+                    known.add(key)
+            visible.append(offer)
+        if len(known) > initial_count:
+            atomic_json_write(path, history)
+        return visible
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError):
+        return offers  # Missing history must never hide an actionable prompt.
 
 
 def _history(root, task):
@@ -240,7 +270,7 @@ def scan(root, entry, profile, guidance, *, extra=(), linked=(), explicit=None, 
     except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
         data["diagnostics"].append(str(exc))
     try:
-        data.update(opportunities(root, signals, guidance, linked, explicit))
+        data.update(opportunities(root, signals, guidance, linked, explicit, task=task, repeat=repeat))
     except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
         if explicit:
             raise
@@ -362,7 +392,8 @@ def guidance_opportunities(root, guidance, signals=()):
         project = projects.config(root)[0]
         if not project:
             return []
-        rows = opportunities(root, set(signals), guidance, local_only=True)
+        from .work.state import load_task_state
+        rows = opportunities(root, set(signals), guidance, local_only=True, task=load_task_state(root))
         return rows["opportunities"]
     except (OSError, RuntimeError, ValueError, TypeError, KeyError):
         return []

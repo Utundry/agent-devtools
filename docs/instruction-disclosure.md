@@ -33,6 +33,8 @@ Inspect declared, uniquely resolved development checkouts on entry. When moving 
 
 Automatic observations are read-only. Suggest items describe improvements. Confirm items require actual user agreement before acting. Manual items require explicit selection. Group independent optional questions, continue unrelated work and never treat silence as consent. For a missing runtime, offer install with setup, install only, defer, decline or suppress. Explain that setup may change project configuration, tests and knowledge sources. After consent expand `instruction:project-initialize` and use the approved installer.
 
+Within a task, cue history remembers displayed suggestions and confirmation requests by project ID, action and reason. A changed version pair or a new task makes the recommendation eligible again. Use `cue scan --repeat` to redisplay eligible recommendations. Explicit decisions still apply. Hidden recommendations leave project observations available in JSON and never imply consent. Manual checkout selection remains visible.
+
 Record the response under the project ID with `cue decide gipric.v2 project.devtools.initialize accepted --choice configure --user-confirmed`. The install-only choice is `install`. Record `applied` after verification. Other decisions include `declined`, `suppressed`, `obsolete` and `deferred --reconsider YYYY-MM-DD` (UTC). A deferral without a date stays quiet until explicitly revised. The private opportunities-v1.json in the registry home follows the ID across local moves. It does not sync across machines. Decision records are attestations only. They neither execute actions nor authorize future changes.
 
 ## Architecture hints during routing

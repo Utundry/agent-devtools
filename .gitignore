@@ -1,6 +1,4 @@
 # Agent DevTools derived/runtime state
-.agent-cache/
-.agent-work/
 .agent-updates/
 __pycache__/
 *.pyc
@@ -9,3 +7,10 @@ __pycache__/
 build/
 dist/
 *.tmp
+
+# >>> Agent DevTools bootstrap >>>
+devtools/agent/
+.agent-cache/
+.agent-work/
+.agent-bootstrap-report.json
+# <<< Agent DevTools bootstrap <<<

@@ -21,6 +21,8 @@ class ContextualCues(unittest.TestCase):
         base = Path(tmp.name)
         self.root = base / "source"
         self.root.mkdir()
+        # Anchor CLI discovery here even when the temporary parent is a Git checkout.
+        (self.root / "agent-tools.json").write_text('{"version":1}')
         self.target = base / "v2"
         self.target.mkdir()
         (self.target / "composer.json").write_text("{}")
@@ -90,6 +92,40 @@ class ContextualCues(unittest.TestCase):
             cues.opportunities(self.root,set(),{},explicit=("other",self.target))
         projects.register(self.target, "v2", role="production")
         self.assertEqual(self.cli("cue","scan")["opportunities"][0]["level"],"manual")
+
+    def test_update_offer_is_task_local_and_version_specific(self):
+        (self.root / "agent-tools.json").write_text(json.dumps({"projectId": "pro", "version": 1,
+            "relatedProjects": [{"id": "v2", "relation": "order"}]}))
+        (self.target / "agent-tools.json").write_text('{"projectId":"v2","version":1}')
+        runtime = self.target / "devtools/agent"
+        (runtime / "agent_devtools").mkdir(parents=True)
+        (runtime / "agent.py").write_text("")
+        version = runtime / "agent_devtools/__init__.py"
+        version.write_text('__version__ = "0.1.0"')
+        projects.register(self.target, "v2")
+        first = self.cli("begin", "--goal", "Audit orders", "--no-context")["cueReview"]
+        self.assertEqual(first["opportunities"][0]["opportunity"], "project.update")
+        self.assertEqual(cues.dynamic(self.root)["opportunities"], [])
+        again = self.cli("cue", "scan")
+        self.assertEqual(again["opportunities"], [])
+        self.assertEqual(again["projectsObserved"][0]["olderVersion"], "0.1.0")
+        self.assertEqual(self.cli("cue", "scan", "--repeat")["opportunities"], first["opportunities"])
+        version.write_text('__version__ = "0.1.1"')
+        self.assertIn("0.1.1", self.cli("cue", "scan")["opportunities"][0]["reason"])
+        self.assertFalse(self.cli("cue", "report")["decisions"])
+        new = cues.scan(self.root, {"task": {"taskId": "next-task"}}, "development", {})
+        self.assertEqual(new["opportunities"][0]["opportunity"], "project.update")
+
+    def test_only_visible_offers_are_remembered(self):
+        task = {"taskId": "orders"}
+        links = ["project" + str(i) for i in range(6)]
+        def page():
+            return cues.opportunities(self.root, set(), {}, linked=links, task=task)
+        first = page()
+        self.assertEqual(first["omittedOpportunities"], 2)
+        second = page()
+        self.assertEqual([r["target"] for r in second["opportunities"]], links[4:])
+        self.assertEqual(page()["opportunities"], [])
 
     def test_dynamic_route_and_feedback(self):
         (self.root/"agent-tools.json").write_text(json.dumps({"version":1,
