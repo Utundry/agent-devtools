@@ -1,9 +1,11 @@
 # Read-only development tasks
-<!-- knowledge: {"id":"D-CHECK-NO-CHANGE","kind":"constraint","subject":"verification.no-change","status":"active","anchors":["agent_devtools/work/state.py","agent_devtools/work/completion.py"]} -->
+<!-- knowledge: {"id":"D-CHECK-NO-CHANGE","kind":"constraint","subject":"verification.no-change","status":"active","anchors":["agent_devtools/work/state.py","agent_devtools/work/completion.py","agent.py","tests/test_cli_shortcuts.py"]} -->
 
 For consultation or inspection only, add --no-change to work complete with the usual review flags. Development completion still checks alignment, blockers, semantic closeout and knowledge. No suite runs and no test PASS is recorded. Do not use this flag for a requested test, certification, deployment or any task requiring execution evidence.
 
 The explicit read-only route compares boundary fingerprints and requires no recorded task changes. In Git this includes branch and HEAD, staged identity, dirty file bytes, modes and nonignored untracked files. Existing local changes may stay intact. Without Git, regular files outside root .agent-work and .agent-cache are compared. Source implementation is agent_devtools/work/read_only.py. Unsupported entries, unavailable baselines, or over 50,000 sampled files or 256 MiB disable this shortcut. Git-ignored inputs and external systems are outside this comparison. Missing baselines, a failed latest check, unsuccessful current verification or explicit verification options prevent this route. Retry ordinary work complete for verification.
+
+В рабочей копии без Git запуск через `agent.py` отключает запись байткода Python в процессе CLI. Иначе отложенный импорт модуля после `begin` может создать файлы `__pycache__` и помешать завершению с `--no-change`. Проверка снимка остаётся прежней и учитывает реальные изменения файлов.
 
 ## Cross-task report reuse
 <!-- knowledge: {"id":"D-CHECK-CROSS-TASK","kind":"constraint","subject":"verification.cross-task","status":"active","anchors":["agent_devtools/check/config.py","agent_devtools/check/runner.py","agent_devtools/check/freshness.py"]} -->

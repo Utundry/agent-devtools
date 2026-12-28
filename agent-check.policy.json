@@ -214,6 +214,8 @@
       "patterns": [
         "agent.py",
         "agent_devtools/cli.py",
+        "agent_devtools/operations.py",
+        "agent_devtools/mcp_stdio.py",
         "agent_devtools/project.py",
         "agent_devtools/projects.py",
         "agent-tools.json",

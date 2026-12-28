@@ -136,19 +136,82 @@ def classify_intent(intent: str, *, stack: str | None = None) -> IntentDetection
     return IntentDetection("general", False, None, "low", ("no development-specific intent detected",), False)
 
 
-def _managed_gitignore_block() -> str:
-    return "\n".join((GITIGNORE_BEGIN, *GITIGNORE_ENTRIES, GITIGNORE_END))
+def _launchers(root: Path, *, source: bool, apply: bool) -> dict[str, str]:
+    """Only exact generated wrappers are managed. Never follow or replace another file."""
+    entry = "agent.py" if source else (VENDOR_REL / "agent.py").as_posix()
+    windows = entry.replace("/", "\\")
+    scripts = {
+        "adt": f'#!/bin/sh\nCDPATH= cd -P -- "$(dirname "$0")" || exit 1\nexec python3 "{entry}" "$@"\n',
+        "adt.cmd": ('@echo off\r\nsetlocal DisableDelayedExpansion\r\npushd "%~dp0" || exit /b 1\r\n'
+                    f'python "{windows}" %*\r\nset "rc=%errorlevel%"\r\npopd\r\nexit /b %rc%\r\n'),
+    }
+    actions = {}
+    for name, script in scripts.items():
+        path = root / name
+        content = script.encode("ascii")
+        try:
+            if path.is_symlink():
+                actions[name] = "preserved"
+                continue
+            if path.exists():
+                if not path.is_file() or path.stat().st_size != len(content) or path.read_bytes() != content:
+                    actions[name] = "preserved"
+                    continue
+                actions[name] = "unchanged"
+            else:
+                actions[name] = "create"
+                if apply:
+                    with path.open("xb") as stream:
+                        stream.write(content)
+            if name == "adt" and os.name == "posix":
+                if actions[name] == "unchanged" and not path.stat().st_mode & 0o100:
+                    actions[name] = "restore-executable"
+                if apply and actions[name] != "unchanged":
+                    path.chmod(path.stat().st_mode | 0o100)
+        except OSError as exc:
+            raise BootstrapError(f"Cannot prepare local launcher {path}: {exc}") from exc
+    return actions
 
 
-def _gitignore_action(root: Path) -> str:
+def _ignore_entries(actions: dict[str, str]) -> tuple[str, ...]:
+    return (*GITIGNORE_ENTRIES, *("/" + key for key, action in actions.items() if action != "preserved"))
+
+
+def local_launchers(root: Path, *, apply: bool = False) -> dict[str, Any]:
+    """Restore ignored files after a source clone or a consumer installation."""
+    root = root.resolve()
+    source = root == Path(__file__).resolve().parents[1]
+    entry = root / ("agent.py" if source else VENDOR_REL / "agent.py")
+    if not entry.is_file():
+        raise BootstrapError("No local Agent DevTools entrypoint. Run bootstrap first.")
+    return _prepare_launchers(root, source=source, apply=apply)
+
+
+def _prepare_launchers(root: Path, *, source: bool, apply: bool) -> dict[str, Any]:
+    actions = _launchers(root, source=source, apply=False)
+    entries = _ignore_entries(actions)
+    ignore = _gitignore_action(root, entries)
+    if apply:
+        actions = _launchers(root, source=source, apply=True)
+        ignore = _ensure_gitignore(root, _ignore_entries(actions))
+    return {"launchers": actions, "gitignore": ignore}
+
+
+def _managed_gitignore_block(entries: tuple[str, ...]) -> str:
+    return "\n".join((GITIGNORE_BEGIN, *entries, GITIGNORE_END))
+
+
+def _gitignore_action(root: Path, entries: tuple[str, ...]) -> str:
     path = root / GITIGNORE_REL
+    if path.is_symlink():
+        raise BootstrapError("Refusing to edit a symbolic link at .gitignore")
     if not path.exists():
         return "create"
     try:
         text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return "update-managed-block"
-    block = _managed_gitignore_block()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise BootstrapError(f"Cannot safely read .gitignore: {exc}") from exc
+    block = _managed_gitignore_block(entries)
     if block in text:
         return "unchanged"
     if GITIGNORE_BEGIN in text or GITIGNORE_END in text:
@@ -156,17 +219,14 @@ def _gitignore_action(root: Path) -> str:
     return "append"
 
 
-def _ensure_gitignore(root: Path) -> str:
+def _ensure_gitignore(root: Path, entries: tuple[str, ...]) -> str:
     path = root / GITIGNORE_REL
-    action = _gitignore_action(root)
-    block = _managed_gitignore_block()
+    action = _gitignore_action(root, entries)
+    block = _managed_gitignore_block(entries)
     if action == "unchanged":
         return action
 
-    try:
-        text = path.read_text(encoding="utf-8") if path.exists() else ""
-    except (OSError, UnicodeDecodeError):
-        text = ""
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
 
     start = text.find(GITIGNORE_BEGIN)
     end = text.find(GITIGNORE_END)
@@ -544,6 +604,8 @@ def _prepare_plan(target, *, preset_id, source_root, language_profile, reviewed_
     config_action = _config_action(target, rendered) if rendered else "needs-preset"
     gaps = list(rendered["agent-tools.json"]["check"]["suiteOrder"]) if review else []
     ready = selected is not None and not gaps
+    launchers = _launchers(target, source=False, apply=False)
+    entries = _ignore_entries(launchers)
     return {
         "format": BOOTSTRAP_FORMAT,
         "formatVersion": BOOTSTRAP_VERSION,
@@ -574,10 +636,11 @@ def _prepare_plan(target, *, preset_id, source_root, language_profile, reviewed_
             "action": config_action,
             "files": sorted(rendered),
         },
+        "launchers": launchers,
         "gitignore": {
             "path": GITIGNORE_REL.as_posix(),
-            "action": _gitignore_action(target),
-            "entries": list(GITIGNORE_ENTRIES),
+            "action": _gitignore_action(target, entries),
+            "entries": list(entries),
             "managedBlock": True,
         },
         "onboarding": onboarding_status(target),
@@ -652,7 +715,6 @@ def bootstrap_neutral_workspace(target: Path, *, profile_id: str = "general", so
     if language_profile is not None:
         config["languageProfile"] = _profile_for_bootstrap(target, language_profile)
     atomic_json_write(config_path, config)
-    gitignore_action = _ensure_gitignore(target)
     onboarding_action = ensure_onboarding(target)
     vendor = target / VENDOR_REL
     vendor.parent.mkdir(parents=True, exist_ok=True)
@@ -674,7 +736,7 @@ def bootstrap_neutral_workspace(target: Path, *, profile_id: str = "general", so
         "bestPracticesCatalogRevision": CATALOG_REVISION,
         "policyCreated": False, "runtimeVersion": installed_version,
         "runtimeFiles": vendor_count, "runtimeFingerprint": vendor_fp,
-        "gitignore": gitignore_action, "onboarding": onboarding_action
+        **_prepare_launchers(target, source=False, apply=True), "onboarding": onboarding_action
     }
 
 def set_workspace_profile(target: Path, profile_id: str) -> dict[str, Any]:
@@ -852,7 +914,6 @@ def upgrade_runtime(target: Path, *, source_root: Path | None = None) -> dict[st
     vendor = target / VENDOR_REL
     current_fp, current_count = _tree_fingerprint(vendor)
     action = "unchanged" if current_fp == source_fp and current_count == source_count else "replace"
-    gitignore_action = _ensure_gitignore(target)
     onboarding_action = ensure_onboarding(target)
     if action == "replace":
         vendor.parent.mkdir(parents=True, exist_ok=True)
@@ -907,7 +968,7 @@ def upgrade_runtime(target: Path, *, source_root: Path | None = None) -> dict[st
         "profile": profile_id,
         "developmentPolicyPresent": policy_path.is_file(),
         "semanticMapPreserved": before_map is not None,
-        "gitignore": gitignore_action,
+        **_prepare_launchers(target, source=False, apply=True),
         "onboarding": onboarding_action,
         "inspection": inspection,
         "verification": {"configParsed": True, "policyParsed": (True if development else None), "runtimeFingerprintMatched": True, "runtimeVersionMatched": True},
@@ -936,7 +997,6 @@ def apply_plan(target: Path, *, preset_id: str | None = None, source_root: Path 
         raise BootstrapError("Existing Agent DevTools config differs; rerun with --force to replace it")
 
     target.mkdir(parents=True, exist_ok=True)
-    gitignore_action = _ensure_gitignore(target)
     onboarding_action = ensure_onboarding(target)
     vendor = target / VENDOR_REL
     if plan["vendor"]["action"] != "unchanged":
@@ -964,12 +1024,13 @@ def apply_plan(target: Path, *, preset_id: str | None = None, source_root: Path 
     installed_version = _runtime_version(vendor)
     if not source_version or installed_version != source_version:
         raise BootstrapError("Bootstrap verification failed: installed runtime version does not match source kit")
+    local_files = _prepare_launchers(target, source=False, apply=True)
     applied = build_plan(target, preset_id=str(plan["selectedPreset"]), source_root=source_root, reviewed_config=reviewed_config)
     applied["status"] = "applied"
     applied["performed"] = {
         "vendor": plan["vendor"]["action"],
         "config": plan["config"]["action"],
-        "gitignore": gitignore_action,
+        **local_files,
         "onboarding": onboarding_action,
     }
     applied["verification"] = {

@@ -31,6 +31,47 @@ class ShellCommandError(ValueError):
     pass
 
 
+ROUTINE_HELP = (
+    'Short forms: begin "goal" | cue | expand REF | batch (JSON array on stdin) | '
+    'status | check (runs affected checks) | complete KNOWLEDGE ACCEPTANCE "review note" | report. '
+    'Use the full commands for all options.'
+)
+
+
+def routine_argv(tokens: list[str]) -> list[str]:
+    """Expand only the command prefix. Never split text or reinterpret command tails."""
+    if not tokens:
+        return tokens
+    name, *rest = tokens
+    if name == "begin" and rest and not rest[0].startswith("-"):
+        return ["begin", "--goal", *rest]
+    if name in {"cue", "check"} and (not rest or (rest[0].startswith("-") and rest[0] not in {"-h", "--help"})):
+        return [name, "scan" if name == "cue" else "run", *rest]
+    if name in {"status", "report"}:
+        return ["work", name, *rest]
+    if name == "expand":
+        return ["context", "expand", *rest]
+    if name == "batch":
+        source = [] if any(t in {"--stdin", "--from-file"} or t.startswith("--from-file=") for t in rest) else ["--stdin"]
+        return ["cognition", "batch", *source, *rest]
+    if name == "complete":
+        if not rest or rest[0].startswith("-"):
+            return ["work", "complete", *rest]
+        if len(rest) < 3 or any(t.startswith("-") for t in rest[:3]):
+            raise ShellCommandError(
+                'Use complete updated|unchanged|pending accepted|pending|not-applicable "review note" [options]. '
+                'Place all three values before options or use work complete with named flags.')
+        knowledge, acceptance, note, *options = rest
+        flags = options[:options.index("--")] if "--" in options else options
+        reviews = ("--knowledge-review", "--acceptance-review", "--review-note")
+        if any(token.startswith("--") and any(flag.startswith(token.partition("=")[0]) for flag in reviews)
+               for token in flags):
+            raise ShellCommandError("Use either positional reviews or named review flags, not both.")
+        return ["work", "complete", "--knowledge-review", knowledge, "--acceptance-review", acceptance,
+                "--review-note", note, *options]
+    return tokens
+
+
 def normalize_command(line: str) -> list[str]:
     """Translate shell conveniences into the ordinary Agent DevTools CLI argv contract."""
     try:
@@ -42,12 +83,8 @@ def normalize_command(line: str) -> list[str]:
     name, rest = tokens[0], tokens[1:]
     if name in {"exit", "quit"}:
         return []
-    if name == "begin":
-        if not rest or rest[0].startswith("-"):
-            return ["begin", *rest]
-        return ["begin", "--goal", " ".join(rest)]
-    if name == "status":
-        return ["work", "status", *rest]
+    if name == "begin" and rest and not any(t.startswith("-") for t in rest):
+        return routine_argv(["begin", " ".join(rest)])
     if name == "context":
         if not rest:
             return ["context", "current"]
@@ -76,9 +113,7 @@ def normalize_command(line: str) -> list[str]:
         return ["verify", "status"]
     if name == "finish":
         return ["work", "finish", *rest]
-    if name == "complete":
-        return ["work", "complete", *rest]
-    return tokens
+    return routine_argv(tokens)
 
 
 def _task_label(root: Path) -> str:
@@ -150,6 +185,7 @@ class AgentShell(cmd.Cmd):
             super().do_help(arg)
             return
         print("Agent DevTools shell — thin UX over the ordinary CLI; no shell-only project state.")
+        print(ROUTINE_HELP)
         print("Shortcuts:")
         print("  begin [goal]               -> begin / begin --goal <goal>")
         print("  status                     -> work status")

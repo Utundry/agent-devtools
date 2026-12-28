@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from agent_devtools.operations import configure_output, emit
+
 import argparse
 import json
 import os
@@ -41,7 +43,7 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     run.add_argument("--resume", action="store_true", help="reuse compatible PASS chunks from the latest interrupted/failed run")
     run.add_argument("--max-chunks", type=int, default=None, help="execute at most N new chunks in this invocation, then return PARTIAL")
     run.add_argument("--time-slice-seconds", type=float, default=None, help="stop between chunks after the approximate invocation budget is reached")
-    run.add_argument("--json", action="store_true", dest="json_output")
+    configure_output(run, "check_run")
 
     certify = sub.add_parser("certify", help="run the complete certification profile with reusable certified PASS evidence")
     certify.add_argument("--config", type=Path, default=None)
@@ -189,7 +191,7 @@ def command_run(root: Path, args: argparse.Namespace) -> int:
         return 2
     record_check_report(root, report)
     if args.json_output:
-        print(json.dumps({**report, "cueReview": review}, ensure_ascii=False, indent=2))
+        emit(args, {**report, "cueReview": review})
     else:
         selected = [str(item.get("id")) for item in plan.selected]
         status = str(report.get("status") or "unknown").upper()

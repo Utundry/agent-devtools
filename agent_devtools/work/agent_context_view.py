@@ -89,7 +89,7 @@ def _field(key: str, value: Any) -> str:
     return f"{_LABELS.get(key, key)}: {_text(value)}"
 
 
-def render_item(item: dict[str, Any]) -> str:
+def render_item(item: dict[str, Any], *, concise_source: bool = False) -> str:
     mode = str(item.get("mode") or "cue")
     lines = [f"{item.get('shortRef') or item['id']} · {item.get('kind', '')} · {item.get('subject', '')} [{mode}]"]
     if "statement" in item:
@@ -111,8 +111,12 @@ def render_item(item: dict[str, Any]) -> str:
             lines.append("Ancestors: " + " → ".join("knowledge:" + ident for ident in source["ancestorIds"]))
         path = source["path"]
         anchor = source.get("anchor")
-        lines.append(f"Source: {path}#{anchor}" if anchor else f"Source: {path}")
-        lines.append(f"Lines: {path}:{source['startLine']}-{source['endLine']}")
+        location = f"{path}:{source['startLine']}-{source['endLine']}"
+        if concise_source:
+            lines.append(f"{path}#{anchor} · {location}" if anchor else location)
+        else:
+            lines.append(f"Source: {path}#{anchor}" if anchor else f"Source: {path}")
+            lines.append(f"Lines: {location}")
         if not item.get("shortRef"):
             lines.append(f"Revision: {item['revisionRef']}")
     return "\n".join(lines)

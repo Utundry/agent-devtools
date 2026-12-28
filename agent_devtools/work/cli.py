@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from agent_devtools.operations import configure_output, emit
+
 import argparse
 import hashlib
 import json
@@ -539,7 +541,7 @@ def configure_cognition_parser(parser: argparse.ArgumentParser) -> None:
     batch.add_argument("--promote-required", action="store_true",
                        help="also promote all reviewed REQUIRED candidates of the current task; "
                             "advisory events stay unpromoted")
-    batch.add_argument("--json", action="store_true", dest="json_output")
+    configure_output(batch, "cognition_record")
 
     resolve = sub.add_parser("resolve-blocker", help="resolve an exact recorded blocker; robust UTF-8 text transports are supported")
     resolve.add_argument("text", nargs="?", help="exact blocker text for short shell-safe values")
@@ -638,7 +640,7 @@ def _read_cognition_batch(root: Path, args: argparse.Namespace) -> list[dict]:
     if int(stdin_requested) + int(from_file is not None) != 1:
         raise TaskStateError("cognition batch requires exactly one of --stdin or --from-file")
     if stdin_requested:
-        raw = sys.stdin.read()
+        raw = args.batch_json if hasattr(args, "batch_json") else sys.stdin.read()
     else:
         path = Path(from_file).expanduser()
         if not path.is_absolute():
@@ -653,7 +655,10 @@ def _read_cognition_batch(root: Path, args: argparse.Namespace) -> list[dict]:
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise TaskStateError(f"cognition batch input must be a JSON array: {exc}") from exc
+        raise TaskStateError(
+            f"cognition batch input must be a JSON array. {exc.msg} at line {exc.lineno}, column {exc.colno}. "
+            'Example: [{"kind":"observation","text":"Checked source"}]. No events recorded.'
+        ) from exc
     if not isinstance(payload, list) or not payload:
         raise TaskStateError("cognition batch input must be a non-empty JSON array")
     if len(payload) > 100:
@@ -960,7 +965,7 @@ def main_cognition(root: Path, args: argparse.Namespace) -> int:
             payload = _record_cognition_batch(root, args)
             code = _batch_promotion(root, payload) if getattr(args, "promote_required", False) else 0
             if args.json_output:
-                print(json.dumps(payload, ensure_ascii=False, indent=2))
+                emit(args, payload)
             else:
                 by_kind = " · ".join(f"{kind}={count}" for kind, count in payload["byKind"].items())
                 print(f"recorded: {payload['count']} cognition events" + (f" · {by_kind}" if by_kind else ""))
@@ -1165,7 +1170,7 @@ def configure_begin_parser(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--budget", type=int, default=1400)
     parser.add_argument("--no-context", action="store_true")
     parser.add_argument("--recover-context", action="store_true", help="explicitly rebuild experimental protected working set after context loss")
-    parser.add_argument("--json", action="store_true", dest="json_output")
+    configure_output(parser, "task_begin")
 
 
 def _render_begin_knowledge(projection: dict) -> None:
@@ -1193,7 +1198,7 @@ def _render_begin_knowledge(projection: dict) -> None:
         if rows:
             print(f"  {label}: {len(rows)}")
             for item in rows:
-                print(render_item(item))
+                print(render_item(item, concise_source=True))
                 if label == "durable context" and item.get("mode") == "cue":
                     matches = [r for r in item.get("reason", []) if r.startswith(("scope:", "applicability:", "path:", "reference:", "subject:", "terms:"))]
                     if matches:
@@ -1351,7 +1356,7 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
         print(f"agent begin: {exc}", file=sys.stderr)
         return 2
     if args.json_output:
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        emit(args, payload)
     elif not is_verbose(root):
         context_summary = "off" if projection is None else str(projection.get("selectedRecords", 0))
         print(
@@ -1364,7 +1369,10 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
         if payload["recovery"]["mode"] == "active-task-resume":
             print("  interruption recovery: active task resumed from project state")
             print("  project task state is authoritative; do not reconstruct progress from chat memory")
-        print(f"  next: {payload['nextAction']}")
+        if not entry["alignmentReady"]:
+            print("  Next: resolve material gaps with the user before implementation. See work align --help.")
+        if payload["nextAction"] != "continue the current work item":
+            print(f"  next: {payload['nextAction']}")
     else:
         print(
             f"BEGIN: {entry['action']} · "
@@ -1461,7 +1469,7 @@ def configure_work_parser(parser: argparse.ArgumentParser) -> None:
     status.add_argument("--budget", type=int, default=1400)
     status.add_argument("--before", type=Path, default=None)
     status.add_argument("--no-context", action="store_true")
-    status.add_argument("--json", action="store_true", dest="json_output")
+    configure_output(status, "task_status")
 
     complete = sub.add_parser("complete", help="reuse current check evidence or verify, then finish")
     complete.epilog = (
@@ -1485,7 +1493,7 @@ def configure_work_parser(parser: argparse.ArgumentParser) -> None:
     complete.add_argument("--verify-label", default="completion-command", help="label for the explicit completion command")
     complete.add_argument("--verify-timeout", type=float, default=None, help="optional timeout for the explicit completion command")
     complete.add_argument("--verify-output-limit", type=int, default=1600, help="captured preview characters per stream for the explicit completion command")
-    complete.add_argument("--json", action="store_true", dest="json_output")
+    configure_output(complete, "task_complete")
     complete.add_argument("verify_argv", nargs=argparse.REMAINDER, help="command argv after `--`; executed directly without a shell")
 
     finish = sub.add_parser("finish", help="advanced no-execution primitive; routine agents should use work complete (checkpoint is automatic)")
@@ -1493,12 +1501,16 @@ def configure_work_parser(parser: argparse.ArgumentParser) -> None:
     finish.add_argument("--json", action="store_true", dest="json_output")
 
     report = sub.add_parser("report", help="read-only consolidated projection of task outcome, verification and knowledge state")
-    report.add_argument("--json", action="store_true", dest="json_output")
+    configure_output(report, "task_report")
 
 
 def _maintenance_text(maintenance: dict) -> str:
     rows = maintenance.get('candidates', [])
-    details = '; '.join(r['knowledgeId'] + ' (' + ', '.join(x['kind'] + (': ' + x['anchor'] if 'anchor' in x else '') for x in r['reasons']) + ')' for r in rows[:4])
+    grouped = {}
+    for row in rows[:4]:
+        reason = ", ".join(r["kind"] + (": " + r["anchor"] if "anchor" in r else "") for r in row["reasons"])
+        grouped.setdefault(reason, []).append(row["knowledgeId"])
+    details = "; ".join(f"{', '.join(keys)} ({reason})" for reason, keys in grouped.items())
     count = maintenance.get('candidateCount', len(rows))
     linkage = maintenance.get('linkageCoverage') or {}
     missing = linkage.get('selectedWithoutKnownLinks', [])
@@ -1729,7 +1741,7 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             payload["retrievalReview"] = guidance.get("retrievalReview")
             payload["knowledgeReviewObservation"] = guidance["knowledgeReviewObservation"]
             if "knowledgeMaintenance" in guidance:
-                payload["knowledgeMaintenance"] = guidance["knowledgeMaintenance"]
+                payload["knowledgeMaintenance"] = guidance.pop("knowledgeMaintenance")
             if guidance.get("bestPractices"):
                 payload["configurationReview"] = guidance["bestPractices"]
             if guidance["hints"] or guidance["diagnostics"] or guidance["omitted"]:
@@ -1749,7 +1761,7 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
                 print(render_instruction(instruction_cue("knowledge")))
         return 2
     if args.json_output:
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        emit(args, payload)
     elif args.work_command == "report":
         print("WORK REPORT")
         from .retrieval_review import display

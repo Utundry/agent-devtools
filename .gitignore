@@ -13,4 +13,6 @@ devtools/agent/
 .agent-cache/
 .agent-work/
 .agent-bootstrap-report.json
+/adt
+/adt.cmd
 # <<< Agent DevTools bootstrap <<<

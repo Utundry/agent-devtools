@@ -229,9 +229,13 @@ def _natural_guess_hint(argv: list[str]) -> str | None:
 
 
 def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="agent", description="Portable agent work toolbox")
+    p = argparse.ArgumentParser(prog="agent", description="Portable agent work toolbox", epilog=shell_cli.ROUTINE_HELP)
     p.add_argument("--version", action="version", version=__version__)
     sub = p.add_subparsers(dest="command", required=True)
+    launchers = sub.add_parser("launchers", help="plan or restore local adt and adt.cmd wrappers")
+    launchers.add_argument("--apply", action="store_true", help="create missing launchers and update .gitignore")
+    mcp = sub.add_parser("mcp", help="experimental local MCP adapter for trusted projects")
+    mcp.add_subparsers(dest="mcp_command", required=True).add_parser("serve", help="serve tools over stdio")
     bootstrap = sub.add_parser("bootstrap", help="plan/apply Agent DevTools into another project")
     bootstrap.add_argument("target", type=Path, help="existing or new project directory")
     bootstrap.add_argument("--reviewed-config", type=Path, help="directory with agent-reviewed configuration and policy")
@@ -342,6 +346,22 @@ def _main_impl(argv: list[str] | None = None) -> int:
                   "for multiple typed events use agent cognition batch --stdin (JSON array).",
                   file=sys.stderr)
         raise
+    return dispatch(args, raw_argv)
+
+
+def dispatch(args: argparse.Namespace, raw_argv: list[str]) -> int:
+    if args.command == "launchers":
+        from .bootstrap import local_launchers
+        try:
+            result = local_launchers(discover_project_root(), apply=args.apply)
+        except (BootstrapError, OSError) as exc:
+            print(f"agent launchers: {exc}", file=sys.stderr)
+            return 2
+        print("APPLY" if args.apply else "PLAN", result["launchers"], "· .gitignore", result["gitignore"])
+        return 0
+    if args.command == "mcp":
+        from .mcp_stdio import serve
+        return serve(discover_project_root())
     # Static rules must remain readable even when repairing a broken project config.
     if (args.command == "context" and args.context_command == "expand"
             and args.reference.startswith("instruction:")):
@@ -372,6 +392,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
             action = "APPLY" if args.apply else "PLAN"
             print(f"{action}: {payload['target']} · mode={payload['mode']}")
             detection = payload['detection']
+            launchers = payload.get("performed", {}).get("launchers", payload.get("launchers", {}))
+            if launchers:
+                print("  launchers: " + ", ".join(f"{key}={value}" for key, value in launchers.items()))
             print(f"  preset: {payload['selectedPreset'] or 'choice required'} · detect={detection['confidence']}")
             for reason in detection['reasons']:
                 print(f"    - {reason}")
@@ -547,6 +570,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
         return projects.main(discover_project_root(), args)
     if args.command == "begin":
         root = discover_project_root()
+        # A long-lived host must never redispatch itself into another runtime.
+        if hasattr(args, "operation_sink"):
+            return work_cli.main_begin(root, args)
         freshness = periodic_runtime_freshness(root)
         if freshness.get("status") == "update-available":
             print(
@@ -623,6 +649,11 @@ def _main_impl(argv: list[str] | None = None) -> int:
 def main(argv: list[str] | None = None) -> int:
     global _METRIC_DEPTH
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    try:
+        raw_argv = shell_cli.routine_argv(raw_argv)
+    except shell_cli.ShellCommandError as exc:
+        print(f"agent: {exc}", file=sys.stderr)
+        return 2
     if _METRIC_DEPTH:
         return _main_impl(raw_argv)
 

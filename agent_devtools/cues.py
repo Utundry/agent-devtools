@@ -1,6 +1,8 @@
 """Non-blocking workflow observations. Decisions are private history, never grants."""
 from __future__ import annotations
 
+from agent_devtools.operations import configure_output, emit
+
 import json
 import re
 from datetime import datetime, timezone, date
@@ -386,7 +388,8 @@ def configure(parser):
     feedback = commands.add_parser("feedback")
     feedback.add_argument("reference")
     feedback.add_argument("outcome", choices=("used", "irrelevant", "late"))
-    for p in (view, pick, feedback, commands.add_parser("report")):
+    configure_output(view, "cue_scan")
+    for p in (pick, feedback, commands.add_parser("report")):
         p.add_argument("--json", action="store_true", dest="json_output")
 
 
@@ -423,7 +426,7 @@ def main(root, args):
             result = {"recorded": args.outcome}
         else:
             result = {"history": _history(root, load_task_state(root))[1], "decisions": _memory()[1]}
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        emit(args, result)
         return 0
     except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
         print("agent cue:", exc)
