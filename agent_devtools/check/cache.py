@@ -50,13 +50,21 @@ class StageCache:
         tool: str | None,
         input_hashes: dict[str, str],
         execution: dict[str, Any] | None = None,
+        groups: dict[str, Any] | None = None,
     ) -> str:
+        identity = tool_identity(tool) if tool else None
+        if groups is not None:
+            options = dict(execution or {})
+            environment = {k: options.pop(k, None) for k in ("environmentFingerprint", "cacheEnv", "env")}
+            parts = dict(command=list(argv), inputs=input_hashes, tool=identity,
+                         environment=environment, cwd=options.pop("cwd", None), execution=options)
+            groups.update(version=1, **{k: stable_fingerprint(v) for k, v in parts.items()})
         return stable_fingerprint({
             "cacheVersion": CACHE_VERSION,
             "engineFingerprint": engine_fingerprint(),
             "suite": suite,
             "argv": list(argv),
-            "tool": tool_identity(tool) if tool else None,
+            "tool": identity,
             "inputs": input_hashes,
             "execution": execution or {},
         })

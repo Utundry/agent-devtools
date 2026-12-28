@@ -204,6 +204,14 @@ def command_run(root: Path, args: argparse.Namespace) -> int:
                 suffix = " · reuse=previous task PASS"
             if item.get("taskReuseDiagnostic", {}).get("reason") == "cross-task-policy-disabled-same-key":
                 suffix += " · repeated key: review reuseAcrossTasksSeconds for deterministic suites only"
+            decision = item.get("taskReuseDiagnostic", {})
+            reason = decision.get("reason")
+            if reason and not reason.startswith("reused") and reason != "no-current-bound-prior-pass":
+                suffix += " · " + reason
+                if decision.get("changed"):
+                    suffix += " (" + ", ".join(decision["changed"]) + ")"
+                elif reason == "key-changed":
+                    suffix += " (component unknown)"
             print(f"  {suite}: {item.get('status', 'not-run')}{suffix}")
         disabled = [suite for suite in selected if (report.get("checks", {}).get(suite) or {}).get("taskReuseDiagnostic", {}).get("reason") == "policy-disabled-same-key"]
         if disabled:

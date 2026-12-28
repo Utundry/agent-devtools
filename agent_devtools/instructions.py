@@ -8,6 +8,12 @@ from typing import Any
 from .onboarding import managed_block
 from .work.knowledge_compact import compact_cue
 
+AGENT_JUDGMENT = (
+    "DevTools has no built-in AI. Heuristic hints can miss context. "
+    "Verify sources and coverage. Tune retrieval on misses. Use English for tool requests and cognition, "
+    "the user's language for replies and user-facing docs."
+)
+
 # Stable names double as event identifiers. Full text is returned only on expansion.
 _RULES = {
     "database": (
@@ -33,6 +39,8 @@ _RULES = {
     ),
     "docs": (
         "Mark reusable rules in the registered canonical source.",
+        "Write user-facing documentation in the user's language unless explicitly directed otherwise. "
+        "Keep original quotations, requirements and identifiers intact. "
         'Documentation discipline: when editing canonical docs, mark reusable requirements, decisions, constraints and '
         'failure modes immediately after their headings. Separate independent rules, preserve stable IDs and '
         'distinguish plans from implemented behavior. Register marked paths or globs in '
@@ -52,6 +60,8 @@ _RULES = {
     ),
     "cognition": (
         "Capture semantic events without duplicating documentation.",
+        "Write agent-authored technical observations and tool requests in English. Keep original requirements, "
+        "quotes, identifiers and existing knowledge in their source language. "
         'Use meaningful cognition for session-local reasoning or standalone reusable facts not represented in '
         'documentation. When two or more meaningful semantic events are ready together, prefer `cognition batch` so one'
         ' CLI invocation preserves them as separate typed events; use a single cognition command for an isolated event '
@@ -112,7 +122,11 @@ _RULES = {
         '--fallback-for. Attestations never replace native checks or acceptance.'
     ),
     "config": (
-        "Respect locks and compare language changes before adoption.",
+        "Tune retrieval on misses. Respect locks and compare language changes before adoption.",
+        "You own semantic search tuning. Diagnose missing or noisy results using source coverage, lifecycle, "
+        "classification, scope, ranking and budget. Compare representative English and user-language queries "
+        "and an unrelated control under identical scope, paths, stage and budget. Keep changes only if relevant "
+        "constraints survive and noise stays acceptable. Preserve source text. "
         'Best Practices are advisory. Make cheap, authorized, reversible project config or impact improvements when '
         'evidence warrants. Use `config review` for concrete needs. Respect locks and verification/release gates. Never'
         ' change profile to pass. Use `config lock POINTER --reason REASON` for intentional pins and obtain explicit '
@@ -209,11 +223,12 @@ def render(row: dict) -> str:
 
 # Shared normalization and phrase aliases. Matching a cue never authorizes an action.
 _TERMS = {
-    "release": "release publish publishing релиз релиза релизов опубликуй опубликовать публикация выпусти архив сборка",
+    "storage": "queue queues очередь очереди очередью хранилище",
+    "release": "release publish publishing выпуск выпуска релиз релиза релизов опубликуй опубликовать публикация выпусти архив сборка",
     "deployment": "deployment deploy deployed deploying install разверни развернуть развертывание развёртывание установи установить выложи сервере",
     "database.schema.change": "database migration migrations schema sql ddl миграция миграцию миграций миграции схема таблица таблицы таблицу бд mysql",
     "docs": "doc docs documentation markdown документация документацию документации разметка разметке разметку задокументируй",
-    "config": "config configuration configure languageprofile env настрой настройки настройка подключи подключить конфигурация конфигурации",
+    "config": "settings настроек config configuration configure languageprofile env настрой настройки настройка подключи подключить конфигурация конфигурации",
     "verification": "verification verify test testing проверь проверить проверки проверка тестирование протестируй убедись",
     "knowledge": "knowledge supersede знания знаний",
 }
@@ -232,6 +247,8 @@ def intents(text, paths=(), profile=None):
             for name, words in _TERMS.items():
                 if any(profile.normalize(w) in phrase for w in words.split()):
                     found.add(name)
+    if re.search(r"\b(?:semantic (?:search|retrieval)|knowledge retrieval|семантическ\w* поиск\w*|поиск\w* знаний)\b", text, re.I):
+        found.add("retrieval")
     if re.search(r"\.md\b", text, re.I):
         found.add("docs")
     for item in paths:
@@ -265,7 +282,7 @@ def entry_cues(entry: dict, profile: str, guidance: dict, *, signals=None) -> li
         names.append("database")
     if "docs" in signals:
         names.append("docs")
-    if "config" in signals or any(h["id"].startswith(("configuration.", "language.")) for h in guidance.get("hints", [])):
+    if signals & {"config", "retrieval"} or any(h["id"].startswith(("configuration.", "language.")) for h in guidance.get("hints", [])):
         names.append("config")
     if profile != "development" or "verification" in signals:
         names.append("verification")

@@ -10,7 +10,7 @@ from . import projects, __version__
 from .core.io import atomic_json_write
 from .core.lexical import load_profile
 from .core.workspace import default_work_root
-from .instructions import entry_cues, intents, render
+from .instructions import AGENT_JUDGMENT, entry_cues, intents, render
 from .work.projection_delta import fingerprint
 from .work.task_history import valid_id
 
@@ -133,8 +133,6 @@ def opportunities(root, signals, guidance, linked=(), explicit=None, local_only=
             candidates.append((project, "failure.review", "retry limit reached"))
         if any(h["id"] == "configuration.unknown-paths" for h in guidance.get("hints", [])):
             candidates.append((project, "verification.coverage", "unknown paths"))
-        if "database.schema.change" in signals and (root / "backend/database/migrations").is_dir():
-            candidates.append((project, "database.rule", "existing migrations"))
         if (guidance.get("knowledgeMaintenance") or {}).get("candidateCount"):
             candidates.append((project, "knowledge.review", "affected records"))
         if any(h["id"].startswith("configuration.") for h in guidance.get("hints", [])):
@@ -204,9 +202,17 @@ def _rules(root, signals):
     lifecycle, status = effective_lifecycle_statuses(records), effective_statuses(records)
     for record in records:
         meta, key = record.get("cue"), record["id"]
-        if not meta or lifecycle[key] != "active" or status[key] != "active" or not valid_id(key):
+        if lifecycle[key] != "active" or status[key] != "active" or not valid_id(key):
             continue
-        if signals.intersection(meta["when"]):
+        if not meta:
+            subject = str(record.get("subject", "")).lower().split(".")
+            domains = {"storage": {"storage", "database", "migration"},
+                       "database.schema.change": {"migration", "schema"},
+                       "config": {"configuration", "settings"}, "release": {"release"}}
+            if not any(domains.get(signal, set()).intersection(subject) for signal in signals):
+                continue
+            meta = {"level": "advisory", "when": signals}
+        if signals.intersection(meta["when"]) or ("storage" in signals and "database.schema.change" in meta["when"]):
             ref = "knowledge:" + key
             yield dict(level=meta["level"], expandRef=ref, revisionRef=ref+"@"+fingerprint(record),
                        summary="Review the project rule before this action.", source="project")
@@ -227,6 +233,10 @@ def scan(root, entry, profile, guidance, *, extra=(), linked=(), explicit=None, 
         if include_rules and signals:
             rules = sorted(_rules(root, signals), key=lambda r: (r["level"] != "conditional", r["expandRef"]))
             rows.extend(rules)
+            from .discovery import discover, REVIEW
+            data["architecture"] = discover(root, signals, data["diagnostics"])
+            if data["architecture"]:
+                data["architectureReview"] = REVIEW
     except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
         data["diagnostics"].append(str(exc))
     try:
@@ -257,9 +267,15 @@ def scan(root, entry, profile, guidance, *, extra=(), linked=(), explicit=None, 
 
 
 def display(data, *, rules=True):
+    if data.get("agentJudgment"):
+        print("  " + data["agentJudgment"])
     if rules:
         for row in data.get("instructionCues", []):
             print(render(row))
+    if data.get("architectureReview"):
+        print("  " + data["architectureReview"])
+    for hint in data.get("architecture", []):
+        print("  " + hint["instruction"], *hint["references"])
     for row in data.get("opportunities", []):
         print(f"  {row['level']} · {row['target']} · {row['opportunity']} · {row['reason']} · {row['summary']}")
         if row.get("expandRef"):
@@ -312,6 +328,7 @@ def main(root, args):
         if args.cue_command == "scan":
             target = (args.project[0], Path(args.project[1]).resolve()) if args.project else None
             result = current(root, explicit=target, paths=args.path, goal=args.goal, extra=args.trigger, repeat=args.repeat)
+            result["agentJudgment"] = AGENT_JUDGMENT
             if not args.json_output:
                 print("signals:", ", ".join(result["signals"]) or "none")
                 display(result)

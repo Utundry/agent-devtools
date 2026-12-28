@@ -15,11 +15,12 @@ from agent_devtools.core.provenance import seal_origins, origin_status
 from agent_devtools.core.process import ManagedProcessRunner
 from agent_devtools.core.workspace import RunWorkspace, WorkspaceError, default_work_root, utc_now
 
-from .freshness import begin_binding, latest_task_pass, reusable_task_suite, previous_pass, cross_suite
 from .adapters import evaluate_suite_result
 from .cache import StageCache, matching_input_hashes
 from .config import CheckConfig, FileSetSpec, SuiteCommand
-from .contracts import cached_outputs_match, evaluate_outputs, matching_paths, missing_required
+from .freshness import (begin_binding, latest_task_pass, reusable_task_suite, previous_pass, cross_suite,
+                        comparison_report, explain_comparison, outputs_current)
+from .contracts import evaluate_outputs, matching_paths, missing_required
 from .policy import SelectionPlan
 
 
@@ -319,6 +320,8 @@ def run_plan(
     if (reuse_within_task and cache_enabled and not resume and plan.profile == "affected"
             and not prior_task_pass and any(not c.cache and not c.chunks for c in config.commands.values())):
         previous = previous_pass(root, workspace.report["verificationBinding"])
+    eligible = prior_task_pass or previous
+    reference = eligible[0] if eligible else comparison_report(root)
     workspace.report["selection"] = plan.to_dict()
     workspace.report["resumable"] = True
     workspace.report["resumeRequested"] = bool(resume)
@@ -342,7 +345,9 @@ def run_plan(
             argv, cwd, env, env_overrides = _resolved_execution(root, spec, plan)
             input_hashes = _input_hashes(root, spec, config, file_paths, inventory)
             execution_fingerprint = _execution_fingerprint(root, spec, cwd, env_overrides)
+            groups = {}
             cache_key = cache.key(
+                groups=groups,
                 suite=suite,
                 argv=argv,
                 tool=spec.tool,
@@ -353,12 +358,14 @@ def run_plan(
             suite_resume_key = _resume_key(suite=suite, cache_key=cache_key, spec=spec)
             row = workspace.report["checks"].setdefault(suite, {})
             row["resumeKey"] = suite_resume_key
-            if reuse_within_task:
+            row["reuseFingerprint"] = groups
+            diagnostic = {}
+            if reuse_within_task or reference or not cache_enabled or resume:
                 # Diagnostic only: a same-key PASS under disabled policy is not
                 # a reusable physical PASS (inputs may have changed during it).
                 diagnostic = {"reason": "no-current-bound-prior-pass"}
                 if not cache_enabled or resume:
-                    diagnostic = {"reason": "forced-or-resume"}
+                    diagnostic = {"reason": "resume" if resume else "no-cache"}
                 elif prior_task_pass:
                     prior, origin = prior_task_pass
                     old = prior.get("checks", {}).get(suite) or {}
@@ -372,10 +379,13 @@ def run_plan(
                                       "priorReportSha256": origin["reportSha256"], "reuseEligibility": "not-established"}
                     else:
                         diagnostic = {"reason": "same-key-reuse-not-established"}
+                explain_comparison(reference, workspace.report["verificationBinding"], suite, groups, diagnostic, root=root)
+                if not reuse_within_task and cache_enabled and not resume and diagnostic["reason"] == "no-current-bound-prior-pass":
+                    diagnostic["reason"] = "explicit-check"
                 row["taskReuseDiagnostic"] = diagnostic
             workspace.persist()
             task_reuse = reusable_task_suite(root, prior_task_pass, workspace.report["verificationBinding"],
-                                             plan, spec, suite, cache_key)
+                                             plan, spec, suite, cache_key, diagnostic)
             if task_reuse is not None:
                 result, origin = task_reuse
                 row["taskReuseDiagnostic"] = {"reason": "reused-physical-pass"}
@@ -386,7 +396,7 @@ def run_plan(
                 })
                 continue
             if previous:
-                match = cross_suite(root, previous, workspace.report["verificationBinding"], plan, spec, suite, cache_key)
+                match = cross_suite(root, previous, workspace.report["verificationBinding"], plan, spec, suite, cache_key, diagnostic)
                 if match:
                     result, origin = match
                     workspace.stage_finished(suite, {
@@ -402,10 +412,14 @@ def run_plan(
                     row["taskReuseDiagnostic"] = {"reason": "cross-task-policy-disabled-same-key"}
             cached = cache.probe(cache_key, suite) if cache_enabled and spec.cache else None
             if cached is not None and origin_status(root, cached).get("integrityMismatch"):
+                diagnostic["reason"] = "cache-integrity-mismatch"
+                row["taskReuseDiagnostic"] = diagnostic
                 cached = None
             if cached is not None:
                 cached_result = cached.get("result") if isinstance(cached.get("result"), dict) else {}
-                if cached_outputs_match(root, spec.outputs, cached_result):
+                row["taskReuseDiagnostic"] = diagnostic
+                if outputs_current(root, spec, cached_result, diagnostic):
+                    row.pop("taskReuseDiagnostic", None)
                     workspace.stage_finished(suite, {
                         "status": "pass",
                         "durationSeconds": 0.0,

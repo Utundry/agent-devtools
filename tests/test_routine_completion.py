@@ -386,6 +386,62 @@ class RoutineCompletionTests(unittest.TestCase):
         self.assertNotIn("taskReuse", report["checks"]["src"])
         self.assertFalse(complete_work(self.root)["verificationPerformed"])
 
+    def test_full_report_precedes_suite_policy(self):
+        self._configure_task_reuse(False)
+        self.baseline()
+        self.assertEqual("reused", complete_work(self.root)["verificationAction"])
+        self.assertEqual((1, 1), (self.calls("src"), self.calls("docs")))
+
+    def test_output_diagnostic(self):
+        self._configure_task_reuse()
+        path = self.root / "agent-tools.json"
+        config = json.loads(path.read_text())
+        spec = config["check"]["commands"]["src"]
+        spec["outputs"] = {"required": ["out.txt"], "capture": ["out.txt"]}
+        spec["argv"][2] = "open('out.txt', 'w').close()\n" + spec["argv"][2]
+        path.write_text(json.dumps(config))
+        self.commit()
+        self.baseline()
+        (self.root / "out.txt").unlink()
+        result = complete_work(self.root)
+        self.assertEqual("output-missing", result["latestVerification"]["checks"]["src"]["taskReuseDiagnostic"]["reason"])
+        self.assertEqual((2, 1), (self.calls("src"), self.calls("docs")))
+
+    def test_explicit_environment_selection(self):
+        self._configure_task_reuse()
+        path = self.root / "agent-tools.json"
+        config = json.loads(path.read_text())
+        config["check"]["commands"]["docs"]["cacheEnv"] = ["PATH", "PYTHON*"]
+        path.write_text(json.dumps(config))
+        self.commit()
+        self.baseline()
+        with patch.dict("os.environ", {"DEVTOOLS_AUDIT_NONCE": "SECRET-NONCE"}):
+            complete_work(self.root)
+        self.assertEqual((2, 1), (self.calls("src"), self.calls("docs")))
+
+    def test_changed_command_and_config_diagnostic(self):
+        self._configure_task_reuse()
+        self.baseline()
+        path = self.root / "agent-tools.json"
+        config = json.loads(path.read_text())
+        config["check"]["commands"]["docs"]["argv"].append("extra")
+        path.write_text(json.dumps(config))
+        result = complete_work(self.root)
+        rows = result["latestVerification"]["checks"]
+        self.assertEqual(["configuration", "command"], rows["docs"]["taskReuseDiagnostic"]["changed"])
+        self.assertEqual(["configuration"], rows["src"]["taskReuseDiagnostic"]["changed"])
+
+    def test_environment_diagnostic(self):
+        self._configure_task_reuse()
+        self.baseline()
+        with patch.dict("os.environ", {"DEVTOOLS_AUDIT_NONCE": "SECRET-NONCE"}):
+            result = complete_work(self.root)
+        self.assertEqual((2, 2), (self.calls("src"), self.calls("docs")))
+        for row in result["latestVerification"]["checks"].values():
+            self.assertEqual(["environment"], row["taskReuseDiagnostic"]["changed"])
+            self.assertNotIn("SECRET-NONCE", json.dumps(row["reuseFingerprint"]))
+        self.assertNotIn("SECRET-NONCE", result["verificationOutput"])
+
     def test_task_reuse_requires_opt_in(self):
         self._configure_task_reuse(False)
         self.baseline()
@@ -397,6 +453,7 @@ class RoutineCompletionTests(unittest.TestCase):
         self.assertEqual("policy-disabled-same-key", checks["docs"]["taskReuseDiagnostic"]["reason"])
         self.assertEqual("not-established", checks["docs"]["taskReuseDiagnostic"]["reuseEligibility"])
         self.assertEqual("key-changed", checks["src"]["taskReuseDiagnostic"]["reason"])
+        self.assertEqual(["inputs"], checks["src"]["taskReuseDiagnostic"]["changed"])
         self.assertIn("Task reuse disabled", result["verificationOutput"])
 
     def test_task_reuse_never_applies_to_no_cache(self):

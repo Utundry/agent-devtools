@@ -1,5 +1,19 @@
 {
   "version": 1,
+  "languageProfile": {
+    "primary": "ru",
+    "languages": ["ru", "en"],
+    "overrides": {
+      "lexicalAliases": {
+        "agent-judgment": ["agent responsibility", "ответственность агента", "агент интерпретирует"],
+        "check-reuse": ["verification reuse", "повторное использование проверок", "повторные проверки"],
+        "semantic-search": ["semantic search", "semantic retrieval", "семантический поиск", "семантического поиска"],
+        "search-tuning": ["search tuning", "настройку семантического поиска", "настройка семантического поиска", "tune retrieval"],
+        "agent-language": ["agent communication", "записи cognition", "tool requests", "язык работы"],
+        "agent-runtime": ["agent runtime", "agent-local project runtime", "runtime state ownership", "среда выполнения агента"]
+      }
+    }
+  },
   "knowledgeSources": {"markdown": {"include": ["docs/knowledge-hierarchy.md", "docs/related-projects.md", "docs/verification-reuse.md", "docs/instruction-disclosure.md", "docs/AGENT-EFFICIENCY-0.17.17.md"]}},
   "runtimeUpdate": {
     "mode": "auto",

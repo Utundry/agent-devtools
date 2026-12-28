@@ -1335,6 +1335,7 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
         routing = cues.scan(root, entry, current_profile.profile_id, guidance, linked=linked,
                             include_rules=not args.no_context)
         payload["instructionCues"] = routing.pop("instructionCues")
+        routing["agentJudgment"] = cues.AGENT_JUDGMENT
         payload["cueReview"] = routing
         if linked - set(related):
             payload["undeclaredProjects"] = sorted(linked - set(related))

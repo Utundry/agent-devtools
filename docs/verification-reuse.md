@@ -19,3 +19,10 @@ Use work report --json to inspect completionVerification. Its action, reason, so
 <!-- knowledge: {"id":"D-CHECK-EXTERNAL-REPORT","kind":"constraint","subject":"verification.external","status":"active","anchors":["agent_devtools/work/verification.py","agent_devtools/work/cli.py"]} -->
 
 Record observed builder output with verify record --external-tool and --artifact. Work report shows task-local external attestations after later checks and compares artifact bytes with the recorded digest. Matching artifacts alone cannot establish suite coverage, execution environment or deployment success. External attestations never substitute for native checks.
+
+## Whole reports and repeated suite diagnostics
+<!-- knowledge: {"id":"D-CHECK-EXPLAIN","kind":"decision","subject":"verification.reuse.diagnostics","status":"active","anchors":["agent_devtools/check/cache.py","agent_devtools/check/freshness.py","agent_devtools/check/runner.py","tests/test_routine_completion.py"]} -->
+
+An intact current same-task report covering the required checks can close development work even when individual suites disable reuseWithinTask. That option governs individual physical results when the complete report cannot be accepted. Stage cache and cross-task eligibility retain independent gates.
+
+The optional versioned reuseFingerprint contains only grouped digests. taskReuseDiagnostic compares these with an integrity-checked prior report and uses the existing binding for engine and configuration. An old key without groups leaves the component unknown. Diagnostic comparison never grants reuse. work report --json exposes suiteDiagnostics in completionVerification when checks ran at closeout. A repeated key alone cannot establish input completeness or deterministic execution.

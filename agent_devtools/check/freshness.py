@@ -104,8 +104,75 @@ def _task_reuse_origin(root: Path, origin: dict, binding: dict, started: str,
         return None
 
 
+def outputs_current(root, spec, result, decision):
+    if cached_outputs_match(root, spec.outputs, result):
+        return True
+    if decision is not None:
+        decision["reason"] = ("output-missing" if missing_required(root, spec.outputs.required)
+                              else "output-changed")
+    return False
+
+
+def comparison_report(root):
+    """Diagnostic only. Never pass this relaxed binding to a reuse gate."""
+    try:
+        record = next((r for r in reversed(load_verification(root)["records"]) if r.get("label") == "check"), None)
+        if not record or record.get("verificationKind") != "machine-check":
+            return None
+        path = (root / record["evidence"][0]).resolve()
+        path.relative_to(root.resolve())
+        if sha256_file(path) != record["reportSha256"]:
+            return None
+        report = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(report, dict) and str(report.get("mode")).startswith("check-"):
+            return report
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, IndexError, AttributeError):
+        return None
+
+
+def explain_comparison(report, binding, suite, groups, decision, *, root=None):
+    if not report:
+        return
+    old = report.get("verificationBinding")
+    checks = report.get("checks")
+    if not isinstance(old, dict) or not isinstance(checks, dict):
+        return
+    row = checks.get(suite)
+    if not isinstance(row, dict) or not isinstance(old.get("suites"), dict):
+        return
+    changed = [name for name, key in (("engine", "engineFingerprint"), ("configuration", "configFingerprint"))
+               if old.get(key) and old[key] != binding[key]]
+    prior = row.get("reuseFingerprint")
+    # Replayed rows describe the current invocation. Compare to the physical
+    # origin only when its report still passes the original binding checks.
+    origin = row.get("taskReuse") or row.get("crossTaskReuse") or row.get("executionEvidence")
+    if origin or (isinstance(row.get("cache"), dict) and row["cache"].get("status") == "hit"):
+        prior = None
+        if root and isinstance(origin, dict) and origin.get("report"):
+            source_binding = dict(old, taskId=origin.get("taskId", old.get("taskId")))
+            source = _bound_task_report(root, origin["report"], origin.get("reportSha256"), source_binding, "")
+            if source and isinstance(source.get("checks"), dict):
+                physical = source["checks"].get(suite)
+                if (isinstance(physical, dict) and physical.get("status") == "pass"
+                        and not physical.get("taskReuse") and not physical.get("crossTaskReuse")
+                        and isinstance(physical.get("cache"), dict)
+                        and physical["cache"].get("status") in ("miss", "bypass")):
+                    prior = physical.get("reuseFingerprint")
+                    decision["physicalReport"] = origin["report"]
+    available = isinstance(prior, dict) and prior.get("version") == 1 and groups.keys() <= prior.keys()
+    if available:
+        changed.extend(k for k in groups if k != "version" and groups[k] != prior[k])
+    decision.update(comparison="available" if available else "unknown", changed=changed)
+    if decision["reason"] in ("forced-or-resume", "no-cache", "resume"):
+        return
+    if report.get("status") != "pass":
+        decision["reason"] = "previous-failure"
+    elif changed or (old["suites"].get(suite) and old["suites"][suite] != binding["suites"][suite]):
+        decision["reason"] = "key-changed"
+
+
 def reusable_task_suite(root: Path, prior: tuple[dict, dict] | None, binding: dict,
-                        plan, spec, suite: str, key: str) -> tuple[dict, dict] | None:
+                        plan, spec, suite: str, key: str, decision=None) -> tuple[dict, dict] | None:
     """Return a physically observed PASS with its original report, not a new execution."""
     if not prior or not spec.reuse_within_task:
         return None
@@ -114,6 +181,8 @@ def reusable_task_suite(root: Path, prior: tuple[dict, dict] | None, binding: di
         old_groups = {item["id"] for item in report["selection"].get("selectedApplicationGroups", [])}
         new_groups = {item["id"] for item in plan.selected_application_groups}
         if not new_groups.issubset(old_groups):
+            if decision is not None:
+                decision["reason"] = "coverage-expanded"
             return None
         row = _physical_task_suite(report, suite, key)
         if row is None:
@@ -124,7 +193,7 @@ def reusable_task_suite(root: Path, prior: tuple[dict, dict] | None, binding: di
             origin = previous["taskReuse"]
             task = load_task_state(root) or {}
             row = _task_reuse_origin(root, origin, binding, task.get("startedAtUtc", ""), suite, key)
-        if row is None or not cached_outputs_match(root, spec.outputs, row["result"]):
+        if row is None or not outputs_current(root, spec, row["result"], decision):
             return None
         return row["result"], {"report": origin["report"], "reportSha256": origin["reportSha256"]}
     except (OSError, ValueError, TypeError, AttributeError, KeyError):
@@ -161,7 +230,7 @@ def previous_pass(root, binding):
     return None
 
 
-def cross_suite(root, prior, binding, plan, spec, suite, key):
+def cross_suite(root, prior, binding, plan, spec, suite, key, decision=None):
     """Validate the physical source even when the most recent report reused it."""
     if not prior or not spec.reuse_across_tasks_seconds:
         return None
@@ -180,12 +249,14 @@ def cross_suite(root, prior, binding, plan, spec, suite, key):
         if any(group["id"] not in groups for group in plan.selected_application_groups):
             return None
         row = _physical_task_suite(report, suite, key)
-        if not row or not cached_outputs_match(root, spec.outputs, row["result"]):
+        if not row or not outputs_current(root, spec, row["result"], decision):
             return None
         now = datetime.now(timezone.utc)
         start = datetime.fromisoformat(row["startedAtUtc"].replace("Z", "+00:00"))
         end = datetime.fromisoformat(report["completedAtUtc"].replace("Z", "+00:00"))
         if not start <= end <= now or (now - start).total_seconds() >= spec.reuse_across_tasks_seconds:
+            if decision is not None:
+                decision["reason"] = "expired" if start <= end <= now else "invalid-time"
             return None
         return row["result"], origin
     except (OSError, ValueError, TypeError, KeyError, AttributeError):

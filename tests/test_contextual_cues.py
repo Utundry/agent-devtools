@@ -34,6 +34,18 @@ class ContextualCues(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout[:350])
         return json.loads(result.stdout)
 
+    def test_judgment_reminder_at_task_boundaries_and_manual_scan(self):
+        started = self.cli("begin", "--goal", "Fix typo")
+        reminder = started["cueReview"]["agentJudgment"]
+        self.assertIn("no built-in AI", reminder)
+        self.assertEqual(self.cli("begin")["cueReview"]["agentJudgment"], reminder)
+        self.assertEqual(self.cli("cue", "scan", "--goal", "queue")["agentJudgment"], reminder)
+        self.assertNotIn("agentJudgment", cues.dynamic(self.root))
+        for args in (["begin"], ["cue", "scan"]):
+            result = subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1]/"agent.py"), *args],
+                                    cwd=self.root, capture_output=True, text=True, check=True)
+            self.assertEqual(result.stdout.count(reminder), 1)
+
     def test_routing(self):
         for text, expected in [
             ("установи обновление на сервере", "deployment"),

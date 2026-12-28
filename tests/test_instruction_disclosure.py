@@ -24,6 +24,19 @@ class DisclosureTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 expand(ref)
 
+    def test_language_and_agent_owned_retrieval(self):
+        block = managed_block()
+        self.assertIn("English for tool requests and cognition", block)
+        self.assertIn("user's language for replies and user-facing docs", block)
+        self.assertIn("stored knowledge in their source language", block)
+        rule = expand("instruction:config")["record"]["statement"]
+        self.assertIn("You own semantic search tuning", rule)
+        self.assertIn("unrelated control", rule)
+        for goal in ("Tune semantic search", "Донастройка семантического поиска"):
+            entry = {"alignmentReady": True, "task": {"goal": goal}}
+            self.assertEqual([r["expandRef"] for r in entry_cues(entry, "development", {})],
+                             ["instruction:config"])
+
     def test_selection(self):
         entry = {"alignmentReady": True, "task": {"goal": "Fix typo"}}
         self.assertEqual(entry_cues(entry, "development", {}), [])

@@ -234,6 +234,7 @@ def parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True)
     bootstrap = sub.add_parser("bootstrap", help="plan/apply Agent DevTools into another project")
     bootstrap.add_argument("target", type=Path, help="existing or new project directory")
+    bootstrap.add_argument("--reviewed-config", type=Path, help="directory with agent-reviewed configuration and policy")
     bootstrap.add_argument("--preset", default=None, help="explicit bundled preset; omit for safe autodetect")
     bootstrap.add_argument("--primary-language", help="explicit human/project language tag, e.g. ru")
     bootstrap.add_argument("--language", action="append", default=[], help="additional project language; repeat as needed")
@@ -358,9 +359,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
         try:
             language_profile = initial_language_profile(args.primary_language, args.language)
             payload = (
-                apply_bootstrap_plan(args.target, preset_id=args.preset, force=bool(args.force), language_profile=language_profile)
+                apply_bootstrap_plan(args.target, preset_id=args.preset, reviewed_config=args.reviewed_config, force=bool(args.force), language_profile=language_profile)
                 if args.apply
-                else build_bootstrap_plan(args.target, preset_id=args.preset, language_profile=language_profile)
+                else build_bootstrap_plan(args.target, preset_id=args.preset, reviewed_config=args.reviewed_config, language_profile=language_profile)
             )
         except (BootstrapError, PresetError, ConfigurationError) as exc:
             print(f"agent bootstrap: {exc}", file=sys.stderr)
@@ -382,13 +383,21 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 print("  languages: " + ", ".join(payload["languageProfile"]["languages"]))
             if payload.get('pythonSourceRoots'):
                 print("  python roots: " + ", ".join(payload['pythonSourceRoots']))
-            if not payload['readyToApply']:
+            for item in payload.get("inventory", {}).get("components", []):
+                print(f"  {item['manifest']} · scripts={item.get('scripts', [])} · files={item.get('files', [])}")
+            for check in payload.get("reviewedChecks", []):
+                print(f"  {check['suite']} · {check['status']} · cwd={check['cwd']} · missing={check['missing']}")
+            if payload.get("agentReview"):
+                print("  " + payload["agentReview"] + (" See --json for the template." if payload.get("template") else ""))
+            if payload.get("uncoveredSuites"):
+                print("  uncovered: " + ", ".join(payload["uncoveredSuites"]))
+            elif not payload['readyToApply']:
                 print("  next: choose --preset from " + ", ".join(detection['candidates']))
             elif not args.apply:
                 print("  next: rerun with --apply after reviewing this plan")
             else:
                 print("  verified: config + policy parse; consumer checks were not run")
-        return 0 if payload['readyToApply'] or args.preset else 2
+        return 0 if payload['readyToApply'] or payload.get('template') else 2
     if args.command == "profile":
         root = discover_project_root()
         try:

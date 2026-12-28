@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from agent_devtools import components
 from agent_devtools.check.config import load_check_config
 from agent_devtools.check.policy import load_policy
 from agent_devtools.core.io import atomic_json_write
@@ -89,6 +90,15 @@ def detect_stack(root: Path) -> dict[str, Any]:
     if (root / "go.mod").is_file(): technologies.append("go"); signals.append("go.mod")
     if (root / "pom.xml").is_file() or (root / "build.gradle").is_file() or (root / "build.gradle.kts").is_file():
         technologies.append("java"); signals.append("Maven/Gradle metadata")
+    roots = components.inventory(root)
+    for kind in ("php", "node"):
+        for folder in roots[kind]:
+            if folder == root:
+                continue
+            technologies.append(kind)
+            signals.append((folder.relative_to(root) / ("package.json" if kind == "node" else "composer.json")).as_posix())
+            if kind == "node":
+                technologies.extend(sorted(_package_tokens(folder) & {"vue", "vite", "typescript", "react"}))
     return {"technologies": list(dict.fromkeys(technologies)), "signals": signals}
 
 
@@ -219,10 +229,11 @@ def detect_project(root: Path) -> Detection:
     requirements_text = (root / "requirements.txt").read_text(encoding="utf-8", errors="ignore").lower() if (root / "requirements.txt").is_file() else ""
     pyproject_text = (root / "pyproject.toml").read_text(encoding="utf-8", errors="ignore").lower() if (root / "pyproject.toml").is_file() else ""
     has_pytest = (root / "pytest.ini").is_file() or "pytest" in requirements_text or "pytest" in pyproject_text
-    has_composer = (root / "composer.json").is_file()
-    has_phpunit = any((root / name).is_file() for name in ("phpunit.xml", "phpunit.xml.dist"))
-    has_package = (root / "package.json").is_file()
-    tokens = _package_tokens(root) if has_package else set()
+    roots = components.inventory(root)
+    has_composer = bool(roots["php"])
+    has_phpunit = any((folder / name).is_file() for folder in roots["php"] for name in ("phpunit.xml", "phpunit.xml.dist"))
+    has_package = bool(roots["node"])
+    tokens = set().union(*(_package_tokens(folder) for folder in roots["node"]))
     has_vue = "vue" in tokens or any(root.glob("*.vue")) or any(root.glob("src/*.vue"))
     has_vite = any("vite" in token for token in tokens)
     has_ts = (root / "tsconfig.json").is_file() or "typescript" in tokens
@@ -479,7 +490,12 @@ def _profile_for_bootstrap(root: Path, requested: dict | None) -> dict | None:
 
 
 def build_plan(target: Path, *, preset_id: str | None = None, source_root: Path | None = None,
-               language_profile: dict | None = None) -> dict[str, Any]:
+               language_profile: dict | None = None, reviewed_config: Path | None = None) -> dict[str, Any]:
+    return _prepare_plan(target, preset_id=preset_id, source_root=source_root,
+                         language_profile=language_profile, reviewed_config=reviewed_config)[0]
+
+
+def _prepare_plan(target, *, preset_id, source_root, language_profile, reviewed_config):
     target = target.resolve()
     source_root = (source_root or Path(__file__).resolve().parents[1]).resolve()
     detection = detect_project(target)
@@ -489,8 +505,22 @@ def build_plan(target: Path, *, preset_id: str | None = None, source_root: Path 
     language_profile = _profile_for_bootstrap(target, language_profile)
     rendered: dict[str, Any] = {}
     roots: list[str] = []
+    observation = components.evidence(target) if selected in components.PRESETS or not selected else {}
+    if reviewed_config is not None and selected not in components.PRESETS:
+        raise BootstrapError("Choose a PHP or Vue preset for --reviewed-config")
+    checks = []
+    review = selected in components.PRESETS and reviewed_config is None
+    instruction = components.REVIEW if review else None
+    if not selected and observation.get("components"):
+        instruction = components.SCOPE_REVIEW
     if selected is not None:
         rendered, roots = rendered_preset(target, get_preset(selected))
+        if reviewed_config is not None:
+            try:
+                files, checks = components.reviewed(reviewed_config, rendered, target)
+                rendered.update(files)
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise BootstrapError(f"Invalid reviewed configuration: {exc}") from exc
         if language_profile is not None:
             rendered["agent-tools.json"]["languageProfile"] = language_profile
         from agent_devtools.core.configuration import preserve_for_replacement, ConfigurationError
@@ -512,7 +542,8 @@ def build_plan(target: Path, *, preset_id: str | None = None, source_root: Path 
         vendor_action = "replace-required"
 
     config_action = _config_action(target, rendered) if rendered else "needs-preset"
-    ready = selected is not None
+    gaps = list(rendered["agent-tools.json"]["check"]["suiteOrder"]) if review else []
+    ready = selected is not None and not gaps
     return {
         "format": BOOTSTRAP_FORMAT,
         "formatVersion": BOOTSTRAP_VERSION,
@@ -550,6 +581,11 @@ def build_plan(target: Path, *, preset_id: str | None = None, source_root: Path 
             "managedBlock": True,
         },
         "onboarding": onboarding_status(target),
+        "inventory": observation,
+        "reviewedChecks": checks,
+        "agentReview": instruction,
+        "template": get_preset(selected).files if review else None,
+        "uncoveredSuites": gaps,
         "readyToApply": ready,
         "suggestedCommands": [
             "python devtools/agent/agent.py doctor",
@@ -557,7 +593,7 @@ def build_plan(target: Path, *, preset_id: str | None = None, source_root: Path 
             "python devtools/agent/agent.py context ensure",
             "python devtools/agent/agent.py check plan --profile affected --explain",
         ],
-    }
+    }, rendered
 
 
 def _copy_vendor(source_root: Path, destination: Path) -> None:
@@ -662,7 +698,7 @@ def set_workspace_profile(target: Path, profile_id: str) -> dict[str, Any]:
     return {"format":"agent-devtools-workspace-specialization","formatVersion":1,"status":"applied","fromProfile":current,"toProfile":profile_id,"development":False}
 
 
-def specialize_development_workspace(target: Path, preset_id: str, *, source_root: Path | None = None) -> dict[str, Any]:
+def specialize_development_workspace(target: Path, preset_id: str, *, source_root: Path | None = None, reviewed_config: Path | None = None) -> dict[str, Any]:
     """Upgrade a bootstrap-created neutral workspace into a supported development preset."""
     target = target.resolve()
     tools_path = target / "agent-tools.json"
@@ -672,7 +708,7 @@ def specialize_development_workspace(target: Path, preset_id: str, *, source_roo
         return {"format":"agent-devtools-workspace-specialization","formatVersion":1,"status":"unchanged","fromProfile":"development","toProfile":"development","preset":preset_id,"development":True}
     if (target / "agent-check.policy.json").exists():
         raise BootstrapError("Neutral workspace has an unexpected development policy; reconcile it before specialization")
-    result = apply_plan(target, preset_id=preset_id, source_root=source_root, force=True)
+    result = apply_plan(target, preset_id=preset_id, source_root=source_root, force=True, reviewed_config=reviewed_config)
     return {"format":"agent-devtools-workspace-specialization","formatVersion":1,"status":"applied","fromProfile":current,"toProfile":"development","preset":preset_id,"development":True,"plan":result}
 
 
@@ -878,7 +914,7 @@ def upgrade_runtime(target: Path, *, source_root: Path | None = None) -> dict[st
     }
 
 def apply_plan(target: Path, *, preset_id: str | None = None, source_root: Path | None = None, force: bool = False,
-               language_profile: dict | None = None) -> dict[str, Any]:
+               language_profile: dict | None = None, reviewed_config: Path | None = None) -> dict[str, Any]:
     target = target.resolve()
     source_root = (source_root or Path(__file__).resolve().parents[1]).resolve()
     try:
@@ -888,7 +924,10 @@ def apply_plan(target: Path, *, preset_id: str | None = None, source_root: Path 
     else:
         raise BootstrapError("Refusing to bootstrap a target inside the Agent DevTools source tree")
 
-    plan = build_plan(target, preset_id=preset_id, source_root=source_root, language_profile=language_profile)
+    plan, rendered = _prepare_plan(target, preset_id=preset_id, source_root=source_root,
+                                   language_profile=language_profile, reviewed_config=reviewed_config)
+    if plan["uncoveredSuites"]:
+        raise BootstrapError("Unresolved checks: " + ", ".join(plan["uncoveredSuites"]) + ". " + plan["agentReview"])
     if not plan["readyToApply"]:
         raise BootstrapError("No safe preset could be inferred; pass --preset explicitly")
     if plan["vendor"]["action"] == "replace-required" and not force:
@@ -904,15 +943,6 @@ def apply_plan(target: Path, *, preset_id: str | None = None, source_root: Path 
         vendor.parent.mkdir(parents=True, exist_ok=True)
         _copy_vendor(source_root, vendor)
 
-    preset = get_preset(str(plan["selectedPreset"]))
-    rendered, _roots = rendered_preset(target, preset)
-    if plan["languageProfile"] is not None:
-        rendered["agent-tools.json"]["languageProfile"] = plan["languageProfile"]
-    from agent_devtools.core.configuration import preserve_for_replacement, ConfigurationError
-    try:
-        rendered = preserve_for_replacement(target, rendered)
-    except ConfigurationError as exc:
-        raise BootstrapError(str(exc)) from exc
     for rel, content in rendered.items():
         path = target / rel
         if path.exists() and not force:
@@ -934,7 +964,7 @@ def apply_plan(target: Path, *, preset_id: str | None = None, source_root: Path 
     installed_version = _runtime_version(vendor)
     if not source_version or installed_version != source_version:
         raise BootstrapError("Bootstrap verification failed: installed runtime version does not match source kit")
-    applied = build_plan(target, preset_id=str(plan["selectedPreset"]), source_root=source_root)
+    applied = build_plan(target, preset_id=str(plan["selectedPreset"]), source_root=source_root, reviewed_config=reviewed_config)
     applied["status"] = "applied"
     applied["performed"] = {
         "vendor": plan["vendor"]["action"],

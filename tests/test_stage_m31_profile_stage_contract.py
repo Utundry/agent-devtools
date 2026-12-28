@@ -40,6 +40,25 @@ class ProfileAndStageContractTests(unittest.TestCase):
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         return json.loads(proc.stdout)
 
+    def test_launcher_requests_agent_review_before_installation(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            launcher = self.make_kit(base)
+            target = base / "workspace"
+            target.mkdir()
+            (target / "package.json").write_text('{"dependencies":{"vue":"3","vite":"6"}}')
+            report = self.run_bootstrap(launcher, target)
+            self.assertEqual("needs-development-adapter", report["status"])
+            self.assertIn("--reviewed-config", report["agentAction"])
+            self.assertFalse((target / "agent-tools.json").exists())
+            stage = base / "review"
+            stage.mkdir()
+            for name, value in report["plan"]["template"].items():
+                (stage / name).write_text(json.dumps(value))
+            ready = self.run_bootstrap(launcher, target, "--reviewed-config", str(stage), "--plan")
+            self.assertTrue(ready["plan"]["readyToApply"])
+            self.assertFalse((target / "agent-tools.json").exists())
+
     def test_explicit_neutral_profile_wins_over_inferred_document_profile(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td); launcher = self.make_kit(base); target = base / "workspace"; target.mkdir()

@@ -368,6 +368,9 @@ def complete_work(
             name for name, row in rows.items()
             if verification_performed and not row.get("taskReuse") and not row.get("crossTaskReuse")
             and row.get("cache", {}).get("status") in ("miss", "bypass")]
+        if verification_performed:
+            decision["suiteDiagnostics"] = {name: row["taskReuseDiagnostic"] for name, row in rows.items()
+                                            if row.get("taskReuseDiagnostic")}
         if latest:
             decision["sourceTaskId"] = latest.get("verificationBinding", {}).get("taskId")
             decision["sourceReport"] = latest.get("runDirectory")
