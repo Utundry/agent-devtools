@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "knowledgeSources": {"markdown": {"include": ["docs/knowledge-hierarchy.md", "docs/related-projects.md", "docs/verification-reuse.md", "docs/instruction-disclosure.md"]}},
+  "knowledgeSources": {"markdown": {"include": ["docs/knowledge-hierarchy.md", "docs/related-projects.md", "docs/verification-reuse.md", "docs/instruction-disclosure.md", "docs/AGENT-EFFICIENCY-0.17.17.md"]}},
   "runtimeUpdate": {
     "mode": "auto",
     "checkIntervalHours": 24
