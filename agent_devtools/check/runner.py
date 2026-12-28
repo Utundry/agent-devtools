@@ -334,6 +334,8 @@ def run_plan(
                 raise CheckRunError(suite, f"no command configured for selected suite {suite!r}")
 
             workspace.stage_started(suite)
+            if spec.evidence_types:
+                workspace.report["checks"][suite]["declaredEvidenceTypes"] = list(spec.evidence_types)
             missing = missing_required(root, spec.requires)
             if missing:
                 raise CheckRunError(suite, "missing required path: " + ", ".join(missing))

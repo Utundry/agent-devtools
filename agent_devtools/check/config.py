@@ -10,6 +10,10 @@ from typing import Any
 from .adapters import SUPPORTED_ADAPTERS
 
 
+EVIDENCE_TYPES = ("static", "unit", "integration", "http", "browser", "interaction",
+                  "visual", "manual", "direct-call", "dom-event", "pointer", "keyboard")
+
+
 class CheckConfigError(RuntimeError):
     pass
 
@@ -97,6 +101,7 @@ class SuiteCommand:
     idle_timeout_seconds: float | None = None
     reuse_within_task: bool = False
     reuse_across_tasks_seconds: int = 0
+    evidence_types: tuple[str, ...] = ()
 
 
 
@@ -376,7 +381,11 @@ def load_check_config(root: Path, config_path: Path | None = None) -> CheckConfi
         if reuse_within_task and not (inputs or file_set):
             raise CheckConfigError(f"check.commands.{suite}.reuseWithinTask requires declared inputs or fileSet")
 
+        evidence_types = _string_list(item.get("evidenceTypes", []), f"check.commands.{suite}.evidenceTypes")
+        if set(evidence_types) - set(EVIDENCE_TYPES):
+            raise CheckConfigError(f"Unknown evidence type in check.commands.{suite}.evidenceTypes")
         commands[suite] = SuiteCommand(
+            evidence_types=evidence_types,
             suite=suite,
             argv=argv,
             inputs=inputs,

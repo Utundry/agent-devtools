@@ -31,8 +31,10 @@ class ContextualCues(unittest.TestCase):
         self.addCleanup(home.stop)
 
     def cli(self, *args):
+        args = list(args)
+        args.insert(args.index("--") if "--" in args else len(args), "--json")
         result = subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1]/"agent.py"),
-                                 *args, "--json"], cwd=self.root, capture_output=True, text=True)
+                                 *args], cwd=self.root, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout[:350])
         return json.loads(result.stdout)
 
@@ -78,6 +80,176 @@ class ContextualCues(unittest.TestCase):
         self.assertEqual(cues.decide("v2", cues.INIT, "applied")["choice"], "configure")
         self.assertEqual([p.name for p in self.target.iterdir()], ["composer.json"])
         self.assertNotIn(str(self.target), (projects.home()/"opportunities-v1.json").read_text())
+
+    def test_domain_routing_and_impact_links(self):
+        config = {"version": 1, "knowledgeSources": {"markdown": {"include": ["rules.md"]}},
+                  "languageProfile": {"primary": "ru", "languages": ["ru", "en"], "overrides": {
+                      "lexicalAliases": {"advance": ["зачёт аванса", "advance offset"]}}},
+                  "check": {"policy": "policy.json", "suiteOrder": ["ledger", "ui", "other"],
+                            "commands": {name: {"argv": ["never-run"], "inputs": inputs} for name, inputs in
+                                         [("ledger", ["src/ledger.js"]), ("ui", ["tests/test_finance.js"]),
+                                          ("other", ["other/**"])]}}}
+        policy = {"format": "agent-devtools-check-policy", "formatVersion": 1,
+                  "features": {"payments": {"affects": ["ledger"]}, "ledger": {"affects": []},
+                               "ui": {"affects": []}, "other": {"affects": []}},
+                  "sources": [{"patterns": ["src/**"], "impact": ["payments"]}],
+                  "suites": {k: {"impact": [k]} for k in ("ledger", "ui", "other")},
+                  "profiles": {"affected": {"selection": "affected", "suites": ["ledger", "ui", "other"]}}}
+        (self.root / "agent-tools.json").write_text(json.dumps(config))
+        (self.root / "policy.json").write_text(json.dumps(policy))
+        for rel in ("src/ledger.js", "tests/test_finance.js"):
+            path = self.root / rel
+            path.parent.mkdir()
+            path.write_text("throw Error('must never run')")
+        meta = {"id": "D-ADV", "kind": "decision", "status": "active", "subject": "project.finance.invoice",
+                "anchors": ["src/ledger.js"], "cue": {"when": ["domain.finance"], "level": "conditional"}}
+        (self.root / "rules.md").write_text("# Advance\n<!-- knowledge: " + json.dumps(meta) +
+                                            " -->\n\nUse the ledger for advance offset.\n")
+        begin = self.cli("begin", "--goal", "зачёт аванса")
+        self.assertIn("domain.finance", begin["cueReview"]["signals"])
+        self.assertIn("knowledge:D-ADV", [r["expandRef"] for r in begin["instructionCues"]])
+        row = begin["cueReview"]["domains"][0]
+        self.assertEqual(row["domain"], "finance")
+        links = {r["suite"]: r for r in row["checks"]}
+        self.assertEqual({"ledger", "ui"}, set(links))
+        self.assertEqual("impact", links["ledger"]["basis"])
+        self.assertEqual("src/ledger.js", links["ledger"]["path"])
+        self.assertEqual("input-name", links["ui"]["basis"])
+        self.assertEqual(["tests/test_finance.js"], row["scenarioPaths"])
+        self.assertNotIn("scenarioReview", begin["cueReview"])
+        test = self.root / "tests/test_finance.js"
+        test.write_text("// ignored()\nawait js('issueInvoice()');\nassert.equal(balance(), 5);\nissueInvoice()")
+        scan = self.cli("cue", "scan", "--goal", "advance offset", "--scenarios")
+        review = scan["scenarioReview"]
+        self.assertFalse(review["coverageInferred"])
+        self.assertFalse(review["executionInferred"])
+        file, = review["files"]
+        self.assertEqual(["ui"], file["inputOf"])
+        self.assertEqual(["js", "issueInvoice", "balance"], [c["name"] for c in file["calls"]])
+        self.assertEqual([{"name": "assert.equal", "line": 3}], file["assertions"])
+        test.write_bytes(b"binary\0skip()")
+        link = test.with_name("test_link.js")
+        if os.name != "nt":
+            link.symlink_to(self.root / "src/ledger.js")
+            self.addCleanup(link.unlink)
+        empty = self.cli("cue", "scan", "--scenarios", "--path", "tests/test_finance.js",
+                         "--path", "tests/test_link.js", "--path", "../tests/test_skip.js")
+        self.assertEqual([], empty["scenarioReview"]["files"])
+        self.assertEqual(row, self.cli("cue", "scan", "--goal", "advance offset")["domains"][0])
+        self.assertFalse(self.cli("cue", "scan", "--goal", "rename button").get("domains"))
+        self.assertNotIn("domains", self.cli("begin", "--no-context")["cueReview"])
+
+    def test_evidence_labels_are_not_acceptance(self):
+        self.cli("begin", "--goal", "Test the invoice", "--no-context")
+        self.cli("verify", "record", "--label", "read-code", "--status", "pass",
+                 "--evidence-type", "static", "--evidence", "app.js")
+        self.cli("verify", "record", "--label", "browser check", "--status", "pass",
+                 "--external-tool", "test-browser", "--summary", "DOM activation only",
+                 "--evidence", "observation", "--evidence-type", "browser", "--evidence-type", "dom-event")
+        self.cli("verify", "run", "--label", "browser-name-only", "--", sys.executable, "-c", "pass")
+        report = self.cli("work", "report")
+        review = report["evidenceReview"]
+        self.assertFalse(review["coverageInferred"])
+        self.assertFalse(review["acceptanceInferred"])
+        self.assertIsNone(report["completionReview"])
+        entries = review["entries"]
+        self.assertEqual(["static"], entries[0]["types"])
+        self.assertEqual(["browser", "dom-event"], entries[1]["types"])
+        self.assertEqual("attested", entries[1]["source"])
+        self.assertEqual("executed", entries[2]["execution"])
+        self.assertEqual([], entries[2]["types"])
+
+    def test_retrieval_review_at_completion(self):
+        (self.root / "agent-tools.json").write_text(json.dumps({
+            "version": 1, "knowledgeSources": {"markdown": {"include": ["rules.md"]}}}))
+        meta = {"id": "D-HIDDEN", "kind": "decision", "status": "active", "subject": "project.money.ledger"}
+        (self.root / "rules.md").write_text("# Ledger\n<!-- knowledge: " + json.dumps(meta) +
+                                            " -->\n\nRetain ledger offsets.\n\n# Button\n<!-- knowledge: " +
+                                            json.dumps(dict(meta, id="D-BUTTON", subject="project.ui.button")) +
+                                            " -->\n\nRename button labels consistently.\n")
+        complete = ["work", "complete", "--no-change", "--knowledge-review", "unchanged",
+                    "--acceptance-review", "not-applicable", "--review-note", "Read existing rule",
+                    "--used-knowledge", "knowledge:D-HIDDEN", "--used-knowledge", "D-HIDDEN"]
+        self.cli("begin", "--goal", "Rename button")
+        self.cli("cue", "scan", "--goal", "ledger offsets")
+        self.cli("begin")
+        report = self.cli(*complete)["retrievalReview"]
+        self.assertEqual(1, report["explicitlyUsed"])
+        self.assertEqual(["D-HIDDEN"], report["possibleGaps"], report)
+        self.assertEqual(report, self.cli("work", "report")["retrievalReview"])
+        self.cli("begin", "--goal", "Inspect ledger offsets")
+        self.assertFalse(self.cli(*complete)["retrievalReview"]["possibleGaps"])
+        self.cli("begin", "--goal", "Inspect labels", "--no-context")
+        self.assertEqual("unavailable", self.cli(*complete)["retrievalReview"]["status"])
+
+    def test_affected_records_are_not_use(self):
+        from agent_devtools.work.retrieval_review import compare
+        saved = {"entryDelivery": {"knowledge": ["A"], "possiblyRelated": ["B"], "entryCatalogue": ["C"]},
+                 "maintenanceBaseline": {"links": {k: {"revision": "old"} for k in "ABCDE"}}}
+        affected = {"status": "observed", "candidates": [{"knowledgeId": k} for k in "AD"]}
+        used = [{"id": k, "revision": "old"} for k in "ABC"] + [{"id": "E", "revision": "new"}]
+        report = compare(saved, used, affected)
+        self.assertEqual(["D"], report["affectedOutsideDelivery"])
+        self.assertEqual(["B", "C"], report["usedOutsidePrimary"])
+        self.assertEqual(["E"], report["unassessedUse"])
+        self.assertEqual([], report["possibleGaps"])
+        self.assertFalse(report["useInferred"])
+
+    def test_confirmed_feedback_orders_only_tied_domains(self):
+        (self.root / "agent-tools.json").write_text(json.dumps({
+            "version": 1, "knowledgeSources": {"markdown": {"include": ["rules.md"]}}}))
+        rules = self.root / "rules.md"
+        text = ""
+        for key, body in [("alpha", "Use ledger offsets for sales and credits."),
+                          ("beta", "Calculate ledger offsets before closing accounts.")]:
+            meta = {"id": key, "kind": "decision", "status": "active", "subject": f"project.{key}.ledger"}
+            text += f"# {key}\n<!-- knowledge: {json.dumps(meta)} -->\n\n{body}\n\n"
+        rules.write_text(text)
+        goal = "ledger offsets"
+        scan = ["cue", "scan", "--goal", goal]
+        complete = ["work", "complete", "--no-change", "--knowledge-review", "unchanged",
+                    "--acceptance-review", "not-applicable", "--review-note", "Applied ledger rule"]
+        for index in range(3):
+            start = self.cli("begin", "--goal", goal)
+            rows = start["cueReview"]["domains"]
+            self.assertEqual(2, len(rows), rows)
+            self.assertFalse(any("feedback" in row for row in rows))
+            key = rows[-1]["references"][0]
+            self.cli(*complete, "--used-knowledge", key, "--used-knowledge", key)
+        baseline = self.cli(*scan, "--no-adaptation")
+        adapted = self.cli(*scan)
+        self.assertEqual(key, baseline["domains"][-1]["references"][0])
+        self.assertEqual(key, adapted["domains"][0]["references"][0])
+        self.assertEqual(3, adapted["domains"][0]["feedback"]["tasks"])
+        self.assertEqual(baseline["signals"], adapted["signals"])
+        rules.write_text(text.replace("offsets", "offsets today"))
+        self.assertFalse(any("feedback" in r for r in self.cli(*scan)["domains"]))
+
+    def test_feedback_requires_use_and_distinct_completed_tasks(self):
+        from agent_devtools.work.adaptive_ranking import remember, rank
+        from agent_devtools.work.projection_delta import fingerprint
+        record = {"id": "finance-rule"}
+        ref = "knowledge:finance-rule@" + fingerprint(record)
+        task = {"goal": "зачёт аванса.", "status": "completed"}
+        rows = [{"domain": "sales", "matches": 2}, {"domain": "finance", "matches": 1}]
+        groups = {"sales": [], "finance": [record]}
+        for key, events in [("a", ["expanded"]), ("b", ["used", "irrelevant"]),
+                            ("c", ["used"]), ("c", ["used"]), ("d", ["used"])]:
+            task["taskId"] = key
+            for event in events:
+                cues.event(self.root, ref, event, task)
+            remember(self.root, task, [])
+        rank(self.root, "проверка аванса", rows, groups)
+        self.assertNotIn("feedback", rows[1])
+        task["taskId"] = "e"
+        cues.event(self.root, ref, "used", task)
+        remember(self.root, task, [])
+        rank(self.root, "доставка", rows, groups)
+        self.assertNotIn("feedback", rows[1])
+        rank(self.root, "проверка аванса", rows, groups)
+        self.assertEqual(3, rows[1]["feedback"]["tasks"])
+        self.assertEqual("аванса", rows[1]["feedback"]["term"])
+        self.assertEqual("sales", rows[0]["domain"])
 
     def test_registry(self):
         (self.root/"agent-tools.json").write_text(json.dumps({"projectId":"pro","version":1,

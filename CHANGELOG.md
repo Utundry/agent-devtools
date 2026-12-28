@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.17.18
+
+- Подсказки `cue` связывают отобранные знания с областями проекта и проверками. Повторные предложения подавляются в пределах задачи.
+- `cue scan --scenarios` показывает статические ссылки на действия и утверждения тестов. Тип доказательства, исполнение и приёмка учитываются раздельно.
+- `work complete --used-knowledge REF` помогает выявить возможные пропуски выдачи. Подтверждённое использование влияет на порядок равных предметных подсказок. Для сравнения доступен `cue scan --no-adaptation`.
+- Подробности в [описании подсказок](docs/instruction-disclosure.md) и [правилах проверки](docs/verification-reuse.md).
+
+## 0.17.15–0.17.17
 - Route workflow and project cues by intent and changed paths. Record consent for project improvements and track feedback separately from delivery.
 
 - Shorten the managed AGENTS.md workflow and expose detailed rules through versioned instruction cues.

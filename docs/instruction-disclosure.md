@@ -41,3 +41,37 @@ Record the response under the project ID with `cue decide gipric.v2 project.devt
 <!-- knowledge: {"id":"D-CUE-ARCHITECTURE","kind":"decision","subject":"workflow.instructions.discovery","status":"active","anchors":["agent_devtools/discovery.py","agent_devtools/cues.py","tests/test_efficiency17.py"]} -->
 
 For storage, configuration, migration and release tasks, cue scan routes applicable active rules first. The architectureReview instruction asks the working agent to inspect the implementation and cite actual usage before choosing a mechanism. Each architecture entry includes a focused instruction and up to three leads from semantic mappings and the existing index. References can be stale or irrelevant. The agent checks them against local sources and investigates directly if the index is missing. A directory name cannot establish a migration contract. Routing creates no new index and grants no additional access.
+
+## Предметные подсказки из знаний проекта
+<!-- knowledge: {"id":"D-CUE-DOMAIN","kind":"decision","subject":"workflow.instructions.domains","status":"active","anchors":["agent_devtools/work/domain_cues.py","agent_devtools/cues.py","tests/test_contextual_cues.py"]} -->
+
+При обычном входе `begin` использует знания, уже отобранные в основной контекст. Для `cue scan --goal` выполняется предварительный отбор без записи выдачи. Из `subject` вида `project.finance.invoice` или `finance.invoice` получается сигнал `domain.finance`, который можно указать в `cue.when`. Вывод ограничен тремя областями и тремя кандидатами на проверку для каждой. Число совпадений отражает состав выдачи. Если нужный факт не попал в неё, агент проверяет исходное знание, область, языковые соответствия и бюджет поиска.
+
+В JSON поле `basis` объясняет связь. Значение `impact` указывает на компонент из области знания или привязки файла с учётом политики влияния. Значение `input` означает совпадение привязанного пути со входами проверки. Более слабое `input-name` означает совпадение названия области со словом в имени существующего входного файла. Агент раскрывает ссылку через `context expand`, проверяет команду и фактические действия теста. Подсказка не запускает проверку и не меняет обязательный набор.
+
+## Поиск пользовательских сценариев в тестах
+<!-- knowledge: {"id":"D-CUE-SCENARIOS","kind":"decision","subject":"workflow.instructions.scenarios","status":"active","anchors":["agent_devtools/work/scenario_cues.py","agent_devtools/cues.py","tests/test_contextual_cues.py"]} -->
+
+Вход в задачу предлагает `cue scan --scenarios`, если в привязках знаний или явных входах связанных проверок найдены файлы с признаками тестов в пути. В `scenarioPaths` попадает до пяти путей на область. Приоритет получают прямые привязки, затем совпадения имени файла с областью. Для самостоятельного запроса повторите исходный `--goal`. Параметр `--path` ограничивает разбор явно указанными тестовыми файлами и позволяет проверить файлы, скрытые за шаблонами входов.
+
+Команда `cue scan --scenarios --json` читает до 128 КиБ каждого из восьми файлов без исполнения кода. В `scenarioReview.files` поле `inputOf` перечисляет совпадения со входами проверок. В `calls` и `assertions` приводятся первые текстовые вхождения имён с номерами строк в порядке исходного текста. Краткий вывод для нескольких файлов показывает первые восемь имён каждой группы. Для подробностей используйте `--path` или JSON.
+
+Эвристика учитывает вызовы внутри строк и селекторов. Возможны совпадения с объявлениями функций и комментариями, пропуски динамических вызовов и проверок без скобок. Агент проверяет по исходникам, как тест подключён к запуску, какие действия выполняются через интерфейс и что именно проверяют утверждения. Для подтверждения исполнения нужны отдельные результаты проверки.
+
+## Разбор возможных пропусков знаний
+<!-- knowledge: {"id":"D-RETRIEVAL-REVIEW","kind":"decision","subject":"context.retrieval.review","status":"active","anchors":["agent_devtools/work/retrieval_review.py","agent_devtools/work/guidance.py","agent_devtools/work/cli.py","tests/test_contextual_cues.py"]} -->
+
+При завершении задачи агент может добавить к `work complete` один или несколько параметров `--used-knowledge REF`, указав фактически применённые знания. Поддерживаются ID, ссылка `knowledge:ID` с необязательной ревизией и короткая ссылка текущей задачи. Ссылки проверяются до запуска проверок. Повторные отметки одного ID учитываются один раз. Чтение файла, раскрытие знания и изменение компонента не доказывают использования.
+
+Раздел `retrievalReview` в результатах завершения и `work report --json` сравнивает отметки с первым `begin` задачи. Возобновление и последующий поиск сохраняют исходную точку сравнения. В `possibleGaps` попадают применённые знания, которые существовали в той же активной редакции на входе и отсутствовали во всех трёх группах выдачи. Поле `gapOutcomes` передаёт доступную причину отбора или `unknown`. Слабые совпадения и каталог учитываются в `usedOutsidePrimary`. Отсутствие сопоставимой редакции отмечается в `unassessedUse`. При отсутствии исходного снимка, включая вход с `--no-context`, сравнение недоступно.
+
+Поле `affectedOutsideDelivery` содержит только кандидатов из доступного отчёта о затронутых знаниях. Поля `affectedStatus`, `affectedOmitted` и `inventoryOmitted` показывают ограничения сравнения. Агент проверяет область, классификацию, формулировку запроса и бюджет до изменения настроек. Сравнение хранится локально в состоянии подсказок задачи, не меняет ранжирование и не подтверждает полноту поиска.
+
+## Адаптивный порядок предметных подсказок
+<!-- knowledge: {"id":"D-CUE-ADAPTIVE","kind":"decision","subject":"workflow.instructions.ranking","status":"active","anchors":["agent_devtools/work/adaptive_ranking.py","agent_devtools/work/domain_cues.py","agent_devtools/work/cli.py","tests/test_contextual_cues.py"]} -->
+
+После успешного завершения задачи локальная статистика учитывает явно применённые знания из `--used-knowledge` и отметки `cue feedback` со значением `used` для точной редакции знания. Отметка `irrelevant` для той же редакции исключает голос этой задачи. Показ, раскрытие и отметка `late` сами по себе голоса не дают. Одна задача учитывается один раз. В локальной базе учёта контекста сохраняются идентификаторы последних 128 задач с голосами и хеши до 24 терминов цели и 64 редакций на задачу.
+
+При одинаковом числе совпадений среди уже отобранных трёх областей приоритет получает область с наиболее частым совместным появлением термина запроса и использованной редакции знания. Учитывается одна наиболее сильная пара, начиная с трёх разных задач. Замена редакции сбрасывает её влияние. В поле `feedback` видны термин, знание и число задач. Совместное появление даёт повод проверить связь. Оно не подтверждает синонимию или полезность каждого слова запроса.
+
+Для сравнения повторите `cue scan` с теми же параметрами и флагом `--no-adaptation`. Состав областей, сигналы инструкций, основной поиск знаний и обязательные проверки сохраняются. Агент проверяет уместность связи на нескольких запросах перед изменением постоянных правил с учётом блокировок проекта. Статистика не записывает настройки проекта.

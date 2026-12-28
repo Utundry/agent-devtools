@@ -248,15 +248,18 @@ def _rules(root, signals):
                        summary="Review the project rule before this action.", source="project")
 
 
-def scan(root, entry, profile, guidance, *, extra=(), linked=(), explicit=None, include_rules=True, repeat=False):
+def scan(root, entry, profile, guidance, *, extra=(), linked=(), explicit=None, include_rules=True, repeat=False, domains=()):
     task = entry.get("task") or {}
     brief = entry.get("brief") or {}
     paths = brief.get("changedFiles") or (brief.get("git") or {}).get("changedFiles", [])
     language, diagnostic = load_profile(root)
     signals = intents(" ".join([task.get("goal") or "", *(task.get("scope") or [])]), paths, language)
     signals.update(extra)
+    signals.update("domain." + item["domain"] for item in domains)
     rows = entry_cues(entry, profile, guidance, signals=signals)
     data = {"signals": sorted(signals), "instructionCues": rows, "diagnostics": []}
+    if domains:
+        data["domains"] = list(domains)
     if diagnostic:
         data["diagnostics"].append("Language profile unavailable. Using built-in terms.")
     try:
@@ -302,6 +305,25 @@ def display(data, *, rules=True):
     if rules:
         for row in data.get("instructionCues", []):
             print(render(row))
+    if data.get("domains"):
+        print("  Domain leads · " + ", ".join(f"{r['domain']} ({r['matches']})" for r in data["domains"]))
+        for row in data["domains"]:
+            if feedback := row.get("feedback"):
+                print(f"  {row['domain']} · {feedback['term']} · {feedback['knowledge']} used in "
+                      f"{feedback['tasks']} tasks · review alias relevance before tuning")
+            suites = ", ".join(f"{link['suite']} ({link['basis']})" for link in row["checks"])
+            print("  context expand", row["references"][0], "· candidates " + suites if suites else "")
+        if any(row.get("scenarioPaths") for row in data["domains"]) and "scenarioReview" not in data:
+            print("  Static test leads · cue scan --scenarios (reuse the same goal and paths)")
+    if "scenarioReview" in data:
+        print("  Static references only · verify execution and coverage separately")
+        for file in data["scenarioReview"]["files"]:
+            print("  ", file["path"], "· input of", ", ".join(file["inputOf"]) or "none")
+            limit = 160 if len(data["scenarioReview"]["files"]) == 1 else 8
+            for key in ("calls", "assertions"):
+                print("    ", key, ", ".join(f"{r['name']}:{r['line']}" for r in file[key][:limit]) or "none")
+            if file["truncated"] or len(file["calls"]) > limit:
+                print("    Partial source summary")
     if data.get("architectureReview"):
         print("  " + data["architectureReview"])
     for hint in data.get("architecture", []):
@@ -326,14 +348,30 @@ def current(root, **kwargs):
         task["goal"] = kwargs["goal"]
     entry = {"task": task, "alignmentReady": True, "brief": git_state(root)}
     entry["brief"]["changedFiles"].extend(kwargs.get("paths") or [])
-    return scan(root, entry, load_profile(root).profile_id, {}, extra=kwargs.get("extra", ()),
-                explicit=kwargs.get("explicit"), repeat=kwargs.get("repeat", False))
+    domains = []
+    warning = None
+    if kwargs.get("review_domains") and (task.get("goal") or kwargs.get("paths") or task.get("scope")):
+        from .work.context_projection import prepare_context
+        try:
+            preview = prepare_context(root, task=task.get("goal"), stage="orient", preview=True,
+                                      paths=kwargs.get("paths", ()), include_domains=True,
+                                      adapt_domains=not kwargs.get("no_adaptation"))
+            domains = preview.get("domainCues", [])
+        except (OSError, RuntimeError, ValueError) as exc:
+            warning = f"Domain preview unavailable: {exc}"
+    result = scan(root, entry, load_profile(root).profile_id, {}, extra=kwargs.get("extra", ()),
+                  explicit=kwargs.get("explicit"), repeat=kwargs.get("repeat", False), domains=domains)
+    if warning:
+        result["diagnostics"].append(warning)
+    return result
 
 
 def configure(parser):
     commands = parser.add_subparsers(dest="cue_command", required=True)
     view = commands.add_parser("scan", help="reassess goal, files and project opportunities")
     view.add_argument("--goal")
+    view.add_argument("--no-adaptation", action="store_true", help="compare domain order without local feedback")
+    view.add_argument("--scenarios", action="store_true", help="inspect static test references in linked inputs or --path")
     view.add_argument("--path", action="append", default=[])
     view.add_argument("--trigger", action="append", default=[])
     view.add_argument("--project", nargs=2, metavar=("ID", "PATH"))
@@ -357,7 +395,13 @@ def main(root, args):
     try:
         if args.cue_command == "scan":
             target = (args.project[0], Path(args.project[1]).resolve()) if args.project else None
-            result = current(root, explicit=target, paths=args.path, goal=args.goal, extra=args.trigger, repeat=args.repeat)
+            result = current(root, explicit=target, review_domains=True, no_adaptation=args.no_adaptation, paths=args.path, goal=args.goal, extra=args.trigger, repeat=args.repeat)
+            if args.scenarios:
+                from .work.scenario_cues import review
+                try:
+                    result["scenarioReview"] = review(root, result.get("domains", []), args.path)
+                except (RuntimeError, ValueError, OSError) as exc:
+                    result["diagnostics"].append(f"Scenario review unavailable: {exc}")
             result["agentJudgment"] = AGENT_JUDGMENT
             if not args.json_output:
                 print("signals:", ", ".join(result["signals"]) or "none")

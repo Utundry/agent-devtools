@@ -90,6 +90,10 @@ def configure_verify_parser(parser: argparse.ArgumentParser) -> None:
     run.add_argument("--output-limit", type=int, default=1600, help="maximum UTF-8 preview characters retained per stream")
     run.add_argument("--fallback-for", default="", metavar="FINGERPRINT", help="bind this command as a fallback for a recorded tool-failure fingerprint; a successful run resolves that failure's blocker")
     run.add_argument("--json", action="store_true", dest="json_output")
+    from ..check.config import EVIDENCE_TYPES
+    for command in (record, run):
+        command.add_argument("--evidence-type", choices=EVIDENCE_TYPES, action="append", default=[],
+                             help="repeatable description of evidence, never grants acceptance")
     run.add_argument("argv", nargs=argparse.REMAINDER, help="command argv after `--`; executed directly without a shell")
     status = sub.add_parser("status", help="show latest verification evidence; compact machine views are available for large dirty worktrees")
     status.add_argument("--preview", action="store_true", help="show a compact captured stdout/stderr preview when available")
@@ -313,11 +317,11 @@ def main_verify(root: Path, args: argparse.Namespace) -> int:
             if external_tool:
                 item = record_external_verification(root, label=args.label, status=args.status,
                     tool=external_tool, evidence=args.evidence, summary=args.summary, artifacts=artifacts,
-                    fallback_for=fallback_for, recheck_of=recheck_of, criteria=getattr(args, "criterion", []))
+                    fallback_for=fallback_for, recheck_of=recheck_of, evidence_types=getattr(args, "evidence_type", []), criteria=getattr(args, "criterion", []))
             elif artifacts or fallback_for or recheck_of:
                 raise VerificationError("--artifact, --fallback-for and --recheck-of on record require --external-tool")
             else:
-                item = record_verification(root, label=args.label, status=args.status, evidence=args.evidence, summary=args.summary, criteria=getattr(args, "criterion", []))
+                item = record_verification(root, label=args.label, status=args.status, evidence=args.evidence, summary=args.summary, evidence_types=getattr(args, "evidence_type", []), criteria=getattr(args, "criterion", []))
             payload = {"format": "agent-devtools-verification", "formatVersion": 1, "record": item}
         elif args.verify_command == "run":
             item = run_verification_command(
@@ -328,7 +332,7 @@ def main_verify(root: Path, args: argparse.Namespace) -> int:
                 timeout=args.timeout,
                 output_limit=args.output_limit,
                 fallback_for=str(getattr(args, "fallback_for", "") or ""),
-                criteria=getattr(args, "criterion", []),
+                evidence_types=getattr(args, "evidence_type", []), criteria=getattr(args, "criterion", []),
             )
             payload = {"format": "agent-devtools-verification", "formatVersion": 1, "record": item}
         elif args.verify_command == "research":
@@ -1268,7 +1272,7 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
                 stage="orient",
                 scope=task.get("scope", []) or args.scope,
                 budget=args.budget,
-                entry_catalogue=True,
+                entry_catalogue=True, include_domains=True,
             )
         canonical_routine = ["begin", "work", "checkpoint", "complete"]
         resumed_active = entry.get("action") == "resumed" and not str(args.goal or "").strip()
@@ -1333,7 +1337,7 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
                   for ref in item.get("references", []) if ref.startswith("project:")}
         from .. import cues
         routing = cues.scan(root, entry, current_profile.profile_id, guidance, linked=linked,
-                            include_rules=not args.no_context)
+                            include_rules=not args.no_context, domains=(projection or {}).get("domainCues", []))
         payload["instructionCues"] = routing.pop("instructionCues")
         routing["agentJudgment"] = cues.AGENT_JUDGMENT
         payload["cueReview"] = routing
@@ -1466,6 +1470,8 @@ def configure_work_parser(parser: argparse.ArgumentParser) -> None:
         "Raw verify run evidence is not a native check report."
     )
     complete.add_argument("--summary")
+    complete.add_argument("--used-knowledge", action="append", default=[], metavar="REF",
+                          help="repeat for durable facts actually used (ID, knowledge reference or task alias)")
     complete.add_argument("--knowledge-review", choices=("updated", "unchanged", "pending"),
                           help="explicit durable-knowledge review outcome (required)")
     complete.add_argument("--acceptance-review", choices=("accepted", "pending", "not-applicable"),
@@ -1529,11 +1535,14 @@ def _work_report(root: Path) -> dict:
     if state is None:
         raise TaskStateError("no task state exists; use begin --goal to start work")
     task_id = str(state.get("taskId") or "")
-    from .guidance import status as guidance_status
-    from .verification import external_task_evidence
+    from .guidance import status as guidance_status, retrieval_status
+    from .verification import external_task_evidence, task_evidence_review
     return {
         "format": "agent-devtools-work-report",
         "externalEvidence": external_task_evidence(root, task_id),
+        "evidenceReview": task_evidence_review(root, task_id),
+        "completionReview": state.get("completionReview"),
+        "retrievalReview": retrieval_status(root, task_id),
         "formatVersion": 1,
         "taskId": task_id,
         "goal": state.get("goal"),
@@ -1660,6 +1669,11 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
                 raise TaskStateError("work complete --verify requires a command after `--`")
             if not args.verify and verify_argv:
                 raise TaskStateError("command argv requires explicit `work complete --verify -- <command>`")
+            from .retrieval_review import attest
+            try:
+                used = attest(root, getattr(args, "used_knowledge", []))
+            except ValueError as exc:
+                raise TaskStateError(str(exc)) from exc
             payload = complete_work(
                 root,
                 summary=args.summary,
@@ -1680,6 +1694,8 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
                 "reviewedAtUtc": utc_now(),
                 "provenance": "agent-cli-attestation",
             }
+            if used:
+                review["usedKnowledge"] = used
             task = dict(payload["task"])
             task["completionReview"] = review
             atomic_json_write(task_state_path(root), task)
@@ -1699,6 +1715,10 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             guidance = observe(root, stage="complete", task=task,
                                knowledge_fingerprint=observed, review=knowledge_review,
                                verification_report=payload.get("latestVerification") if payload.get("verificationPerformed") else None)
+            from .adaptive_ranking import remember
+            warning = remember(root, task, used)
+            if warning:
+                guidance["diagnostics"].append(warning)
             payload["instructionCues"] = [instruction_cue("completion")]
             payload["cueReview"] = routing
             payload["opportunities"] = cues.guidance_opportunities(root, guidance)
@@ -1706,6 +1726,7 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
                 cues.display(payload, rules=False)
             if (guidance.get("knowledgeMaintenance") or {}).get("candidateCount"):
                 payload["instructionCues"].append(instruction_cue("knowledge"))
+            payload["retrievalReview"] = guidance.get("retrievalReview")
             payload["knowledgeReviewObservation"] = guidance["knowledgeReviewObservation"]
             if "knowledgeMaintenance" in guidance:
                 payload["knowledgeMaintenance"] = guidance["knowledgeMaintenance"]
@@ -1731,6 +1752,8 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     elif args.work_command == "report":
         print("WORK REPORT")
+        from .retrieval_review import display
+        display(payload.get("retrievalReview"))
         print(f"Status: {payload['status']} · task={payload['taskId']}")
         print(f"Recorded goal: {payload['goal']}")
         semantic_history = []
@@ -1752,6 +1775,13 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             )
             for kind, value in semantic_history:
                 print(f"  [unscoped {kind}] {value}")
+        classified = [r for r in payload["evidenceReview"]["entries"] if r["types"]]
+        for item in classified[-5:]:
+            print(f"Evidence · {item.get('suite', item['label'])} · {item['status']} · {item['execution']} · "
+                  f"{item['source']} {', '.join(item['types'])}")
+        if classified:
+            review = (payload.get("completionReview") or {}).get("acceptanceReview", "unrecorded")
+            print(f"Coverage requires review · acceptance review {review}")
         for evidence in payload.get("externalEvidence", []):
             artifacts = ", ".join(f"{r['path']} ({r['status']})" for r in evidence["artifacts"])
             print(f"External attestation: {evidence['tool']} · {evidence['label']} · {evidence['status']} {artifacts}")
@@ -1781,6 +1811,8 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             print(f"Next: {payload['nextAction']}")
     elif args.work_command in {"complete", "finish"}:
         print(f"PASS: work completed · {payload['task']['goal']}")
+        from .retrieval_review import display
+        display(payload.get("retrievalReview"))
         action = payload.get("verificationAction", "recorded")
         print(f"  verification: {action}")
         if payload.get("verificationReason"):

@@ -26,3 +26,10 @@ Record observed builder output with verify record --external-tool and --artifact
 An intact current same-task report covering the required checks can close development work even when individual suites disable reuseWithinTask. That option governs individual physical results when the complete report cannot be accepted. Stage cache and cross-task eligibility retain independent gates.
 
 The optional versioned reuseFingerprint contains only grouped digests. taskReuseDiagnostic compares these with an integrity-checked prior report and uses the existing binding for engine and configuration. An old key without groups leaves the component unknown. Diagnostic comparison never grants reuse. work report --json exposes suiteDiagnostics in completionVerification when checks ran at closeout. A repeated key alone cannot establish input completeness or deterministic execution.
+
+## Вид доказательства, исполнение и приёмка
+<!-- knowledge: {"id":"D-CHECK-EVIDENCE-TYPES","kind":"decision","subject":"verification.evidence.types","status":"active","anchors":["agent_devtools/check/config.py","agent_devtools/work/verification.py","agent_devtools/work/cli.py","tests/test_contextual_cues.py","tests/test_routine_completion.py"]} -->
+
+Вид доказательства задаётся списком `evidenceTypes` в команде проверки или повторяемым параметром `--evidence-type` у `verify run` и `verify record`. Для браузерной проверки с программной отправкой события уместны `browser` и `dom-event`. Метка `pointer` требует отдельного основания. Агент сверяет способ взаимодействия с кодом и наблюдениями. Имя теста и успешный статус сами по себе не подтверждают покрытие сценария.
+
+В `work report --json` раздел `evidenceReview` показывает до 32 последних записей задачи. Поле `source` различает декларацию команды, свидетельство агента и отсутствие классификации. Поле `execution` отражает запуск или происхождение повторно использованного результата. Для пустого набора файлов предусмотрено `empty`, для полностью и частично возобновлённых этапов — `resumed` и `mixed`. История не заменяет проверку актуальности. Приёмка фиксируется отдельно в `completionReview`, метки не меняют условия завершения.

@@ -166,6 +166,11 @@ def _observe(root: Path, *, stage: str, task: dict, git: dict | None = None,
         saved['initialGit'] = {'available': available, 'branch': branch, 'head': git.get('head'),
                                'changedCount': len(git.get('changedFiles') or [])}
         saved['knowledgeBaseline'] = knowledge_fingerprint
+        if include_knowledge and projection and 'knowledge' in projection:
+            outcomes = (projection.get('retrievalDiagnostics') or {}).get('candidateOutcomes', [])
+            saved['entryOutcomes'] = {row['id']: row['outcome'] for row in outcomes}
+            saved['entryDelivery'] = {key: [row['id'] for row in projection.get(key, [])]
+                                      for key in ('knowledge', 'possiblyRelated', 'entryCatalogue')}
         if include_knowledge:
             try:
                 from .knowledge_maintenance import snapshot
@@ -264,6 +269,8 @@ def _observe(root: Path, *, stage: str, task: dict, git: dict | None = None,
     # Observational receipt only; project decisions remain in tracked config.
     saved['practiceFacts'] = {key: facts[key] for key in ('mixedScriptWithoutProfile', 'commonLexicalTerms', 'unknownPaths', 'reuseDisabledSuites')}
     if stage == 'complete':
+        from .retrieval_review import compare
+        saved['retrievalReview'] = compare(saved, (task.get('completionReview') or {}).get('usedKnowledge', []), maintenance)
         saved['knowledgeReviewObservation'] = {'revisionChange': observation, 'attestation': review, 'completeness': 'not-inferred'}
     if stage == 'begin' and available:
         saved['lastBranch'] = branch
@@ -283,6 +290,7 @@ def _observe(root: Path, *, stage: str, task: dict, git: dict | None = None,
     if maintenance is not None:
         result['knowledgeMaintenance'] = maintenance
     if observation is not None:
+        result['retrievalReview'] = saved['retrievalReview']
         result['knowledgeReviewObservation'] = {'revisionChange': observation, 'attestation': review,
                                                 'completeness': 'not-inferred'}
     return result
@@ -315,3 +323,8 @@ def maintenance_preview(root: Path, task: dict, *, git: dict | None = None, base
         from .brief import git_state
         git = git_state(root)
     return advisory(root, task, baseline, git)
+
+
+def retrieval_status(root: Path, task_id: str) -> dict | None:
+    saved = _load_state(root)['task']
+    return saved.get('retrievalReview') if saved.get('taskId') == task_id else None

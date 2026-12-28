@@ -386,6 +386,22 @@ class RoutineCompletionTests(unittest.TestCase):
         self.assertNotIn("taskReuse", report["checks"]["src"])
         self.assertFalse(complete_work(self.root)["verificationPerformed"])
 
+    def test_suite_evidence_distinguishes_cached_results(self):
+        from agent_devtools.work.cli import _work_report
+        path = self.root / "agent-tools.json"
+        config = json.loads(path.read_text())
+        config["check"]["commands"]["docs"]["evidenceTypes"] = ["integration", "http"]
+        path.write_text(json.dumps(config))
+        self.commit()
+        self.baseline()
+        self.baseline()
+        rows = [r for r in _work_report(self.root)["evidenceReview"]["entries"] if r["suite"] == "docs"]
+        self.assertEqual(["executed", "cache"], [r["execution"] for r in rows])
+        self.assertEqual("declared", rows[0]["source"])
+        self.assertEqual(["integration", "http"], rows[0]["types"])
+        self.new_task()
+        self.assertFalse(_work_report(self.root)["evidenceReview"]["entries"])
+
     def test_full_report_precedes_suite_policy(self):
         self._configure_task_reuse(False)
         self.baseline()

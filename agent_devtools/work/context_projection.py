@@ -1011,6 +1011,8 @@ def prepare_context(
     include_historical: bool = False,
     sanitation: dict[str, Any] | None = None,
     entry_catalogue: bool = False,
+    include_domains: bool = False,
+    adapt_domains: bool = True,
     preview: bool = False,
     language_profile_override: Any = _PROFILE_UNSET,
 ) -> dict[str, Any]:
@@ -1358,6 +1360,10 @@ def prepare_context(
         payload["entryCatalogue"] = catalogue
         payload["entryCatalogueEstimatedTokens"] = catalogue_estimated
         payload["entryCatalogueOmitted"] = len(scored_records) - len(catalogue)
+    if include_domains and not include_historical and selected:
+        from .domain_cues import domain_cues
+        payload["domainCues"] = domain_cues(root, selected, admitted, prepared.mapping,
+                                           query=query if adapt_domains else "")
     if preview:
         payload["preview"] = True
         return payload

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from agent_devtools.core.hashing import stable_fingerprint
+from agent_devtools.check.config import EVIDENCE_TYPES
 from agent_devtools.core.io import atomic_json_write
 from agent_devtools.core.workspace import default_work_root
 from .state import load_task_state, update_task, utc_now
@@ -110,6 +111,7 @@ def record_verification(
     details: dict[str, Any] | None = None,
     criteria: Iterable[str] = (),
     _executed_criterion_binding: dict[str, Any] | None = None,
+    evidence_types: Iterable[str] = (),
 ) -> dict[str, Any]:
     label = label.strip()
     status = status.strip().lower()
@@ -130,6 +132,12 @@ def record_verification(
         "verificationKind": verification_kind,
         "completedAtUtc": utc_now(),
     }
+    tags = list(dict.fromkeys(evidence_types))
+    if tags:
+        if set(tags) - set(EVIDENCE_TYPES):
+            raise VerificationError("unknown evidence type")
+        record["evidenceTypes"] = tags
+        record["classificationSource"] = "declared" if verification_kind == "executed-command" else "attested"
     refs = _bind_criteria(root, criteria)
     if refs:
         record["criterionBinding"] = {"references": refs, "provenance": "explicit-attestation",
@@ -424,7 +432,8 @@ def _external_artifact(root: Path, value: str) -> dict[str, Any]:
 def record_external_verification(root: Path, *, label: str, status: str, tool: str,
                                  evidence: Iterable[str] = (), summary: str = "",
                                  artifacts: Iterable[str] = (), fallback_for: str = "",
-                                 recheck_of: str = "", criteria: Iterable[str] = ()) -> dict[str, Any]:
+                                 recheck_of: str = "", criteria: Iterable[str] = (),
+                                 evidence_types: Iterable[str] = ()) -> dict[str, Any]:
     """Agent attests an external result; never promote an artifact to executed evidence."""
     state = load_task_state(root)
     if not state or state.get("status") != "active":
@@ -455,7 +464,7 @@ def record_external_verification(root: Path, *, label: str, status: str, tool: s
         details["recheckOf"] = failed["id"]
     record = record_verification(root, label=label, status=status, evidence=evidence,
                                  summary=summary, verification_kind="external-attestation",
-                                 details=details, criteria=criteria)
+                                 details=details, criteria=criteria, evidence_types=evidence_types)
     if record["status"] == "pass" and fallback is not None:
         resolved = _resolve_fallback_blocker(root, str(fallback["fingerprint"]))
         record["fallbackResolution"] = {"status": "resolved" if resolved else "not-blocking",
@@ -473,6 +482,7 @@ def run_verification_command(
     output_limit: int = 1600,
     fallback_for: str = "",
     criteria: Iterable[str] = (),
+    evidence_types: Iterable[str] = (),
 ) -> dict[str, Any]:
     argv = [str(item) for item in command]
     if argv and argv[0] == "--":
@@ -562,6 +572,7 @@ def run_verification_command(
         verification_kind="executed-command",
         details=details,
         _executed_criterion_binding=criterion_binding,
+        evidence_types=evidence_types,
     )
     if status == "pass" and fallback_context is not None:
         resolved = _resolve_fallback_blocker(root, str(fallback_context["fingerprint"]))
@@ -632,6 +643,28 @@ def record_research_bundle(root: Path, *, checks: dict[str, str], evidence: Iter
     }
 
 
+def _suite_execution(row: dict) -> str:
+    if row.get("taskReuse"):
+        return "task-reuse"
+    if row.get("crossTaskReuse"):
+        return "cross-task-reuse"
+    cache = (row.get("cache") or {}).get("status")
+    if cache == "hit":
+        return "cache"
+    if cache not in ("miss", "bypass"):
+        return "unknown"
+    result = row.get("result") or {}
+    if isinstance(result, dict):
+        if result.get("execution") == "file-set" and not result.get("fileResults"):
+            return "empty"
+        if result.get("execution") == "chunks":
+            chunks = list(result.get("chunks", {}).values())
+            resumed = sum(bool(chunk.get("resumed")) for chunk in chunks)
+            if resumed:
+                return "resumed" if resumed == len(chunks) else "mixed"
+    return "executed"
+
+
 def record_check_report(root: Path, report: dict[str, Any]) -> dict[str, Any] | None:
     """Bind completed CLI checks to their inspectable report and report hash."""
     if report.get("status") not in {"pass", "fail"}:
@@ -655,6 +688,12 @@ def record_check_report(root: Path, report: dict[str, Any]) -> dict[str, Any] | 
         details={
             "reportSha256": sha256_file(report_path),
             "checkCompletedAtUtc": report.get("completedAtUtc"),
+            "suiteEvidence": [
+                {"suite": suite, "status": row.get("status"), "types": row.get("declaredEvidenceTypes", []),
+                 "source": "declared" if row.get("declaredEvidenceTypes") else "unclassified",
+                 "execution": _suite_execution(row)}
+                for suite, row in report.get("checks", {}).items()
+            ],
         },
     )
 
@@ -668,3 +707,24 @@ def external_task_evidence(root: Path, task_id: str) -> list[dict]:
              "recordId": row["id"], "artifacts": assess_verification_record(root, row)["externalArtifactStatus"]}
             for row in _load(root)["records"]
             if row.get("verificationKind") == "external-attestation" and row.get("id") in ids]
+
+
+def task_evidence_review(root: Path, task_id: str) -> dict:
+    """Summarize historical observations without changing verification or acceptance."""
+    from .journal import events_for_task
+    ids = {(event.get("metadata") or {}).get("recordId") for event in events_for_task(root, task_id)
+           if event.get("kind") == "verification"}
+    entries = []
+    for record in _load(root)["records"]:
+        if record.get("id") not in ids:
+            continue
+        base = dict(recordId=record["id"], kind=record.get("verificationKind", "unknown"),
+                    label=record["label"], status=record["status"])
+        if record.get("suiteEvidence"):
+            entries.extend({**base, **suite} for suite in record["suiteEvidence"])
+        else:
+            entries.append(dict(base, types=record.get("evidenceTypes", []),
+                                source=record.get("classificationSource", "unclassified"),
+                                execution="executed" if base["kind"] == "executed-command" else "unknown"))
+    return {"entries": entries[-32:], "omitted": max(0, len(entries)-32),
+            "coverageInferred": False, "acceptanceInferred": False}
