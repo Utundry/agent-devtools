@@ -2,12 +2,24 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 _WORD = re.compile(r"[\w$]+")
 _REGEX_AFTER = {"", "return", "throw", "case", "yield", "typeof", "void", "delete", "await",
                 "=", "(", "[", "{", ":", ",", ";", "!", "?", "&", "|", ">", "~"}
-_FUNCTION = re.compile(r"\bfunction\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(")
-_ARROW = re.compile(r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:\(|[\w$]+\s*=>)")
+_DECLARATION = re.compile(
+    r"(?<![\w$])(?:export\s+(?:default\s+)?)?"
+    r"(?:(?:async\s+)?function(?![\w$])\s*\*?\s*(?P<function>[A-Za-z_$][\w$]*)\s*\("
+    r"|(?:const|let|var)\s+(?P<arrow>[A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:\(|[\w$]+\s*=>))"
+)
+
+
+@dataclass(frozen=True)
+class FunctionSpan:
+    name: str
+    start_column: int
+    end_line: int
+    end_column: int
 
 
 def _code(lines):
@@ -74,7 +86,7 @@ def _code(lines):
 
 
 def boundaries(lines):
-    """Return masked lines, block arrows and closing lines for balanced function bodies."""
+    """Find balanced blocks in masked code. Columns are zero-based, end exclusive."""
     code = list(_code(lines))
     text = "\n".join(code)
     pairs = {}
@@ -92,22 +104,32 @@ def boundaries(lines):
             else:
                 stack.clear()
 
-    ends, arrows = {}, {}
+    spans = {}
+    offsets = []
     offset = 0
-    for number, row in enumerate(code, 1):
-        arrow = _ARROW.match(row)
-        match = arrow or _FUNCTION.search(row)
-        if match:
-            start = offset + match.end()
-            params = row[match.end() - 1] == "("
-            if not params or start - 1 in pairs:
-                if params:
-                    start = pairs[start - 1][0] + 1
-                pattern = r"\s*=>\s*\{" if arrow and params else r"\s*\{"
-                body = re.compile(pattern).match(text, start)
-                if body and body.end() - 1 in pairs:
-                    ends[number] = pairs[body.end() - 1][1]
-                    if arrow:
-                        arrows[number] = match[1]
+    for row in code:
+        offsets.append(offset)
         offset += len(row) + 1
-    return code, arrows, ends
+    for number, row in enumerate(code, 1):
+        indent = len(lines[number - 1]) - len(lines[number - 1].lstrip())
+        for match in _DECLARATION.finditer(row):
+            start = offsets[number - 1] + match.end()
+            params = row[match.end() - 1] == "("
+            if params:
+                if start - 1 not in pairs:
+                    continue
+                start = pairs[start - 1][0] + 1
+            pattern = r"\s*=>\s*\{" if match["arrow"] and params else r"\s*\{"
+            body = re.compile(pattern).match(text, start)
+            if not body or body.end() - 1 not in pairs:
+                continue
+            close, last = pairs[body.end() - 1]
+            end = close - offsets[last - 1] + 1
+            if lines[last - 1][end:end + 1] == ";":
+                end += 1
+            col = match.start()
+            if col == indent:
+                col = 0
+            spans.setdefault(number, []).append(FunctionSpan(
+                match["function"] or match["arrow"], col, last, end))
+    return code, spans

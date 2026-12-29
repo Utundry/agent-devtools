@@ -13,6 +13,8 @@ class SemanticDefinition:
     parent: str | None
     start_line: int
     end_line: int
+    start_column: int = 0
+    end_column: int | None = None
 
 
 @dataclass(frozen=True)
@@ -127,10 +129,10 @@ def extract_brace_document(path: str, text: str, profile: LanguageProfile) -> Se
     brace_depth = 0
     pending_scope: str | None = None
 
-    arrows, ends = {}, {}
+    spans = {}
     if profile.language == "javascript":
         from .javascript import boundaries
-        lines, arrows, ends = boundaries(lines)
+        lines, spans = boundaries(lines)
     for lineno, raw in enumerate(lines, start=1):
         line = raw if profile.language == "javascript" else _strip_line_comment(raw)
         tokens = _IDENT_RE.findall(line)
@@ -149,16 +151,20 @@ def extract_brace_document(path: str, text: str, profile: LanguageProfile) -> Se
                         declaration = (profile.declarations[token], name)
                     break
 
-        if lineno in arrows:
-            declaration = ("function", arrows[lineno])
         parent = scopes[-1][0] if scopes else None
-        if declaration:
+        if declaration and not (lineno in spans and declaration[0] == "function"):
             kind, name = declaration
             qualified = f"{parent}.{name}" if parent and kind == "function" else name
             actual_kind = "method" if parent and kind == "function" else kind
             definitions.append(SemanticDefinition(actual_kind, name, qualified, parent, lineno, lineno))
             if kind in {"class", "interface", "trait", "enum"}:
                 pending_scope = qualified
+
+        for span in spans.get(lineno, ()):
+            qualified = f"{parent}.{span.name}" if parent else span.name
+            definitions.append(SemanticDefinition(
+                "method" if parent else "function", span.name, qualified, parent,
+                lineno, span.end_line, span.start_column, span.end_column))
 
         opens = line.count("{")
         closes = line.count("}")
@@ -173,10 +179,11 @@ def extract_brace_document(path: str, text: str, profile: LanguageProfile) -> Se
     # identity is semantic; physical end_line is navigation/context only.
     bounded: list[SemanticDefinition] = []
     for index, definition in enumerate(definitions):
+        if definition.end_column is not None:
+            bounded.append(definition)
+            continue
         next_line = definitions[index + 1].start_line - 1 if index + 1 < len(definitions) else definition.start_line + 119
         end = min(len(lines), max(definition.start_line, next_line))
-        if definition.kind in ("function", "method"):
-            end = ends.get(definition.start_line, end)
         bounded.append(SemanticDefinition(
             definition.kind, definition.name, definition.qualified_name, definition.parent,
             definition.start_line, end,

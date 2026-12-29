@@ -594,7 +594,9 @@ def main(root: Path, args: argparse.Namespace) -> int:
                     raise ContextIndexError("implementation lookup requires active knowledge")
                 references = implementation_ids(knowledge["record"])
                 if not references:
-                    raise ContextIndexError("no explicit file#symbol:name links; use symbols PATH")
+                    raise ContextIndexError(
+                        "no explicit file#symbol:name links. Identify the implementation with symbols PATH "
+                        "and read REF. If verified and authorized, add PATH#symbol:NAME to the canonical record.")
         ensure_index(config)
         if args.context_command in {"read", "symbols"}:
             from .reading import read_index

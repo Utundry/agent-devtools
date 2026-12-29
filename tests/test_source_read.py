@@ -99,6 +99,35 @@ const tail = 3;
     def test_no_inferred_or_inactive_links(self):
         self.rule(["store.js", "store.js#send"])
         self.assertNotIn("implementationIds", json.loads(self.cli("expand", "D-STORE", "--json")))
-        self.assertIn("no explicit", self.cli("read", "--knowledge", "D-STORE", status=2))
+        hint = self.cli("read", "--knowledge", "D-STORE", status=2)
+        self.assertIn("no explicit", hint)
+        self.assertIn("If verified and authorized, add PATH#symbol:NAME", hint)
         self.rule(["store.js#symbol:send"], status="rejected")
         self.assertIn("requires active", self.cli("read", "--knowledge", "D-STORE", status=2))
+
+    def test_adjacent_javascript_symbols_and_content_hashes(self):
+        path = self.root / "panel.js"
+        first = "const toast=t=>{return 'Привет }';};"
+        sidebar = "function renderSidebar(){return 'function fake(){}';}"
+        switch = "async function switchTab(x){\n  return /[}]/.test(x);\n}"
+        last = "const next = (x={}) => {return x;};"
+        source = first + sidebar + "/*function ghost(){}*/" + switch + last
+        path.write_text(source)
+        symbols = json.loads(self.cli("symbols", "panel.js", "--json"))["items"]
+        self.assertEqual({"toast", "renderSidebar", "switchTab", "next"}, {x["label"] for x in symbols})
+        args = ("read", "toast", "panel.renderSidebar", "panel.switchTab", "next", "--json")
+        items = json.loads(self.cli(*args))["items"]
+        self.assertEqual([x + "\n" for x in (first, sidebar, switch, last)], [i["content"] for i in items])
+        self.assertEqual([(1, 1), (1, 1), (1, 3), (3, 3)], [(i["startLine"], i["endLine"]) for i in items])
+        path.write_text(source.replace("Привет", "Hello"))
+        changed = json.loads(self.cli(*args))["items"]
+        self.assertNotEqual(items[0]["sha256"], changed[0]["sha256"])
+        self.assertEqual(items[1:], changed[1:])
+
+    def test_nested_same_line_functions_and_knowledge(self):
+        inner = "function inner(){return 1;}"
+        outer = "export function outer(){" + inner + "return inner();}"
+        (self.root / "panel.js").write_text(outer + "function other(){}")
+        self.rule(["panel.js#symbol:inner", "panel.js#symbol:outer"])
+        items = json.loads(self.cli("read", "--knowledge", "D-STORE", "--json"))["items"]
+        self.assertEqual([inner + "\n", outer + "\n"], [i["content"] for i in items])

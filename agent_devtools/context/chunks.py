@@ -191,9 +191,15 @@ def _semantic_declaration_chunks(text: str, lines: list[str], path: str) -> list
         label = definition.qualified_name
         counts[label] = counts.get(label, 0) + 1
         suffix = f":{counts[label]}" if counts[label] > 1 else ""
+        content = None
+        if definition.end_column is not None:
+            fragment = lines[definition.start_line - 1:definition.end_line]
+            fragment[-1] = fragment[-1][:definition.end_column]
+            fragment[0] = fragment[0][definition.start_column:]
+            content = "\n".join(fragment) + "\n"
         result.append(_make(
             lines, path, definition.kind, label, definition.start_line, definition.end_line,
-            stable_id=f"symbol:{path}::{label}{suffix}",
+            stable_id=f"symbol:{path}::{label}{suffix}", content_override=content,
         ))
     return result
 
