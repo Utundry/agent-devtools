@@ -356,10 +356,10 @@ def complete_work(
             ) from exc
 
     # A native document edit during an executed check must not invalidate closeout.
-    if "sourceDiagnostics" in knowledge:
+    if verification_performed or "sourceDiagnostics" in knowledge:
         knowledge = validate_knowledge(root)
-        if not knowledge.get("ok"):
-            raise TaskStateError("unified knowledge changed or became invalid during verification; run knowledge validate")
+        _check_knowledge(knowledge)
+    if "sourceDiagnostics" in knowledge:
         semantic = require_semantic_closeout(root)
     decision = {"action": verification_action, "reason": verification_reason}
     if profile.verification_mode == "check" and verification_action != "executed-command":

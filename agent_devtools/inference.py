@@ -126,10 +126,57 @@ def _load(path):
     return providers, grants
 
 
+def _trusted_local(root: Path) -> dict | None:
+    """User-only directory grant. Resolve the checkout, never a project-supplied ID."""
+    path = projects.home() / "trusted-local.json"
+    if not path.exists():
+        return None
+    checkout = root.resolve()
+    _check(not path.is_symlink() and checkout not in path.parents and path.is_file(),
+           "expected user trusted-local.json outside checkout")
+    with path.open("rb") as stream:
+        raw = stream.read(16385)
+    _check(len(raw) <= 16384, "trusted-local.json exceeds 16 KiB")
+    try:
+        rule = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique)
+    except (UnicodeError, RecursionError, ValueError):
+        raise ValueError("cannot read trusted-local.json") from None
+    _check(isinstance(rule, dict) and set(rule) == {"version", "directories", "provider", "url",
+           "zone", "automatic", "prefix", "minScore"} and type(rule["version"]) is int and rule["version"] == 1
+           and isinstance(rule["provider"], str) and projects.ID.fullmatch(rule["provider"])
+           and rule["zone"] in ("local", "lan") and isinstance(rule["url"], str)
+           and rule["automatic"] is True and rule["prefix"] in ("none", "qwen3", "nomic")
+           and type(rule["minScore"]) in (int, float) and 0 <= rule["minScore"] <= 1,
+           "invalid trusted-local.json v1")
+    directories = rule["directories"]
+    _check(isinstance(directories, list) and 1 <= len(directories) <= 64,
+           "expected 1..64 trusted directories")
+    for value in directories:
+        _check(isinstance(value, str) and Path(value).is_absolute() and Path(value).parent != Path(value)
+               and ".." not in Path(value).parts, "expected absolute non-root trusted directory")
+    if any(Path(value) in checkout.parents for value in directories):
+        return rule
+    return None
+
+
+def _retrieval_settings(root, config):
+    if "inference" in config:
+        policy = config["inference"]
+        return policy.get("retrieval") if isinstance(policy, dict) else None
+    rule = _trusted_local(root)
+    if rule:
+        return {key: rule[key] for key in ("provider", "prefix", "minScore")} | {"background": True}
+    return None
+
+
 def _routes(root, operation, data, *, automatic=False):
     config = read_config(root)
     require_locks(root, config)
+    rule = _trusted_local(root) if operation == "embed" and data in ("knowledge", "task-query") else None
     policy = config.get("inference", {})
+    if rule and "inference" not in config:
+        policy = {"allowZones": [rule["zone"]], "allowData": ["knowledge", "task-query"],
+                  "allowHttpKnowledge": True}
     _check(isinstance(policy, dict) and set(policy) <= {"allowZones", "allowData", "allowHttpSynthetic", "allowHttpKnowledge", "retrieval"},
            "invalid project inference policy")
     _check(type(policy.get("allowHttpSynthetic", False)) is bool, "expected boolean allowHttpSynthetic")
@@ -156,7 +203,13 @@ def _routes(root, operation, data, *, automatic=False):
                 reasons.append("http-lan-policy-denied" if provider.get("autoTrustLan") else "http-synthetic-only-opt-in")
         if not model:
             reasons.append("unsupported-operation")
-        if name not in allowed:
+        inherited = bool(rule and name == rule["provider"] and zone == rule["zone"]
+                         and provider["url"] == rule["url"] and model
+                         and (zone == "local" or provider.get("autoTrustLan") is True
+                              or provider["url"].startswith("https://")))
+        if rule and "inference" not in config and not inherited:
+            reasons.append("outside-default-route")
+        if name not in allowed and not inherited:
             reasons.append("no-user-grant")
         if zone not in zones:
             reasons.append("project-zone-denied")
@@ -164,6 +217,8 @@ def _routes(root, operation, data, *, automatic=False):
             reasons.append("project-data-denied")
         rows.append(dict(provider=name, zone=zone, model=model, reasons=reasons,
                          status="blocked" if reasons else "candidate"))
+        if inherited:
+            rows[-1]["trustedDirectory"] = True
     return providers, rows
 
 
@@ -237,5 +292,5 @@ def main(root, args):
         if not report["providers"]:
             print("No providers configured. Optional user file: AGENT_DEVTOOLS_HOME/inference.json")
         for row in report["providers"]:
-            print(row["provider"], row["zone"], row["model"] or "-", row["status"], *row["reasons"])
+            print(row["provider"], row["zone"], row["model"] or "-", row["status"], *row["reasons"], *(["trusted-directory"] if row.get("trustedDirectory") else []))
     return 0

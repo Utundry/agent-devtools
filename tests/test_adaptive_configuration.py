@@ -191,6 +191,56 @@ class AdaptiveConfigurationTests(unittest.TestCase):
             with self.assertRaisesRegex(ConfigurationError, "changed across queries"):
                 compare_queries(self.root, PROFILE, queries=["first", "second"], watch=[])
 
+    def test_cases_score_after_selection_and_separate_negative_controls(self):
+        self.task("old query", scope=())
+        self.record("D-GALLERY", "gallery", "Сохранение галереи", source=False)
+        cases = self.root / "cases.json"
+        cases.write_text(json.dumps([
+            {"query": "сохранения галерей", "expect": ["D-GALLERY"]},
+            {"query": "unrelated", "expect": ["D-GALLERY"]},
+            {"query": "weather", "expect": []},
+            {"query": "D-GALLERY", "expect": []},
+        ]))
+        profile = self.root / "profile.json"
+        profile.write_text(json.dumps(PROFILE))
+        parser = argparse.ArgumentParser()
+        configure(parser)
+        before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        for mode in (["--current"], ["--language-profile", str(profile)]):
+            args = parser.parse_args(["compare", *mode, "--cases", str(cases), "--json"])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(0, main(self.root, args))
+            data = json.loads(out.getvalue())
+            side = "current" if args.current else "before"
+            self.assertEqual(dict(positive=2, matched=0, negative=2, empty=1), data["caseTotals"][side])
+            self.assertEqual(["D-GALLERY"], data["queries"][1][side]["missingPrimary"])
+            if not args.current:
+                self.assertEqual(1, data["caseTotals"]["after"]["matched"])
+        self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+
+    def test_cases_report_partial_regressions_and_related_noise(self):
+        from agent_devtools.core.configuration_cli import _evaluate_cases
+        report = {"queries": [
+            {"before": {"primary": ["A"], "related": []}, "after": {"primary": ["B"], "related": ["A"]}},
+            {"before": {"primary": [], "related": []}, "after": {"primary": [], "related": ["B"]}},
+        ]}
+        _evaluate_cases(report, [{"expect": ["A", "B"]}, {"expect": []}], ("before", "after"))
+        self.assertEqual(["A"], report["queries"][0]["lostExpected"])
+        self.assertEqual(0, report["caseTotals"]["after"]["matched"])
+        self.assertEqual(0, report["caseTotals"]["after"]["empty"])
+
+    def test_cases_reject_ambiguous_expectations(self):
+        parser = argparse.ArgumentParser()
+        configure(parser)
+        path = self.root / "cases.json"
+        args = parser.parse_args(["compare", "--current", "--cases", str(path)])
+        for rows in ([], [{"query": "x"}], [{"query": "x", "expect": "D-X"}],
+                     [{"query": "x", "expect": ["A", "A"]}], [{"query": "x", "expect": []}] * 33):
+            path.write_text(json.dumps(rows))
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(2, main(self.root, args))
+
     def test_comparison_does_not_write_configuration_or_managed_projection(self):
         self.task('сохранения галерей', scope=())
         self.record('D-GALLERY','gallery','Сохранение галереи',source=False)

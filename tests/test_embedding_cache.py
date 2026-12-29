@@ -50,6 +50,79 @@ class EmbeddingCacheTests(unittest.TestCase):
     def entry(self, **kwargs):
         return prepare_context(self.root, task="mystery", stage="start", entry_catalogue=True, **kwargs)
 
+    def trust_directory(self):
+        self.provider.update(zone="lan", url="http://192.168.1.12:1234/v1", autoTrustLan=True)
+        self.grants = []
+        del self.config["inference"]
+        self.save()
+        self.trust = self.file.with_name("trusted-local.json")
+        self.rule = dict(version=1, directories=[str(self.root.parent)], provider="lm",
+                         zone="lan", url=self.provider["url"], automatic=True, prefix="qwen3", minScore=0.55)
+        self.trust.write_text(json.dumps(self.rule))
+
+    def test_inherited_retrieval_and_revocation(self):
+        self.trust_directory()
+        with patch.object(cache, "launch", return_value={"status": "started"}) as launch:
+            self.assertEqual("started", self.entry()["retrievalDiagnostics"]["embeddings"]["refresh"])
+            launch.assert_called_once_with(self.root, "lm", "qwen3")
+        with patch.object(cache, "_vectors", return_value=[[1., 0.], [0., 1.]]):
+            self.refresh()
+        with patch.object(cache, "_query", return_value=[1., 0.]) as query:
+            self.assertEqual("ready", self.entry()["retrievalDiagnostics"]["embeddings"]["status"])
+            self.trust.unlink()
+            self.assertFalse(self.entry()["retrievalDiagnostics"].get("embeddings"))
+            query.assert_called_once()
+
+    def test_directory_scope_and_provider_pin(self):
+        from agent_devtools.inference import _authorized
+        self.trust_directory()
+        nested = self.root / "future" / "repo"
+        nested.mkdir(parents=True)
+        self.rule["directories"] = [str(self.root)]
+        self.trust.write_text(json.dumps(self.rule))
+        sibling = self.root.with_name("repo-other")
+        sibling.mkdir()
+        link = self.root / "link"
+        link.symlink_to(sibling, target_is_directory=True)
+        for checkout in (self.root, sibling, link):
+            with self.assertRaises(ValueError):
+                _authorized(checkout, "lm", "embed", "knowledge", automatic=True)
+        for kind in ("knowledge", "task-query"):
+            self.assertEqual(self.provider, _authorized(nested, "lm", "embed", kind, automatic=True))
+        for kind in ("logs", "code", "synthetic"):
+            with self.assertRaises(ValueError):
+                _authorized(nested, "lm", "embed", kind)
+        self.provider["url"] = "http://192.168.1.13:1234/v1"
+        self.save()
+        with self.assertRaises(ValueError):
+            _authorized(nested, "lm", "embed", "knowledge")
+
+    def test_trust_respects_explicit_project_policy(self):
+        from agent_devtools.inference import _authorized
+        self.trust_directory()
+        for policy in ({}, {"allowZones": ["lan"], "allowData": ["knowledge"]},
+                       {"allowZones": [], "allowData": ["knowledge"], "allowHttpKnowledge": True}):
+            self.config["inference"] = policy
+            self.save()
+            with self.assertRaises(ValueError):
+                _authorized(self.root, "lm", "embed", "knowledge")
+            with patch.object(cache, "launch") as launch:
+                self.entry()
+                launch.assert_not_called()
+
+    def test_invalid_trust_fails_closed(self):
+        from agent_devtools.inference import _authorized
+        self.trust_directory()
+        for override in ({"zone": "cloud"}, {"directories": ["/"]}, {"directories": ["relative"]},
+                         {"automatic": 1}, {"allowData": ["code"]}):
+            self.trust.write_text(json.dumps({**self.rule, **override}))
+            with self.assertRaises(ValueError):
+                _authorized(self.root, "lm", "embed", "knowledge")
+        self.trust.unlink()
+        self.trust.symlink_to(self.file)
+        with self.assertRaises(ValueError):
+            _authorized(self.root, "lm", "embed", "knowledge")
+
     def test_hash_reuse_scope_pruning_and_atomicity(self):
         with patch.object(cache, "_vectors", return_value=[[1., 0.], [0., 1.]]) as embed:
             self.assertEqual(self.refresh()["embedded"], 2)

@@ -269,6 +269,41 @@ class UPKRuntimeTests(unittest.TestCase):
         self.assertTrue(any('PROJECTION_LIMIT' in msg for msg in p['knowledgeDiagnostics']))
         self.assertFalse(p['knowledge'])
 
+    def test_first_markers_block_completion_until_registered(self):
+        del self.config['knowledgeSources']
+        self.write_config()
+        self.task()
+        self.doc(self.section(), 'README.md')
+        self.doc(self.section('D-fit', subject='fit'), 'docs/dxf/fit.md')
+        record_verification(self.root, label='review', status='pass')
+        args = ['complete', '--knowledge-review', 'updated', '--acceptance-review', 'not-applicable',
+                '--review-note', 'Check initial registration']
+        code, out, err = self.command(configure_work_parser, main_work, args)
+        self.assertNotEqual(0, code)
+        self.assertIn('README.md', out + err)
+        self.assertIn('docs/dxf/fit.md', out + err)
+        self.config['knowledgeSources'] = {'markdown': {'include': ['README.md']}}
+        self.write_config()
+        report = validate_knowledge(self.root)
+        self.assertEqual(1, report['records'])
+        self.assertEqual(['docs/dxf/fit.md'], [d['path'] for d in report['sourceDiagnostics']])
+        self.config['knowledgeSources']['markdown']['include'].append('docs/dxf/fit.md')
+        self.write_config()
+        self.assertEqual(2, validate_knowledge(self.root)['records'])
+        code, out, err = self.command(configure_work_parser, main_work, args)
+        self.assertEqual(0, code, out + err)
+
+    def test_legacy_audit_ignores_fences_exclusions_and_symlinks(self):
+        del self.config['knowledgeSources']
+        self.config['context']['exclude'] = ['docs/private/**']
+        self.write_config()
+        self.doc('~~~md\n' + self.section() + '~~~', 'README.md')
+        hidden = self.doc(self.section(), 'docs/private/rule.md')
+        (self.root / 'README-link.md').symlink_to(hidden)
+        self.assertTrue(validate_knowledge(self.root)['ok'])
+        self.doc(self.section(), 'README-extra.md')
+        self.assertFalse(validate_knowledge(self.root)['ok'])
+
     def test_legacy_projects_not_opted_in(self):
         del self.config['knowledgeSources']
         self.write_config()

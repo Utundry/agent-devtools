@@ -116,10 +116,9 @@ def _query(provider, text):
 
 def entry_matches(root, records, query):
     """Return optional similarity leads only. Failure cannot block canonical selection."""
-    from ..inference import _authorized
+    from ..inference import _authorized, _retrieval_settings
     try:
-        policy = read_config(root).get("inference", {})
-        settings = policy.get("retrieval") if isinstance(policy, dict) else None
+        settings = _retrieval_settings(root, read_config(root))
         if settings is None:
             return {}, None
         if not isinstance(settings, dict) or set(settings) - {"provider", "prefix", "minScore", "background"}:

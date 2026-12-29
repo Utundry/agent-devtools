@@ -22,7 +22,9 @@ def configure(parser: argparse.ArgumentParser) -> None:
     mode.add_argument("--language-profile", type=Path, help="JSON file containing the languageProfile object")
     mode.add_argument("--current", action="store_true", help="measure current retrieval without a candidate or projection writes")
     mode.add_argument("--legacy", action="store_true", help="compare with languageProfile absent")
-    compare.add_argument("--query", action="append", help="repeat for a control set; defaults to current task goal")
+    prompts = compare.add_mutually_exclusive_group()
+    prompts.add_argument("--cases", type=Path, help="JSON array of {query, expect: [primary IDs]}; [] expects no primary or related results")
+    prompts.add_argument("--query", action="append", help="repeat for a control set; defaults to current task goal")
     compare.add_argument("--watch", action="append", default=[], metavar="ID",
                          help="track an expected knowledge ID in a concise comparison; repeat as needed")
     compare.add_argument("--stage", default="planning")
@@ -115,6 +117,53 @@ def _summary(projection: dict, watch: list[str]) -> dict:
             "omittedRows": facts["candidateOutcomesOmitted"]}
 
 
+def _read_cases(path: Path) -> list[dict]:
+    from agent_devtools.work.task_history import valid_id
+    with path.open("rb") as stream:
+        raw = stream.read(131073)
+    if len(raw) > 131072:
+        raise ConfigurationError("cases file exceeds 128 KiB")
+    cases = json.loads(raw.decode("utf-8"))
+    if not isinstance(cases, list) or not 1 <= len(cases) <= 32:
+        raise ConfigurationError("provide 1 to 32 cases")
+    for n, case in enumerate(cases, 1):
+        if (not isinstance(case, dict) or set(case) != {"query", "expect"}
+                or not isinstance(case["query"], str) or not case["query"].strip()):
+            raise ConfigurationError(f"case {n}: provide query text and expect array")
+        ids = case["expect"]
+        if (not isinstance(ids, list) or len(ids) > 64 or not all(map(valid_id, ids))
+                or len(set(ids)) != len(ids)):
+            raise ConfigurationError(f"case {n}: expect must be an array of up to 64 distinct knowledge IDs")
+    return cases
+
+
+def _evaluate_cases(report: dict, cases: list[dict], sides: tuple[str, ...]) -> None:
+    """Score only delivered IDs after selection. Never inject expectations into scope."""
+    report["caseTotals"] = {}
+    for side in sides:
+        totals = {"positive": 0, "matched": 0, "negative": 0, "empty": 0}
+        for row, case in zip(report["queries"], cases, strict=True):
+            ids = case["expect"]
+            row["expect"] = ids
+            summary = row[side]
+            missing = [key for key in ids if key not in summary["primary"]]
+            if ids:
+                totals["positive"] += 1
+                passed = not missing
+                totals["matched"] += int(passed)
+            else:
+                totals["negative"] += 1
+                passed = not (summary["primary"] or summary["related"])
+                totals["empty"] += int(passed)
+            summary["expectationMet"] = passed
+            summary["missingPrimary"] = missing
+        report["caseTotals"][side] = totals
+    if "after" in sides:
+        for row in report["queries"]:
+            row["lostExpected"] = [key for key in row["after"]["missingPrimary"]
+                                   if key in row["before"]["primary"]]
+
+
 def compare_queries(root: Path, candidate: dict | None, *, queries, watch, current_only=False, **kwargs) -> dict:
     """Compare controlled prompts without persisting the prompts or inferring relevance."""
     from agent_devtools.work.state import load_task_state
@@ -158,9 +207,12 @@ def main(root: Path, args: argparse.Namespace) -> int:
             if args.language_profile and not isinstance(candidate, dict):
                 raise ConfigurationError("candidate languageProfile must be an object; use --legacy to compare absence")
             options = dict(stage=args.stage, scope=args.scope, paths=args.path, budget=args.budget)
-            queries = args.query or []
-            if args.current or args.watch or len(queries) > 1:
+            cases = _read_cases(args.cases) if args.cases else None
+            queries = [case["query"] for case in cases] if cases else args.query or []
+            if cases or args.current or args.watch or len(queries) > 1:
                 payload = compare_queries(root, candidate, queries=queries, watch=args.watch, current_only=args.current, **options)
+                if cases:
+                    _evaluate_cases(payload, cases, ("current",) if args.current else ("before", "after"))
             else:
                 payload = compare_profiles(root, candidate, query=queries[0] if queries else None, **options)
         elif args.config_command == "lock":
@@ -196,22 +248,36 @@ def main(root: Path, args: argparse.Namespace) -> int:
         for row in payload["locks"]:
             print(f"  {row['status']}: {row['file']}#{row['pointer']} ({row['authority']}) · {row['reason']}")
     elif payload.get("format") in ("agent-devtools-query-comparison", "agent-devtools-query-baseline"):
+        for side, totals in payload.get("caseTotals", {}).items():
+            print(f"{side}: expected primary {totals['matched']}/{totals['positive']} · "
+                  f"empty controls {totals['empty']}/{totals['negative']}")
         for row in payload["queries"]:
             print(row["query"])
             for side in (("current",) if args.current else ("before", "after")):
                 summary = row[side]
-                print(f"  {side}: primary={len(summary['primary'])} related={len(summary['related'])} "
-                      f"tokens={summary['estimatedTokens']}+{summary['relatedEstimatedTokens']}")
-                if args.current:
-                    for group in ("primary", "related"):
-                        if summary[group]:
-                            print(f"    {group}: " + ", ".join(summary[group]))
+                if "expect" in row:
+                    verdict = "OK" if summary["expectationMet"] else "MISS"
+                    missing = ", ".join(summary["missingPrimary"])
+                    print(f"  {side} {verdict} · primary: {', '.join(summary['primary']) or '-'}"
+                          f" · related: {', '.join(summary['related']) or '-'}"
+                          + (f" · missing: {missing}" if missing else ""))
+                else:
+                    print(f"  {side}: primary={len(summary['primary'])} related={len(summary['related'])} "
+                          f"tokens={summary['estimatedTokens']}+{summary['relatedEstimatedTokens']}")
+                    if args.current:
+                        for group in ("primary", "related"):
+                            if summary[group]:
+                                print(f"    {group}: " + ", ".join(summary[group]))
                 for key, outcome in summary["watched"].items():
                     print(f"    {key}: {outcome['outcome']}", *outcome.get("directReferences", []),
                           outcome.get("lexicalReason", ""))
+                if "expect" in row and not args.watch:
+                    continue
                 for note in summary["diagnostics"]:
                     print("    " + note)
-            if args.current:
+            if row.get("lostExpected"):
+                print("  lost expected primary:", ", ".join(row["lostExpected"]))
+            if args.current or "expect" in row:
                 continue
             print("  added:", ", ".join(row["added"]) or "none")
             print("  removed:", ", ".join(row["removed"]) or "none")

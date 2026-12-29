@@ -1200,7 +1200,7 @@ def prepare_context(
     embedding_info = None
     inference_policy = project_config.get("inference")
     if (entry_catalogue and not preview and not include_historical and sanitation is None and eligible_records
-            and isinstance(inference_policy, dict) and "retrieval" in inference_policy):
+            and ("inference" not in project_config or (isinstance(inference_policy, dict) and "retrieval" in inference_policy))):
         from ..core.embedding_cache import entry_matches
         similarities, embedding_info = entry_matches(root, eligible_records, query)
         if similarities:

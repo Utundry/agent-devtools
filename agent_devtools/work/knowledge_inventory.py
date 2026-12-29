@@ -151,7 +151,7 @@ def project_inventory(root: Path, *, audit_registration: bool = False) -> Knowle
 def _project_inventory(root: Path, *, audit_registration: bool = False) -> KnowledgeInventory | None:
     """Opt-in project source policy; use existing context exclusions and limits.
 
-    No scan for legacy workspaces. Literal missing sources fail explicitly;
+    Only registration audits scan legacy workspaces. Literal missing sources fail explicitly;
     wildcard patterns may legitimately match no documents yet.
     """
     import json
@@ -164,16 +164,18 @@ def _project_inventory(root: Path, *, audit_registration: bool = False) -> Knowl
 
     root = root.resolve()
     config_path = root / 'agent-tools.json'
-    if not config_path.is_file():
+    has_config = config_path.is_file()
+    if not has_config and not audit_registration:
         return None
     try:
-        raw = json.loads(config_text(config_path, encoding='utf-8'))
+        raw = json.loads(config_text(config_path, encoding='utf-8')) if has_config else {}
         sources = raw.get('knowledgeSources', {}) if isinstance(raw, dict) else {}
         if not isinstance(sources, dict):
             raise ValueError('knowledgeSources must be an object')
-        if 'markdown' not in sources:
+        configured = 'markdown' in sources
+        if not configured and not audit_registration:
             return None
-        settings = sources['markdown']
+        settings = sources.get('markdown', {})
         if not isinstance(settings, dict) or set(settings) - {'include'}:
             raise ValueError('knowledgeSources.markdown requires an object with include')
         patterns = settings.get('include', [])
@@ -226,18 +228,31 @@ def _project_inventory(root: Path, *, audit_registration: bool = False) -> Knowl
     if audit_registration:
         # Discovery never imports documents or changes retrieval authority.
         from agent_devtools.check.changes import git_changed_files
-        candidates = git_changed_files(root) or set()
-        docs = root / 'docs'
-        if docs.is_dir() and not docs.is_symlink():
-            candidates.update(p.relative_to(root).as_posix()
-                              for p in iter_paths(root, ['docs/**/*.md'], exclude=exclusions))
+        from itertools import chain, islice
+        changed = git_changed_files(root) if (root / '.git').exists() else None
+        candidates = _registration_candidates(root, exclusions)
+        # Keep the entire begin window first, then prioritize edits over older docs.
+        edits = (root / f for f in sorted(changed or ()) if f.lower().endswith('.md'))
+        ordered = chain(islice(candidates, ENTRY_WINDOW), edits, candidates)
+        seen = set(paths)
         checked = 0
-        for path in sorted(candidates - paths):
+        for target in ordered:
+            path = target.relative_to(root).as_posix()
+            if path in seen:
+                continue
+            seen.add(path)
             rel = PurePosixPath(path)
             if rel.suffix.lower() != '.md' or any(
                     matches_any(p.as_posix(), exclusions) for p in (rel, *rel.parents)
                     if p.as_posix() != '.'):
                 continue
+            if '..' in rel.parts or any((root / p).is_symlink() for p in (rel, *rel.parents)):
+                continue
+            try:
+                if not target.is_file() or target.stat().st_size > config.max_file_bytes:
+                    continue
+            except OSError as exc:
+                raise KnowledgeError(f'Markdown registration audit failed: {path}: {exc}') from exc
             checked += 1
             if checked > MAX_SOURCES:
                 diagnostics.append({'code': 'registration-limit', 'severity': 'warning',
@@ -248,6 +263,8 @@ def _project_inventory(root: Path, *, audit_registration: bool = False) -> Knowl
                 diagnostics.append({'code': 'unregistered-markdown', 'severity': 'error',
                                     'path': path, 'message': 'Add this document to knowledgeSources.markdown.include '
                                     'or fence illustrative markers, then run knowledge validate.'})
+    if not configured and not diagnostics:
+        return None
     inv = read_inventory(root, sorted(paths))
     if diagnostics:
         all_diagnostics = (*inv.diagnostics, *diagnostics)
@@ -316,25 +333,32 @@ def preservation_sources(root: Path) -> dict[str, str] | None:
     return result
 
 
+ENTRY_WINDOW = 64
+
+
+def _registration_candidates(root: Path, excluded: tuple[str, ...]) -> Iterable[Path]:
+    from agent_devtools.core.files import iter_paths
+    yield root / 'README.md'
+    yield from root.glob('README*.md')
+    if not (root / 'docs').is_symlink():
+        yield from iter_paths(root, ('docs/**/*.md',), exclude=excluded)
+
+
 def registration_hints(root: Path, inventory: KnowledgeInventory | None) -> list[str]:
     """Bounded advisory discovery only. Never include a document in the inventory."""
-    from itertools import chain, islice
+    from itertools import islice
     from agent_devtools.context.config import load_context_config, ContextConfigError
-    from agent_devtools.core.files import iter_paths
     from agent_devtools.core.pathmatch import matches_any
 
     try:
         config = load_context_config(root)
         excluded = (*config.exclude, '.agent-knowledge/**', '.agent-updates/**', 'devtools/agent/**')
         registered = inventory.sections if inventory else {}
-        docs = root / 'docs'
-        candidates = chain([root / 'README.md'], root.glob('README*.md'),
-                           iter_paths(root, ('docs/**/*.md',), exclude=excluded)
-                           if not docs.is_symlink() else ())
+        candidates = _registration_candidates(root, excluded)
         found = []
         seen = set()
         remaining = 2 * 1024 * 1024
-        for path in islice(candidates, 64):
+        for path in islice(candidates, ENTRY_WINDOW):
             rel = path.relative_to(root).as_posix()
             relative = path.relative_to(root)
             if rel in registered or rel in seen or path.is_symlink() or any(

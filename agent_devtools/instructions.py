@@ -135,7 +135,8 @@ _RULES = {
         ' change profile to pass. Use `config lock POINTER --reason REASON` for intentional pins and obtain explicit '
         'approval to remove user locks. Set languageProfile from known project languages, never the OS. Before language'
         ' changes run `config compare --language-profile PROFILE.json --query GOAL`. Repeat --query for controls and '
-        '--watch ID for expected records. Compare essential constraints and '
+        '--watch ID for expected records, or use --cases FILE with [{"query":"...","expect":["ID"]}] and '
+        'an empty expect list for unrelated controls. Compare essential constraints and '
         'noise under the same query and scope. Use lexicalAliases for ranking and knowledgeRelevance.queryAliases for '
         'scope. Keep useful changes only.'
     ),
