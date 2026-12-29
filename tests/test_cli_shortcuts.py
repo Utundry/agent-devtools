@@ -138,6 +138,31 @@ class RoutineShortcuts(unittest.TestCase):
         self.assertEqual("no-records", second["retrievalDiagnostics"]["agentDiagnosis"])
         self.assertIn("skip tuning", " ".join(second["knowledgeDiagnostics"]))
 
+    def test_recovered_only_binds_latest_matching_pair(self):
+        from agent_devtools.work.verification import run_verification_command, verification_history
+        self.cli("begin", "Review retry")
+        args = ["cognition", "tool-failure", "--tool", "fixture", "--error", "missing input",
+                "--importance", "mandatory", "--recovered"]
+        command = [sys.executable, "-c", "open('ready.txt').close()"]
+        def run(label="fixture"):
+            return run_verification_command(self.root, command=command, label=label)["id"]
+        run()
+        self.assertIn("consecutive", self.cli(*args, code=2))
+        ready = self.root / "ready.txt"
+        ready.write_text("ok")
+        run("different")
+        self.assertIn("consecutive", self.cli(*args, code=2))
+        ready.unlink()
+        failed = run()
+        ready.write_text("ok")
+        passed = run()
+        self.assertIn("cannot be combined", self.cli(*args, "--verification-id", failed, code=2))
+        result = json.loads(self.cli(*args, "--json"))
+        self.assertEqual((failed, passed), (result["verificationId"], result["recoveredBy"]))
+        self.assertEqual("recovered", result["recommendedAction"])
+        self.assertIn("already linked", self.cli(*args, code=2))
+        self.assertEqual(4, verification_history(self.root)["count"])
+
     def test_already_recovered_verification_requires_order_and_task(self):
         from agent_devtools.work.verification import run_verification_command
         def verify(code):

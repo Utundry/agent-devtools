@@ -97,6 +97,17 @@ class RoutineCompletionTests(unittest.TestCase):
         complete_work(self.root)
         self.assertEqual((2, 4), (self.calls("src"), self.calls("docs")))
 
+    def test_completion_routes_once_and_still_runs_checks(self):
+        stream = io.StringIO()
+        with patch("agent_devtools.cli.discover_project_root", return_value=self.root), redirect_stdout(stream), \
+                patch("agent_devtools.cues.dynamic", return_value={"architectureReview": "Review fixture"}) as route:
+            code = cli.main(["complete", "unchanged", "not-applicable", "Verified fixture"])
+        self.assertEqual(0, code, stream.getvalue())
+        route.assert_called_once_with(self.root)
+        self.assertEqual(1, stream.getvalue().count("Review fixture"))
+        self.assertIn("PASS:", stream.getvalue())
+        self.assertEqual(1, len(self.reports()))
+
     def test_no_change_cli_and_report(self):
         stream = io.StringIO()
         with patch("agent_devtools.cli.discover_project_root", return_value=self.root), redirect_stdout(stream):

@@ -564,6 +564,8 @@ def configure_cognition_parser(parser: argparse.ArgumentParser) -> None:
     tool_failure.add_argument("--importance", choices=("optional", "mandatory"), required=True)
     tool_failure.add_argument("--kind", choices=("infrastructure", "precondition", "environment", "tool", "unknown"), default="unknown", help="failure classification retained in provenance")
     tool_failure.add_argument("--verification-id", default="", metavar="RECORD|latest", help="optional failed verification record to bind to this failure")
+    tool_failure.add_argument("--recovered", action="store_true",
+                              help="link the latest consecutive failed/passed verify runs of the same command")
     tool_failure.add_argument("--recovered-by", metavar="RECORD|latest",
                               help="link an already successful verify run after the failed --verification-id")
     tool_failure.add_argument("--attempts", type=int, default=None, help="deprecated compatibility input; ignored because equivalent attempts are derived from recorded failure events")
@@ -821,6 +823,19 @@ def _tool_failure_recovery(root: Path, args: argparse.Namespace) -> tuple[dict, 
 
     task_id = str(state.get("taskId") or "")
     events = events_for_task(root, task_id)
+    recovered_by = str(getattr(args, "recovered_by", "") or "").strip()
+    if getattr(args, "recovered", False):
+        if verification_id or recovered_by:
+            raise TaskStateError("--recovered cannot be combined with explicit verification references")
+        from .verification import verification_history
+        pair = verification_history(root, limit=2)["records"]
+        if (len(pair) != 2 or [r.get("status") for r in pair] != ["pass", "fail"]
+                or any(r.get("verificationKind") != "executed-command" or r.get("fallbackFor") for r in pair)
+                or not pair[0].get("command")
+                or any(pair[0].get(k) != pair[1].get(k) for k in ("command", "cwd", "label"))):
+            raise TaskStateError("--recovered requires consecutive failed then passed verify runs of the same "
+                                 "command and label; review evidence before using explicit verification IDs")
+        recovered_by, verification_id = (r["id"] for r in pair)
     linked_verification = None
     if verification_id:
         if verification_id == "latest":
@@ -840,7 +855,6 @@ def _tool_failure_recovery(root: Path, args: argparse.Namespace) -> tuple[dict, 
         verification_id = actual_id
 
     fingerprint = hashlib.sha256("\0".join((tool, operation, error)).encode("utf-8")).hexdigest()[:16]
-    recovered_by = str(getattr(args, "recovered_by", "") or "").strip()
     if recovered_by:
         if not verification_id or state["status"] != "active":
             raise TaskStateError("--recovered-by requires an active task and a failed --verification-id")
@@ -1224,9 +1238,18 @@ def _render_begin_knowledge(projection: dict) -> None:
         print(f"  sources: JSON={coverage['jsonRecords']}; Markdown={coverage['markdownRecords']} "
               f"records in {coverage['markdownFilesWithKnowledge']}/{coverage['markdownFiles']} files")
     facts = projection.get("retrievalDiagnostics", {})
-    if facts.get("embeddings", {}).get("status") in ("fallback", "cold"):
-        print("  embeddings:", facts["embeddings"]["status"], "· using standard retrieval",
-              "· refresh started" if facts["embeddings"].get("refresh") == "started" else "")
+    embedding = facts.get("embeddings")
+    if embedding:
+        parts = [embedding["status"]]
+        if "cached" in embedding:
+            parts.append(f"{embedding['cached']}/{embedding['records']} cached")
+        if embedding["status"] == "ready":
+            parts.append(f"{embedding.get('relatedDelivered', 0)} vector-backed leads")
+        else:
+            parts.append("using standard retrieval")
+        if embedding.get("refresh"):
+            parts.append("refresh " + embedding["refresh"])
+        print("  embeddings:", " · ".join(parts))
     if facts.get("aliasScopesUsed"):
         print("  query aliases (derived scope, not task declaration): " + ", ".join(facts["aliasScopesUsed"]))
     for rows, label in ((primary, "durable context"),
@@ -1562,7 +1585,9 @@ def _maintenance_text(maintenance: dict) -> str:
     rows = maintenance.get('candidates', [])
     grouped = {}
     for row in rows[:4]:
-        reason = ", ".join(r["kind"] + (": " + r["anchor"] if "anchor" in r else "") for r in row["reasons"])
+        reason = ", ".join(r["kind"] + ("[file fallback]" if r.get("granularity") == "file"
+                                    and "#symbol:" in r.get("anchor", "") else "")
+                           + (": " + r["anchor"] if "anchor" in r else "") for r in row["reasons"])
         grouped.setdefault(reason, []).append(row["knowledgeId"])
     details = "; ".join(f"{', '.join(keys)} ({reason})" for reason, keys in grouped.items())
     count = maintenance.get('candidateCount', len(rows))
@@ -1747,6 +1772,7 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
                 no_cache=bool(args.no_cache),
                 no_change=getattr(args, "no_change", False),
                 resume=bool(args.resume),
+                cue_review=routing,
                 verification_command=verify_argv or None,
                 verification_label=args.verify_label,
                 verification_timeout=args.verify_timeout,

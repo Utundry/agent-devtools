@@ -156,6 +156,8 @@ class EmbeddingCacheTests(unittest.TestCase):
             self.assertIn("D-TWO", [item["id"] for item in p["knowledge"]])
             self.assertEqual(["D-ONE"], [item["id"] for item in p["possiblyRelated"]])
             self.assertIn("related:embedding:1.000", p["possiblyRelated"][0]["reason"])
+            self.assertEqual(1, p["retrievalDiagnostics"]["embeddings"]["relatedDelivered"])
+            self.assertEqual(0, self.entry(scope=["D-ONE"])["retrievalDiagnostics"]["embeddings"]["relatedDelivered"])
             p = self.entry()
             self.assertNotIn("D-ONE", [item["id"] for item in p.get("entryCatalogue", [])])
             query.return_value = None

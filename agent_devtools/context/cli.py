@@ -490,6 +490,8 @@ def main(root: Path, args: argparse.Namespace) -> int:
                     print("scope: " + ", ".join(payload["scope"]))
                 if payload.get("evidenceRefs"):
                     print("evidence: " + ", ".join(payload["evidenceRefs"]))
+            if payload.get("format") == "agent-devtools-knowledge-explanation" and "origin" not in payload:
+                args.knowledge_access = ("expanded", payload["record"]["id"])
             return 0
         config = load_context_config(root, getattr(args, "config", None))
         if args.context_command in {"ensure", "rebuild"}:
@@ -624,6 +626,8 @@ def main(root: Path, args: argparse.Namespace) -> int:
                     else:
                         print(f"--- {item['id']} · {item['path']}:{location}")
                         print(item["content"], end="" if item["content"].endswith("\n") else "\n")
+            if not listing and args.knowledge is not None:
+                args.knowledge_access = ("implementationRead", knowledge["record"]["id"])
             return 0
         if args.context_command == "query":
             report = query_context(config, args.query, limit=args.limit, budget=_budget(args, config.default_budget))

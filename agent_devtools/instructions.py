@@ -93,6 +93,8 @@ _RULES = {
     ),
     "failure": (
         "Bind failure evidence and check retry limits before retrying.",
+        'An expected negative probe (no search hits or an absent optional path) is a result. '
+        'Unexpected execution, permission and environment errors still require recording. '
         'Tool Failure Recovery: record each observed external-tool failure once with `cognition tool-failure`; do not '
         'manually count equivalent attempts. Agent DevTools derives the retry count from the semantic journal using the'
         ' failure fingerprint and stops retrying when the same unresolved fingerprint reaches two observations. A '
@@ -101,7 +103,7 @@ _RULES = {
         '`--verification-id latest` (or its exact record id). For an executable fallback, run it through `verify run '
         '--fallback-for <fingerprint> -- <command>` so the original failure remains in history and a successful '
         'fallback resolves the matching blocker. For an unrecorded failure already recovered by a later verify run, '
-        'link both runs once with --verification-id FAILED_ID --recovered-by PASS_ID. Do not loop. Optional work may fallback or skip; mandatory work blocks'
+        'use --recovered for consecutive identical commands and labels, or --verification-id FAILED_ID --recovered-by PASS_ID. Do not loop. Optional work may fallback or skip; mandatory work blocks'
         ' completion until recovered. Always preserve already completed findings, evidence, decisions, and '
         'verification. Fix assertion failures without separate tool-failure registration. For external observations use'
         ' `verify record --external-tool <tool> --label <scenario> --status pass|fail --summary <result> --artifact '

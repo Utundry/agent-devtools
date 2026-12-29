@@ -97,6 +97,11 @@ def _metric_details(root: Path, args: argparse.Namespace | None) -> dict:
         details["requestedCount"] = 1 + len(args.additional)
         if hasattr(args, "delivered_revisions"):
             details["instructionRevisions"] = args.delivered_revisions
+    if "taskId" in details and hasattr(args, "knowledge_access"):
+        from .work.projection_delta import fingerprint
+        action, ident = args.knowledge_access
+        details["knowledgeAccess"] = action
+        details["knowledgeKey"] = fingerprint([details["taskId"], ident])
     return details
 
 

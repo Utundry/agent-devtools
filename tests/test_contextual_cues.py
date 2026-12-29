@@ -159,6 +159,39 @@ class ContextualCues(unittest.TestCase):
         self.assertEqual("executed", entries[2]["execution"])
         self.assertEqual([], entries[2]["types"])
 
+    def test_knowledge_access_is_not_use(self):
+        (self.root / "agent-tools.json").write_text(json.dumps({
+            "version": 1, "knowledgeSources": {"markdown": {"include": ["rules.md"]}}}))
+        meta = dict(id="D-READ", kind="decision", status="active", subject="storage",
+                    anchors=["store.py#symbol:save"])
+        (self.root / "store.py").write_text("def save(): pass")
+        (self.root / "rules.md").write_text("# Storage\n<!-- knowledge: " + json.dumps(meta) +
+                                            " -->\n\nRetain revisions.")
+        complete = ["work", "complete", "--no-change", "--knowledge-review", "unchanged",
+                    "--acceptance-review", "not-applicable", "--review-note", "Inspect only"]
+        self.cli("begin", "--goal", "Inspect storage")
+        self.cli("expand", "D-READ")
+        self.cli("context", "expand", "knowledge:D-READ")
+        self.cli("read", "--knowledge", "D-READ")
+        self.cli("context", "read", "--knowledge", "D-READ")
+        ref = self.cli("expand", "instruction:docs")["reference"]
+        self.cli("expand", "instruction:docs", "--seen", ref)
+        self.cli("expand", "instruction:docs", "instruction:knowledge")
+        report = self.cli(*complete)["retrievalReview"]
+        self.assertEqual((1, 1, 0), (report["expanded"], report["implementationRead"], report["explicitlyUsed"]))
+        self.assertFalse(report["useInferred"])
+        metrics = report["cliBeforeCompletion"]
+        self.assertEqual(8, metrics["calls"])
+        self.assertEqual(3, metrics["instructionDeliveries"])
+        self.assertEqual(1, metrics["repeatInstructionDeliveries"])
+        self.assertGreater(metrics["instructionOutputEstimatedTokens"], 0)
+        self.assertGreater(report["cliBeforeCompletion"]["outputEstimatedTokens"], 0)
+        self.assertEqual(report, self.cli("work", "report")["retrievalReview"])
+        self.cli("begin", "--goal", "Review more")
+        self.cli("read", "store.py::save")
+        report = self.cli(*complete)["retrievalReview"]
+        self.assertEqual((0, 0), (report["expanded"], report["implementationRead"]))
+
     def test_retrieval_review_at_completion(self):
         (self.root / "agent-tools.json").write_text(json.dumps({
             "version": 1, "languageProfile": {"primary": "en", "languages": ["en"]}, "knowledgeSources": {"markdown": {"include": ["rules.md"]}}}))

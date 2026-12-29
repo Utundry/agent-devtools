@@ -271,8 +271,9 @@ def _observe(root: Path, *, stage: str, task: dict, git: dict | None = None,
     # Observational receipt only; project decisions remain in tracked config.
     saved['practiceFacts'] = {key: facts[key] for key in ('mixedScriptWithoutProfile', 'commonLexicalTerms', 'unknownPaths', 'reuseDisabledSuites')}
     if stage == 'complete':
-        from .retrieval_review import compare
+        from .retrieval_review import activity, compare
         saved['retrievalReview'] = compare(saved, (task.get('completionReview') or {}).get('usedKnowledge', []), maintenance)
+        saved['retrievalReview'].update(activity(root, task_id))
         saved['knowledgeReviewObservation'] = {'revisionChange': observation, 'attestation': review, 'completeness': 'not-inferred'}
     if stage == 'begin' and available:
         saved['lastBranch'] = branch

@@ -81,6 +81,61 @@ class MaintenanceTests(unittest.TestCase):
         self.file('other.txt', 'new')
         self.assertEqual([], self.result(before)['candidates'])
 
+    def test_symbol_hash_ignores_neighbours_and_detects_decorators(self):
+        self.task()
+        path = self.file('src/store.py', '@cached\ndef price(qty):\n    return qty\n')
+        self.knowledge(anchor='src/store.py#symbol:price')
+        before = self.baseline()
+        legacy = self.baseline()
+        unit = legacy['observations']['src/store.py#symbol:price']
+        unit.update(granularity='file', digest=unit.pop('fileDigest'))
+        self.assertEqual([], self.result(legacy)['candidates'])
+        path.write_text('def other(): pass\n' + path.read_text())
+        self.assertEqual([], self.result(before)['candidates'])
+        path.write_text(path.read_text().replace('@cached', '@fresh'))
+        report = self.result(before)
+        self.assertEqual('symbol', report['candidates'][0]['reasons'][0]['granularity'])
+        self.assertEqual(1, report['sourceCoverage']['symbolAnchors'])
+
+    def test_same_line_symbol_and_whole_file_are_independent(self):
+        self.task()
+        path = self.file('ui.js', 'function calculate(){return 1;} function display(){return 2;}')
+        self.knowledge('R1', 'ui.js#symbol:calculate')
+        self.knowledge('R2', 'ui.js', 'display')
+        before = self.baseline()
+        path.write_text(path.read_text().replace('return 2', 'return 3'))
+        self.assertEqual(['R2'], [r['knowledgeId'] for r in self.result(before)['candidates']])
+        path.write_text(path.read_text().replace('return 1', 'return 4'))
+        self.assertEqual(2, self.result(before)['candidateCount'])
+
+    def test_php_method_and_truncated_window(self):
+        self.task()
+        path = self.file("store.php", "<?php\nclass Stock {\n function save() {\n return 1;\n }\n function other() {return 2;}\n}")
+        self.knowledge(anchor="store.php#symbol:Stock.save")
+        before = self.baseline()
+        path.write_text(path.read_text().replace("return 2", "return 3"))
+        self.assertEqual([], self.result(before)["candidates"])
+        path.write_text(path.read_text().replace("return 1", "return 4"))
+        self.assertEqual("symbol", self.result(before)["candidates"][0]["reasons"][0]["granularity"])
+        path.write_text("<?php\nclass Stock {\n function save() {\n" + "  $x++;\n" * 140 + "return 1;\n }\n}")
+        before = self.baseline()
+        path.write_text(path.read_text().replace("return 1", "return 2"))
+        self.assertEqual("file", self.result(before)["candidates"][0]["reasons"][0]["granularity"])
+
+    def test_missing_and_duplicate_symbol_fall_back_to_file(self):
+        self.task()
+        path = self.file('store.py', 'def save(): pass\n')
+        self.knowledge(anchor='store.py#symbol:save')
+        before = self.baseline()
+        for content in ('def renamed(): pass', 'def save(): pass\ndef save(): pass', 'def save('):
+            path.write_text(content)
+            report = self.result(before)
+            self.assertEqual(1, report['sourceCoverage']['fileFallbacks'])
+            self.assertEqual('file', report['candidates'][0]['reasons'][0]['granularity'])
+        ambiguous = self.baseline()
+        path.write_text('def save(): pass')
+        self.assertEqual(1, self.result(ambiguous)['candidateCount'])
+
     def test_section_neighbour_not_changed(self):
         self.task()
         p = self.file('docs/NOTES.md', '## Target\n\nInvariant\n\n## Other\nOld\n')

@@ -136,7 +136,7 @@ def _require_fresh_success(state: dict[str, Any], latest: dict[str, Any] | None,
         raise TaskStateError("cannot complete work with verification older than the current task")
     return latest
 
-def _run_development_verification(root: Path, *, no_cache: bool, resume: bool) -> tuple[int, str]:
+def _run_development_verification(root: Path, *, no_cache: bool, resume: bool, cue_review=None) -> tuple[int, str]:
     changed = git_changed_files(root)
     task = load_task_state(root) or {}
     known = changed | set(task.get("changedFiles", [])) if changed is not None else None
@@ -144,7 +144,7 @@ def _run_development_verification(root: Path, *, no_cache: bool, resume: bool) -
         profile="affected", base=None, changed=sorted(known or []), config=None,
         no_cache=no_cache, resume=resume, max_chunks=None,
         time_slice_seconds=None, json_output=False, minimum_baseline=known == set(),
-        reuse_within_task=not (no_cache or resume),
+        reuse_within_task=not (no_cache or resume), parent_cue_review=cue_review,
     )
     output = io.StringIO()
     with redirect_stdout(output):
@@ -218,6 +218,7 @@ def complete_work(
     verification_label: str = "completion-command",
     verification_timeout: float | None = None,
     verification_output_limit: int = 1600,
+    cue_review: dict | None = None,
 ) -> dict[str, Any]:
     state = _require_ready_task(root)
     knowledge = validate_knowledge(root)
@@ -320,7 +321,8 @@ def complete_work(
                 verification_reason = "Explicit verification rerun requested"
             if latest is None:
                 code, verification_output = _run_development_verification(
-                    root, no_cache=no_cache, resume=resume
+                    root, no_cache=no_cache, resume=resume,
+                    **({"cue_review": cue_review} if cue_review is not None else {}),
                 )
                 verification_performed = True
                 verification_action = "executed"

@@ -148,9 +148,12 @@ def command_plan(root: Path, args: argparse.Namespace) -> int:
 
 def command_run(root: Path, args: argparse.Namespace) -> int:
     from .. import cues
-    review = cues.dynamic(root)
-    if not args.json_output:
-        cues.display(review)
+    # The outer work complete command already owns routing and its presentation.
+    review = getattr(args, "parent_cue_review", None)
+    if review is None:
+        review = cues.dynamic(root)
+        if not args.json_output:
+            cues.display(review)
     try:
         config, plan, fallback = _selection(root, args)
     except CheckConfigError as exc:

@@ -152,7 +152,7 @@ def _markdown_chunks(lines: list[str], path: str) -> list[Chunk]:
     return result
 
 
-def _python_chunks(text: str, lines: list[str], path: str) -> list[Chunk]:
+def _python_chunks(text: str, lines: list[str], path: str, *, decorators=False) -> list[Chunk]:
     try:
         tree = ast.parse(text)
     except SyntaxError:
@@ -164,6 +164,8 @@ def _python_chunks(text: str, lines: list[str], path: str) -> list[Chunk]:
             if not isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             start = int(getattr(node, "lineno", 0) or 0)
+            if decorators and node.decorator_list:
+                start = min(start, node.decorator_list[0].lineno)
             end = int(getattr(node, "end_lineno", start) or start)
             if start <= 0 or end < start:
                 continue
@@ -181,7 +183,7 @@ def _python_chunks(text: str, lines: list[str], path: str) -> list[Chunk]:
     return result
 
 
-def _semantic_declaration_chunks(text: str, lines: list[str], path: str) -> list[Chunk]:
+def _semantic_declaration_chunks(text: str, lines: list[str], path: str, *, review=False) -> list[Chunk]:
     document = extract_semantic_document(path, text)
     if document is None:
         return []
@@ -201,7 +203,33 @@ def _semantic_declaration_chunks(text: str, lines: list[str], path: str) -> list
             lines, path, definition.kind, label, definition.start_line, definition.end_line,
             stable_id=f"symbol:{path}::{label}{suffix}", content_override=content,
         ))
+    if review:
+        # Navigation windows may end before a body does. Only use bounded declarations.
+        return [chunk for chunk, definition in zip(result, document.definitions)
+                if counts[chunk.label] == 1 and (definition.end_column is not None
+                    or (document.language == "php" and chunk.kind in ("method", "function")
+                        and _php_body_in_window(chunk.content)))]
     return result
+
+
+def _php_body_in_window(content: str) -> bool:
+    """Reject partial PHP windows and braces whose meaning depends on strings/comments."""
+    if "<<<" in content:
+        return False
+    depth = 0
+    for line in content.splitlines():
+        if not ("{" in line or "}" in line):
+            continue
+        if any(token in line for token in ("'", '"', "`", "//", "/*", "#")):
+            return False
+        for char in line:
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth <= 0:
+                    return depth == 0
+    return False
 
 
 def _json_pointer_token(value: str) -> str:
@@ -327,6 +355,13 @@ def _windows(lines: list[str], path: str, chunk_lines: int, overlap_lines: int) 
     return result
 
 
+def declaration_chunks(path: str, text: str, lines: list[str], *, review=False) -> list[Chunk]:
+    """Use the index boundaries before deduplication so ambiguous names remain visible."""
+    if Path(path).suffix.lower() == ".py":
+        return _python_chunks(text, lines, path, decorators=review)
+    return _semantic_declaration_chunks(text, lines, path, review=review)
+
+
 def chunk_text(path: str, text: str, *, chunk_lines: int, overlap_lines: int) -> list[Chunk]:
     lines = text.splitlines()
     result = _explicit_chunks(lines, path)
@@ -334,10 +369,8 @@ def chunk_text(path: str, text: str, *, chunk_lines: int, overlap_lines: int) ->
     suffix = Path(path).suffix.lower()
     if suffix == ".md":
         result.extend(_markdown_chunks(lines, path))
-    elif suffix == ".py":
-        result.extend(_python_chunks(text, lines, path))
     else:
-        result.extend(_semantic_declaration_chunks(text, lines, path))
+        result.extend(declaration_chunks(path, text, lines))
     if suffix in {".json", ".toml", ".ini", ".cfg"} and not path.startswith(".agent-knowledge/"):
         result.extend(_structured_chunks(text, lines, path))
     result.extend(_windows(lines, path, chunk_lines, overlap_lines))

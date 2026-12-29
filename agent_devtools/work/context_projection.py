@@ -1300,7 +1300,10 @@ def prepare_context(
                  prepared.mapping is not None and prepared.mapping.selection_mode == "applicable"
                  and not preference_error and not include_historical) else []}
     if embedding_info is not None:
-        facts["embeddings"] = embedding_info
+        # Count only final visible leads, including any overlap with lexical retrieval.
+        facts["embeddings"] = {**embedding_info, "relatedDelivered": sum(
+            any(reason.startswith("related:embedding:") for reason in row["reason"])
+            for row in possibly_related)}
     if not selected:
         facts["emptyPrimaryReason"] = ("no-records" if not records else
             "no-lifecycle-eligible-records" if not eligible_records else

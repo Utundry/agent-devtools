@@ -78,6 +78,23 @@ def _observe_path(root: Path, path: str, fragments: set[str], excluded: tuple[st
         except (ValueError, UnicodeError, RecursionError):
             for frag in fragments - {''}:
                 result[frag] = {'status': 'unavailable'}
+    elif any(f.startswith('symbol:') for f in fragments):
+        from agent_devtools.context.chunks import declaration_chunks
+        # A file digest remains the conservative fallback for unresolved/duplicate names.
+        try:
+            text = data.decode('utf-8-sig')
+            chunks = declaration_chunks(path, text, text.splitlines(), review=True)
+            unique = {}
+            for chunk in chunks:
+                key = 'symbol:' + chunk.label
+                if key in fragments:
+                    unique[key] = None if key in unique else chunk.content_sha256
+            for key, digest in unique.items():
+                if digest:
+                    result[key] = {'status': 'observed', 'granularity': 'symbol', 'digest': digest,
+                                   'fileDigest': whole['digest']}
+        except (ValueError, RecursionError, SyntaxError, IndexError, OverflowError):
+            pass
     return result, len(data)
 
 
@@ -174,8 +191,17 @@ def compare(root: Path, task: dict, baseline: dict | None, git: dict | None = No
     records = list(inv.records) if inv is not None else load_records(root)
     current = snapshot(root, task, git, baseline, records=records)
     before, after = baseline['observations'], current['observations']
-    changed = {a for a, old in before.items() if old.get('status') == 'observed'
-               and after.get(a, {}).get('status') == 'observed' and old['digest'] != after[a]['digest']}
+    changed = set()
+    for anchor, old in before.items():
+        new = after.get(anchor, {})
+        if old.get('status') != 'observed' or new.get('status') != 'observed':
+            continue
+        # Older baselines and unresolved names only provide a file digest.
+        if old.get('granularity') == 'file':
+            if old['digest'] != new.get('fileDigest', new['digest']):
+                changed.add(anchor)
+        elif old['digest'] != new['digest'] or old.get('granularity') != new.get('granularity'):
+            changed.add(anchor)
     missing = {a for a, new in after.items() if new.get('status') == 'unavailable'}
     observed_paths = {_anchor(a)[0] for a in changed if _anchor(a)}
     if current['gitHead'] and current['gitHead'] == baseline.get('gitHead'):
@@ -197,7 +223,7 @@ def compare(root: Path, task: dict, baseline: dict | None, git: dict | None = No
         old = baseline['links'].get(ident)
         if not old:
             continue
-        reasons = [{'kind': 'source-changed' if a in changed else 'source-unavailable', 'anchor': a, 'granularity': before.get(a, {}).get('granularity')}
+        reasons = [{'kind': 'source-changed' if a in changed else 'source-unavailable', 'anchor': a, 'granularity': after[a].get('granularity', before.get(a, {}).get('granularity'))}
                    for a in link['anchors'] if a in changed or a in missing]
         impact = 'DIRECT' if reasons else None
         if mask and ident in by_id:
@@ -235,6 +261,8 @@ def compare(root: Path, task: dict, baseline: dict | None, git: dict | None = No
             'omitted': max(0, len(candidates)-MAX_ROWS), 'revisionChanges': revision_summary,
             'linkageCoverage': linkage,
             'sourceCoverage': {'baseline': len(before), 'current': len(after),
+                'symbolAnchors': sum(v.get('granularity') == 'symbol' for v in after.values()),
+                'fileFallbacks': sum('#symbol:' in a and v.get('granularity') == 'file' for a, v in after.items()),
                 'observedAnchors': sum(v.get('status') == 'observed' for v in after.values()),
                 'unobserved': sum(v.get('status') != 'observed' for v in after.values()),
                 'limitedPaths': max(0, current['sourcePaths']-current['observedPaths']),
