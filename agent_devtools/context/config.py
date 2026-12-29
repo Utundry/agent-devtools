@@ -18,6 +18,7 @@ _DEFAULT_INCLUDE = (
     "*.toml", "**/*.toml", "*.ini", "**/*.ini", "*.cfg", "**/*.cfg",
     "*.yaml", "**/*.yaml", "*.yml", "**/*.yml", "*.sql", "**/*.sql",
     "*.php", "**/*.php", "*.js", "**/*.js", "*.ts", "**/*.ts",
+    "*.mjs", "**/*.mjs", "*.cjs", "**/*.cjs", "*.jsx", "**/*.jsx",
     "*.tsx", "**/*.tsx", "*.vue", "**/*.vue", "*.html", "**/*.html",
     "*.css", "**/*.css", "*.sh", "**/*.sh", "*.txt", "**/*.txt",
 )

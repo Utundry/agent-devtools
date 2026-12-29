@@ -99,6 +99,14 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     query.add_argument("--max-chars", type=int, default=None, help="legacy compatibility; converted to an approximate token budget")
     query.add_argument("--config", type=Path, default=None)
     query.add_argument("--json", action="store_true", dest="json_output")
+    symbols = sub.add_parser("symbols", help="list indexed identities and line ranges in one file")
+    symbols.add_argument("path")
+    read = sub.add_parser("read", help="read one or more exact identities or unique symbol names")
+    read.add_argument("references", nargs="+")
+    read.add_argument("--max-bytes", type=int, default=65536, help="total UTF-8 content budget; never truncate")
+    for command in (symbols, read):
+        command.add_argument("--config", type=Path, default=None)
+        command.add_argument("--json", action="store_true", dest="json_output")
     inspect = sub.add_parser("inspect", help="show one stable semantic/symbol/structural identity")
     inspect.add_argument("identity")
     inspect.add_argument("--config", type=Path, default=None)
@@ -566,6 +574,22 @@ def main(root: Path, args: argparse.Namespace) -> int:
                 _print_results(briefing.results)
             return 0
         ensure_index(config)
+        if args.context_command in {"read", "symbols"}:
+            from .reading import read_index
+            listing = args.context_command == "symbols"
+            items = read_index(config, [args.path] if listing else args.references, listing=listing,
+                               max_bytes=getattr(args, "max_bytes", 65536))
+            if args.json_output:
+                print(json.dumps({"items": items}, ensure_ascii=False, separators=(",", ":")))
+            else:
+                for item in items:
+                    location = f"{item['startLine']}-{item['endLine']}"
+                    if listing:
+                        print(location, item["id"])
+                    else:
+                        print(f"--- {item['id']} · {item['path']}:{location}")
+                        print(item["content"], end="" if item["content"].endswith("\n") else "\n")
+            return 0
         if args.context_command == "query":
             report = query_context(config, args.query, limit=args.limit, budget=_budget(args, config.default_budget))
             payload = {

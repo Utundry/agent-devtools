@@ -11,7 +11,7 @@ Dispatcher = Callable[[list[str] | None], int]
 
 _CONTEXT_SUBCOMMANDS = {
     "ensure", "rebuild", "validate", "query", "inspect", "stats", "affected", "diff",
-    "prepare", "current", "why", "expand",
+    "prepare", "current", "why", "expand", "read", "symbols",
 }
 _COGNITION_ALIASES = {
     "decision": "decision",
@@ -49,8 +49,8 @@ def routine_argv(tokens: list[str]) -> list[str]:
         return [name, "scan" if name == "cue" else "run", *rest]
     if name in {"status", "report"}:
         return ["work", name, *rest]
-    if name == "expand":
-        return ["context", "expand", *rest]
+    if name in {"expand", "symbols", "read"}:
+        return ["context", name, *rest]
     if name == "batch":
         source = [] if any(t in {"--stdin", "--from-file"} or t.startswith("--from-file=") for t in rest) else ["--stdin"]
         return ["cognition", "batch", *source, *rest]

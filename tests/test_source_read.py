@@ -1,0 +1,75 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from agent_devtools.context.semantic import extract_semantic_document
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / "agent.py"
+
+
+class SourceReading(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "agent-tools.json").write_text('{"version":1,"ignore":[".agent-cache/**","private/**"]}')
+        (self.root / "store.js").write_text(
+            "// @semantic-begin ledger.apply\nfunction send(x={}) {\n  return x;\n}\n"
+            "// @semantic-end ledger.apply\nconst follow = () => { return 12; };\n", encoding="utf-8")
+
+    def cli(self, *args, status=0):
+        proc = subprocess.run([sys.executable, str(SCRIPT), *args], cwd=self.root, capture_output=True,
+                              encoding="utf-8", timeout=30)
+        self.assertEqual(status, proc.returncode, proc.stderr + proc.stdout[:300])
+        return proc.stdout + proc.stderr
+
+    def test_batch_and_refresh(self):
+        names = self.cli("symbols", "store.js")
+        self.assertIn("2-4 symbol:store.js::send", names)
+        self.assertIn("semantic:ledger.apply", names)
+        self.assertNotIn("return x", names)
+        items = json.loads(self.cli("read", "follow", "store.send", "store.js::send", "ledger.apply", "--json"))["items"]
+        self.assertEqual([6, 2, 1], [item["startLine"] for item in items])
+        self.assertEqual("function send(x={}) {\n  return x;\n}\n", items[1]["content"])
+        path = self.root / "store.js"
+        path.write_text("\n" + path.read_text().replace("return x;", "return 42;"))
+        changed = json.loads(self.cli("context", "read", "symbol:store.js::send", "--json"))["items"][0]
+        self.assertEqual(3, changed["startLine"])
+        self.assertNotEqual(items[1]["sha256"], changed["sha256"])
+
+    def test_ambiguity_budget_and_exclusions(self):
+        (self.root / "other.mjs").write_text("function send(){return 5;}\n")
+        (self.root / "private").mkdir()
+        (self.root / "private/private.js").write_text("function secret(){}")
+        self.assertIn("ambiguous", self.cli("read", "send", status=2))
+        self.assertIn("return x", self.cli("read", "store.send"))
+        for args in (["secret"], ["missing"], ["--max-bytes", "10"]):
+            self.assertNotIn("return x", self.cli("read", "store.send", *args, status=2))
+        self.assertIn("no indexed", self.cli("symbols", "private/private.js", status=2))
+
+    def test_brace_literals_nested_callbacks_and_default_parameters(self):
+        text = """
+async function send(
+    options = {run: () => ({})}
+) {
+    // }
+    const literal = '}//';
+    const match = /[}]/g;
+    const message = `x ${`inner ${1}`} }`;
+    /* } function phantom() {} */
+    function inner() { return 1; }
+    return inner();
+}
+const unrelated = 1;
+const update = async x => {
+    return x / 2;
+};
+const tail = 3;
+"""
+        definitions = extract_semantic_document("fixture.js", text).definitions
+        self.assertEqual([("send", 2, 12), ("inner", 10, 10), ("update", 14, 16)],
+                         [(d.name, d.start_line, d.end_line) for d in definitions])

@@ -17,7 +17,7 @@ from .config import ContextConfig
 from .relations import build_definition_index, extract_relations
 from .semantic_map import SemanticMapError, load_semantic_map, resolve_mapping
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 class ContextIndexError(RuntimeError):

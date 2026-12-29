@@ -84,7 +84,7 @@ _RUST_RELATIONS = (
 _PROFILES = (
     LanguageProfile("php", "brace", (".php",), _COMMON_MODIFIERS,
                     {"class": "class", "interface": "interface", "trait": "trait", "enum": "enum", "function": "function"}, _PHP_RELATIONS),
-    LanguageProfile("javascript", "brace", (".js", ".jsx"), _COMMON_MODIFIERS,
+    LanguageProfile("javascript", "brace", (".js", ".jsx", ".mjs", ".cjs"), _COMMON_MODIFIERS,
                     {"class": "class", "function": "function"}, _JS_RELATIONS),
     LanguageProfile("typescript", "brace", (".ts", ".tsx", ".vue"), _COMMON_MODIFIERS,
                     {"class": "class", "interface": "interface", "enum": "enum", "function": "function"}, _JS_RELATIONS),
@@ -127,8 +127,12 @@ def extract_brace_document(path: str, text: str, profile: LanguageProfile) -> Se
     brace_depth = 0
     pending_scope: str | None = None
 
+    arrows, ends = {}, {}
+    if profile.language == "javascript":
+        from .javascript import boundaries
+        lines, arrows, ends = boundaries(lines)
     for lineno, raw in enumerate(lines, start=1):
-        line = _strip_line_comment(raw)
+        line = raw if profile.language == "javascript" else _strip_line_comment(raw)
         tokens = _IDENT_RE.findall(line)
         declaration: tuple[str, str] | None = None
         if tokens:
@@ -145,6 +149,8 @@ def extract_brace_document(path: str, text: str, profile: LanguageProfile) -> Se
                         declaration = (profile.declarations[token], name)
                     break
 
+        if lineno in arrows:
+            declaration = ("function", arrows[lineno])
         parent = scopes[-1][0] if scopes else None
         if declaration:
             kind, name = declaration
@@ -169,6 +175,8 @@ def extract_brace_document(path: str, text: str, profile: LanguageProfile) -> Se
     for index, definition in enumerate(definitions):
         next_line = definitions[index + 1].start_line - 1 if index + 1 < len(definitions) else definition.start_line + 119
         end = min(len(lines), max(definition.start_line, next_line))
+        if definition.kind in ("function", "method"):
+            end = ends.get(definition.start_line, end)
         bounded.append(SemanticDefinition(
             definition.kind, definition.name, definition.qualified_name, definition.parent,
             definition.start_line, end,

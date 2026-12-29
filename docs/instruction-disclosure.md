@@ -148,6 +148,8 @@ For storage, configuration, migration and release tasks, cue scan routes applica
 | `begin "Review invoice offsets"` | `begin --goal "Review invoice offsets"` |
 | `cue` | `cue scan` |
 | `expand REF` | `context expand REF` |
+| `symbols PATH` | `context symbols PATH` |
+| `read REF ...` | `context read REF ...` |
 | `batch` | `cognition batch --stdin` |
 | `status` | `work status` |
 | `check` | `check run` с профилем `affected` по умолчанию |
@@ -157,6 +159,15 @@ For storage, configuration, migration and release tasks, cue scan routes applica
 Обычный цикл начинается с `begin` и заканчивается `complete`. Остальные команды применяются по необходимости. Вызов `check` без подкоманды запускает код проекта. Для просмотра плана используйте `check plan`. При завершении DevTools самостоятельно определяет необходимость запуска проверок. Используйте `begin` без цели только для возобновления. В `batch` передайте непустой JSON-массив через стандартный ввод или явно укажите `--from-file`.
 
 В короткой форме `complete` сначала укажите оценку знаний (`updated`, `unchanged`, `pending`), затем приёмки (`accepted`, `pending`, `not-applicable`) и конкретное обоснование одним аргументом. Дополнительные параметры, например `--used-knowledge REF` или `--no-change`, идут после обоснования. Значения не подставляются автоматически. Для цели или обоснования, начинающихся с дефиса, используйте полную форму `--goal=...` или `--review-note=...`.
+
+## Чтение кода по имени
+<!-- knowledge: {"id":"D-CLI-SOURCE-READ","kind":"decision","subject":"cli.source-read","status":"active","anchors":["agent_devtools/context/reading.py","agent_devtools/context/javascript.py","agent_devtools/context/cli.py","tests/test_source_read.py"]} -->
+
+Чтобы найти адреса и диапазоны строк без тел функций, выполните `./adt symbols assets/js/warehouse.js`. Затем запросите нужные фрагменты вместе, например `./adt read warehouse.send calculations.saveCalc`. Обе команды актуализируют индекс проекта и поддерживают `--json`.
+
+Сначала проверяется точный ID, затем явный якорь. Для символа можно указать `assets/js/warehouse.js::send`, имя файла без расширения с именем символа через точку или уникальное имя. Если короткое имя неоднозначно, выберите ID из подсказки. В одном запросе допустимо от 1 до 64 адресов. Повторы удаляются с сохранением порядка. При ошибке адреса или превышении лимита содержимого команда не выводит тела фрагментов. Лимит по умолчанию составляет 65 536 байт UTF-8, его можно изменить через `--max-bytes` до 2 МиБ.
+
+Давайте самостоятельным операциям осмысленные имена и начинайте объявления с отдельной строки. Для устойчивых ссылок на блоки без имени используйте явные семантические якоря. Границы JavaScript эвристические. Индекс учитывает вложенность блоков функций и стрелочных функций, но при сложном синтаксисе возможны неточности. Если несколько операций записаны в одну строку, она вернётся целиком.
 
 ## Продолжение завершённой задачи
 <!-- knowledge: {"id":"D-CLI-CONTINUE-LAST","kind":"decision","subject":"cli.continuation","status":"active","anchors":["agent_devtools/work/entry.py","agent_devtools/work/state.py","agent_devtools/work/context_recovery.py","tests/test_cli_shortcuts.py"]} -->
