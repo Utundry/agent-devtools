@@ -67,6 +67,9 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     why.add_argument("--projection", metavar="ID", help="read retained diagnostic metadata for an earlier projection; no historical content guarantee")
     expand = sub.add_parser("expand", help="expand knowledge:<id>, project or instruction:<name> cues")
     expand.add_argument("reference")
+    expand.add_argument("additional", nargs="*", help="additional instruction:NAME references")
+    expand.add_argument("--seen", action="append", default=[], metavar="instruction:NAME@SHA256",
+                        help="omit an exact instruction revision already read in this context")
     expand.add_argument("--checkout", help="explicit local checkout id from projects list")
     configure_output(expand, "context_expand")
     history = sub.add_parser("task-history", help="list preserved task boundary snapshots")
@@ -155,6 +158,44 @@ def _print_results(results: tuple[SearchResult, ...] | list[SearchResult]) -> No
         print(f"   why: {', '.join(item.why)}")
         for line in item.content.rstrip().splitlines():
             print(f"   {line}")
+
+
+def _instruction_batch(root: Path, args: argparse.Namespace) -> int:
+    from ..cues import expanded
+    from ..work.task_history import valid_digest
+
+    refs = [args.reference, *args.additional]
+    if args.checkout or not all(ref.startswith("instruction:") for ref in refs):
+        raise ContextProjectionError("batch expansion and --seen require local instruction references")
+    seen = set(args.seen)
+    for ref in seen:
+        name, _, digest = ref.partition("@")
+        if not name.startswith("instruction:") or not valid_digest(digest):
+            raise ContextProjectionError("--seen requires instruction:NAME@SHA256")
+        expand_context(root, name)  # Check the name, allowing an older digest.
+
+    # Validate the entire batch before reporting any delivery.
+    unique = {}
+    for ref in dict.fromkeys(refs):
+        try:
+            item = expand_context(root, ref)
+        except ContextProjectionError as exc:
+            raise ContextProjectionError(f"{ref}: {exc}") from exc
+        unique[item["reference"]] = item
+    items = [item for ref, item in unique.items() if ref not in seen]
+    skipped = [ref for ref in unique if ref in seen]
+    if args.json_output:
+        emit(args, {"format": "agent-devtools-instruction-batch", "formatVersion": 1,
+                    "items": items, "skipped": skipped})
+    else:
+        for item in items:
+            print(f"{item['reference']}\n{item['record']['statement']}")
+        for ref in skipped:
+            print(f"Already read: {ref}")
+    for item in items:
+        expanded(root, item)
+    args.delivered_revisions = [item["reference"] for item in items]
+    return 0
 
 
 def main(root: Path, args: argparse.Namespace) -> int:
@@ -387,6 +428,8 @@ def main(root: Path, args: argparse.Namespace) -> int:
                     print("Exact historical content reference unavailable.")
             return 0
         if args.context_command == "expand":
+            if args.additional or args.seen:
+                return _instruction_batch(root, args)
             if args.reference.startswith("project:"):
                 from .. import projects
                 from ..work.knowledge import KnowledgeError
@@ -400,6 +443,8 @@ def main(root: Path, args: argparse.Namespace) -> int:
                 payload = expand_context(root, args.reference)
                 from ..cues import expanded
                 expanded(root, payload)
+                if payload.get("format") == "agent-devtools-instruction":
+                    args.delivered_revisions = [payload["reference"]]
             if args.json_output:
                 emit(args, payload)
             else:

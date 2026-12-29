@@ -23,6 +23,9 @@ def _task(data):
 
 def compact(name, payload):
     """Project successful results, retaining instructions, blockers and exact expansion handles."""
+    if name == "context_expand" and payload.get("format") == "agent-devtools-instruction-batch":
+        return {"items": [{"reference": item["reference"], **_pick(item["record"], "level statement")}
+                          for item in payload["items"]], "skipped": payload["skipped"]}
     if name in ("cue_scan", "context_expand"):
         return payload
     result = _pick(payload, "status taskId nextAction instructionCues cueReview opportunities")
@@ -48,7 +51,7 @@ def compact(name, payload):
         result.update(_pick(payload, "runDirectory resumable currentStage diagnostics"))
         result["selection"] = _pick(payload.get("selection", {}), "profile fallbackFull fallbackReasons")
         result["checks"] = {
-            key: _pick(row, "status exitCode diagnostics log declaredEvidenceTypes") |
+            key: _pick(row, "status exitCode diagnostics log declaredEvidenceTypes nestedReuse nestedFallback") |
             {"cache": (row.get("cache") or {}).get("status")}
             for key, row in payload.get("checks", {}).items()}
     elif name == "task_complete":

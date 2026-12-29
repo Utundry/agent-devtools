@@ -8,6 +8,10 @@ The managed AGENTS.md block keeps mandatory gates and a map of conditional rules
 
 Use `workflow show --json` to discover the catalog and `context expand instruction:docs` to read the current built-in documentation rule. The instruction namespace resolves only bundled rules, independently of project configuration. A revisionRef pins the SHA-256 of the statement. A stale digest fails and requires review of the current rule. Historical bodies are not archived.
 
+Для чтения нескольких правил используйте `./adt expand instruction:docs instruction:verification --compact`. Повтор одной редакции выдаётся один раз. Весь пакет проверяется до выдачи. Устаревшая закреплённая ссылка или ссылка другого типа блокирует весь пакет. Одиночный запрос без `--seen` сохраняет прежний формат.
+
+После чтения в текущем контексте агент может передать `--seen instruction:docs@SHA256`, подставив точную ссылку из ответа. Совпадающая редакция попадёт в `skipped`, а обновлённая будет показана при запросе по имени. После потери контекста запросите правила заново. Инструмент не выводит факт прочтения из истории вызовов.
+
 ## Routing and revision feedback
 <!-- knowledge: {"id":"D-CUE-ROUTING","kind":"decision","subject":"workflow.instructions.routing","status":"active","anchors":["agent_devtools/instructions.py","agent_devtools/cues.py","agent_devtools/work/knowledge.py"]} -->
 
@@ -67,6 +71,35 @@ For storage, configuration, migration and release tasks, cue scan routes applica
 
 Поле `affectedOutsideDelivery` содержит только кандидатов из доступного отчёта о затронутых знаниях. Поля `affectedStatus`, `affectedOmitted` и `inventoryOmitted` показывают ограничения сравнения. Агент проверяет область, классификацию, формулировку запроса и бюджет до изменения настроек. Сравнение хранится локально в состоянии подсказок задачи, не меняет ранжирование и не подтверждает полноту поиска.
 
+Для записей, которые не прошли отбор по словам, `gapLexicalReasons` сохраняет доступное объяснение из первой выдачи. Пустое поле возможно для старых задач или при отсутствии языкового профиля. Указанная причина касается только лексического отбора. Структурные ссылки могут независимо включить запись в выдачу.
+
+## Диагностика пустой выдачи
+<!-- knowledge: {"id":"D-EMPTY-RETRIEVAL","kind":"decision","subject":"context.retrieval.empty","status":"active","anchors":["agent_devtools/work/knowledge_inventory.py","agent_devtools/work/context_projection.py","tests/test_cli_shortcuts.py"]} -->
+
+При обычном `begin` инструмент ищет незарегистрированные маркеры в корневых README*.md и в docs/. Поиск ограничен первыми 64 кандидатами и 2 МиБ содержимого с учётом исключений проекта и лимита файла. До трёх найденных путей отображаются в `UNREGISTERED_MARKDOWN`. Это подсказка для агента. Проверьте разделы, подключите канонические источники через `knowledgeSources.markdown.include`, затем выполните `knowledge validate`. Примеры маркеров оформляйте как блоки кода. Обнаружение не делает документ источником знаний.
+
+После двух подряд локальных проекций без основных и связанных записей `begin` показывает `EMPTY_RETRIEVAL`. Учитываются последние 32 проекции проекта, включая повторные вызовы в одной задаче. Каталог без подтверждённого совпадения не прерывает серию. Подсказка отражает причину текущей выдачи. История не доказывает, что в прошлых задачах была та же причина.
+
+## Точные ссылки в задаче
+<!-- knowledge: {"id":"D-RETRIEVAL-DIRECT","kind":"decision","subject":"context.retrieval.direct","status":"active","anchors":["agent_devtools/work/context_projection.py","tests/test_adaptive_configuration.py"]} -->
+
+Если известен ID знания, передайте его целиком через `begin --scope ID`. Если нужен документ, укажите в цели полный относительный путь к зарегистрированному Markdown, например `./adt begin "Implement docs/workspace-index.md"`. Совпадение пути учитывается для размеченных разделов документа. Поддерживаются префикс `./` и разделители Windows. Имя файла без каталога не задаёт точной ссылки на вложенный документ. Текст цели не даёт разрешения читать произвольные файлы.
+
+Сохраняются фильтры жизненного цикла, статуса и бюджет. Когда защищённые подсказки не помещаются вместе, инструмент пробует более короткие выдержки, если это позволяет вместить весь набор. Авторские пояснения и исключения не обрезаются. Перед применением требования раскройте его по ссылке. Выдержка не подтверждает полноту условий.
+
+## Контрольные запросы при настройке поиска
+<!-- knowledge: {"id":"D-RETRIEVAL-CONTROLS","kind":"decision","subject":"context.retrieval.controls","status":"active","anchors":["agent_devtools/core/configuration_cli.py","tests/test_adaptive_configuration.py"]} -->
+
+Агент сравнивает текущий и предлагаемый языковые профили до изменения настроек. Повторите `--query` для запросов на разных языках и постороннего примера. Добавьте `--watch ID` для каждого важного правила. Например:
+
+```bash
+./adt config compare --language-profile candidate.json \
+  --query "Update workspace catalog" --query "Обновить каталог дел" \
+  --query "Print invoices" --watch D-SQLIDX-003 --json
+```
+
+Сравнение оставляет настройки и сохранённую выдачу без изменений. Проверьте общие `scope` и `paths`, включая контекст текущей задачи. Для независимого контроля используйте изолированную копию без унаследованной области. Сравнение прерывается при обнаружении смены корпуса, настроек или задачи. Один запрос без `--watch` сохраняет подробный формат. В кратком отчёте `unobserved` означает отсутствие строки в ограниченной диагностике. Проверьте покрытие источников, статус и `omittedRows`. Решение о полезности и применении настроек принимает агент.
+
 ## Адаптивный порядок предметных подсказок
 <!-- knowledge: {"id":"D-CUE-ADAPTIVE","kind":"decision","subject":"workflow.instructions.ranking","status":"active","anchors":["agent_devtools/work/adaptive_ranking.py","agent_devtools/work/domain_cues.py","agent_devtools/work/cli.py","tests/test_contextual_cues.py"]} -->
 
@@ -124,6 +157,27 @@ For storage, configuration, migration and release tasks, cue scan routes applica
 Обычный цикл начинается с `begin` и заканчивается `complete`. Остальные команды применяются по необходимости. Вызов `check` без подкоманды запускает код проекта. Для просмотра плана используйте `check plan`. При завершении DevTools самостоятельно определяет необходимость запуска проверок. Используйте `begin` без цели только для возобновления. В `batch` передайте непустой JSON-массив через стандартный ввод или явно укажите `--from-file`.
 
 В короткой форме `complete` сначала укажите оценку знаний (`updated`, `unchanged`, `pending`), затем приёмки (`accepted`, `pending`, `not-applicable`) и конкретное обоснование одним аргументом. Дополнительные параметры, например `--used-knowledge REF` или `--no-change`, идут после обоснования. Значения не подставляются автоматически. Для цели или обоснования, начинающихся с дефиса, используйте полную форму `--goal=...` или `--review-note=...`.
+
+## Продолжение завершённой задачи
+<!-- knowledge: {"id":"D-CLI-CONTINUE-LAST","kind":"decision","subject":"cli.continuation","status":"active","anchors":["agent_devtools/work/entry.py","agent_devtools/work/state.py","agent_devtools/work/context_recovery.py","tests/test_cli_shortcuts.py"]} -->
+
+Агент определяет связь задач. После подготовки постановки используйте `./adt begin "Implement the reviewed specification" --continue-last`. Без новой цели сохраняется прежняя формулировка. Команда берёт только текущую завершённую задачу проекта. Активную задачу возобновляйте командой `./adt begin`. При отсутствии состояния, с `--replace` или `--handoff` продолжение отклоняется.
+
+Новая задача получает свою идентичность, область работы, ограничения и критерии готовности с учётом явно добавленных значений. Проверьте применимость унаследованных условий. Если они устарели, начните отдельную задачу с нужными условиями. Поле `continuedFrom` содержит точную ссылку для `./adt context rehydrate REF`. В снимке доступны записанные решения и пути изменённых файлов. Проверки, согласование и приёмку выполняют для новой задачи отдельно.
+
+При продолжении и возобновлении этой задачи `recovery.previousTask` показывает историческую цель, до двух последних решений и фрагмент заметки завершения. При отсутствии заметки используется краткий итог. Полный текст доступен через точную ссылку. Если снимок недоступен, проверьте состояние по исходникам. `--no-context` отключает выдачу сводки.
+
+## Регистрация уже устранённой ошибки
+<!-- knowledge: {"id":"D-RECOVERED-TOOL-FAILURE","kind":"constraint","subject":"workflow.failure.recovered","status":"active","anchors":["agent_devtools/work/cli.py","tests/test_cli_shortcuts.py"]} -->
+
+Если до регистрации ошибки уже выполнен успешный повторный запуск через `verify run`, агент может связать результаты одной командой `cognition tool-failure --tool TOOL --error ERROR --importance mandatory --verification-id FAILED_ID --recovered-by latest`. Можно указать точный ID успешного запуска. Проверьте, что запуск действительно устранил причину сбоя. Инструмент проверяет порядок событий, принадлежность к активной задаче и статусы. Связь действий по смыслу подтверждает агент.
+
+Такая запись сохраняет историю, сбрасывает счётчик соответствующей ошибки и не добавляет новый PASS. Для уже зарегистрированных ошибок используйте `verify run --fallback-for`. Действующие блокировки и лимит повторов сохраняются. Ошибки утверждений тестов учитываются как результаты проверки.
+
+## Измерение расходов CLI
+<!-- knowledge: {"id":"D-CLI-METRICS","kind":"decision","subject":"cli.metrics","status":"active","anchors":["agent_devtools/cli.py","tests/test_cli_shortcuts.py"]} -->
+
+В локальном `.agent-work/cli-overhead.jsonl` поля `taskId` и `outputMode` позволяют группировать вызовы по задаче и запрошенному формату. Строки без идентификатора анализируйте отдельно. Для `context expand` учитывайте тип первой ссылки, число запросов до удаления дублей и список выданных редакций встроенных инструкций. Оценка токенов относится к выводу CLI. Она не измеряет потребление модели или полезность ответа.
 
 ## Локальные запускатели adt и adt.cmd
 <!-- knowledge: {"id":"D-CLI-LOCAL-LAUNCHERS","kind":"decision","subject":"cli.launchers","status":"active","anchors":["agent_devtools/bootstrap.py","agent_devtools/cli.py","tests/test_local_launchers.py",".gitignore"]} -->

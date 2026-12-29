@@ -46,6 +46,8 @@ def compare(saved, used, maintenance):
     result.update(status="observed", delivered=len(delivered),
                   deliveryCounts={k: len(v) for k, v in delivery.items()},
                   gapOutcomes={k: saved.get("entryOutcomes", {}).get(k, "unknown") for k in gaps},
+                  gapLexicalReasons={k: saved["entryLexicalReasons"][k] for k in gaps
+                                     if k in saved.get("entryLexicalReasons", {})},
                   possibleGaps=gaps, usedOutsidePrimary=weak, unassessedUse=unassessed,
                   affectedOutsideDelivery=affected,
                   affectedStatus=(maintenance or {}).get("status", "unavailable"),
@@ -67,5 +69,7 @@ def display(review):
     if review["possibleGaps"]:
         print("  Possible gaps ·", ", ".join(f"{k} ({review['gapOutcomes'][k]})" for k in review["possibleGaps"][:4]),
               "· inspect scope, aliases and budget before tuning")
+        for key, reason in list(review.get("gapLexicalReasons", {}).items())[:4]:
+            print(f"    {key}: lexical evidence: {reason}")
     if review["unassessedUse"]:
         print("  Use without matching entry revision ·", ", ".join(review["unassessedUse"][:4]))

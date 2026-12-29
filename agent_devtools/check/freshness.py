@@ -342,6 +342,18 @@ def validated_check_report(root: Path, state: dict[str, Any], *, allow_previous:
                     paths = sorted((changed or set()) | set(state.get("changedFiles", [])))
                     detail = ". Changed paths: " + ", ".join(paths[:5]) if paths else ""
                     raise TaskStateError(f"inputs, environment or execution changed for {suite}" + detail)
+            if "nestedReuse" in row:
+                origin = row["nestedReuse"]
+                parent = origin["parent"]
+                source = report["checks"][parent]
+                receipt = source["nestedEvidence"][suite]
+                if (parent not in covered or suite not in config.commands[parent].nested_suites
+                        or source.get("status") != "pass" or source.get("exitCode") != 0
+                        or source.get("timedOut") or not receipt.get("key")
+                        or receipt["key"] != binding["suites"].get(suite)
+                        or origin != {"parent": parent, **receipt} or result != {"exitCode": 0}):
+                    stale.append(suite + " (nested execution provenance)")
+                    continue
             if "crossTaskReuse" in row:
                 origin = row["crossTaskReuse"]
                 source = _bound_task_report(root, origin["report"], origin["reportSha256"],

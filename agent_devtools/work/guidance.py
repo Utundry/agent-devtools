@@ -169,6 +169,8 @@ def _observe(root: Path, *, stage: str, task: dict, git: dict | None = None,
         if include_knowledge and projection and 'knowledge' in projection:
             outcomes = (projection.get('retrievalDiagnostics') or {}).get('candidateOutcomes', [])
             saved['entryOutcomes'] = {row['id']: row['outcome'] for row in outcomes}
+            saved['entryLexicalReasons'] = {row['id']: row['lexicalReason'] for row in outcomes
+                                             if row.get('lexicalReason') and row['outcome'] == 'not-admitted'}
             saved['entryDelivery'] = {key: [row['id'] for row in projection.get(key, [])]
                                       for key in ('knowledge', 'possiblyRelated', 'entryCatalogue')}
         if include_knowledge:

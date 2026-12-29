@@ -644,6 +644,8 @@ def record_research_bundle(root: Path, *, checks: dict[str, str], evidence: Iter
 
 
 def _suite_execution(row: dict) -> str:
+    if row.get("nestedReuse"):
+        return "nested"
     if row.get("taskReuse"):
         return "task-reuse"
     if row.get("crossTaskReuse"):

@@ -269,6 +269,98 @@ class RoutineCompletionTests(unittest.TestCase):
             self.assertEqual(0, command_run(self.root, args))
         return json.loads(stream.getvalue())
 
+    def configure_nested(self, mode="normal"):
+        path = self.root / "agent-tools.json"
+        config = json.loads(path.read_text())
+        parent, child = (config["check"]["commands"][key] for key in ("src", "docs"))
+        child["cache"] = False
+        code = """
+import os, subprocess, sys
+from pathlib import Path
+mode = sys.argv[1]
+argv = [sys.executable, "-c", sys.argv[2], "docs"]
+helper = os.environ.get("ADT_NESTED_RUNNER")
+command = [sys.executable, helper, "docs", *argv] if helper else argv
+if mode == "env":
+    os.environ["NESTED_VARIANT"] = "installed"
+if mode == "args":
+    command.append("extra")
+if mode == "cwd":
+    import shutil
+    shutil.copytree("docs", "src/docs")
+if mode == "fail":
+    command = [sys.executable, helper, "docs", sys.executable, "-c", "exit(1)"]
+if mode != "missing":
+    for _ in range(2 if mode == "repeat" else 1):
+        subprocess.run(command, cwd="src" if mode == "cwd" else ".", check=mode != "fail")
+if mode == "stale":
+    folder = Path(os.environ["ADT_NESTED_REQUEST"]).parent
+    receipt = next(folder.glob("child-*"))
+    import json
+    receipt.write_text(json.dumps({**json.loads(receipt.read_text()), "invocation": "old"}))
+if mode == "change":
+    Path("docs/item.txt").write_text("new input")
+"""
+        parent.update(cache=False, nestedSuites=["docs"], argv=["{python}", "-c", code, mode, child["argv"][2]])
+        path.write_text(json.dumps(config))
+        self.commit()
+
+    def test_nested_physical_pass_and_completion(self):
+        self.configure_nested()
+        report = self.baseline()
+        child = report["checks"]["docs"]
+        self.assertIn("nestedReuse", child, child)
+        self.assertEqual("src", child["nestedReuse"]["parent"])
+        self.assertEqual(report["verificationBinding"]["suites"]["docs"], child["nestedReuse"]["key"])
+        self.assertEqual(1, self.calls("docs"))
+        self.assertEqual("reused", complete_work(self.root)["verificationAction"])
+        self.assertEqual(1, self.calls("docs"))
+
+    def test_nested_does_not_count_twice_or_survive_changed_inputs(self):
+        self.configure_nested()
+        result = complete_work(self.root)
+        decision = result["task"]["completionVerification"]
+        self.assertEqual(["src"], decision["executedSuites"])
+        self.assertEqual("src", decision["nestedSuiteSources"]["docs"]["parent"])
+        (self.root / "docs/item.txt").write_text("FAIL")
+        with self.assertRaises(TaskStateError):
+            complete_work(self.root)
+        self.assertGreater(self.calls("docs"), 1)
+
+    def test_nested_config_requires_independent_leaf(self):
+        from agent_devtools.check.config import load_check_config, CheckConfigError
+        self.configure_nested()
+        path = self.root / "agent-tools.json"
+        original = path.read_text()
+        for change in ({"nestedSuites": ["src"]}, {"cache": True}, {"inputs": []},
+                       {"cacheEnv": []}, {"reuseWithinTask": True}, {"resultAdapter": "unittest"}):
+            with self.subTest(change=change):
+                config = json.loads(original)
+                config["check"]["commands"]["docs"].update(change)
+                path.write_text(json.dumps(config))
+                with self.assertRaises(CheckConfigError):
+                    load_check_config(self.root)
+
+    def test_nested_no_cache(self):
+        self.configure_nested()
+        result = complete_work(self.root, no_cache=True)
+        self.assertNotIn("nestedReuse", result["latestVerification"]["checks"]["docs"])
+        self.assertEqual(2, self.calls("docs"))
+
+    def test_nested_fallbacks(self):
+        for mode, reason, calls in (("env", "execution-mismatch", 2), ("args", "execution-mismatch", 2),
+                                    ("missing", "missing", 1), ("repeat", "ambiguous", 3),
+                                    ("stale", "invalid", 2),
+                                    ("fail", "child-failed", 1), ("change", "inputs-mismatch", 2),
+                                    ("cwd", "execution-mismatch", 1)):
+            with self.subTest(mode=mode):
+                self.configure_nested(mode)
+                before = self.calls("docs")
+                child = self.baseline()["checks"]["docs"]
+                self.assertEqual(reason, child["nestedFallback"]["reason"])
+                self.assertNotIn("nestedReuse", child)
+                self.assertEqual(calls, self.calls("docs") - before)
+
     def test_complete_and_repeated_complete_reuse_pass_without_a_run_or_index(self):
         original = self.baseline()
         first = complete_work(self.root)

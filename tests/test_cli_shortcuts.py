@@ -31,6 +31,122 @@ class RoutineShortcuts(unittest.TestCase):
         self.assertEqual(code, proc.returncode, proc.stderr + proc.stdout[:300])
         return proc.stdout + proc.stderr if code else proc.stdout
 
+    def metrics(self):
+        path = self.root / ".agent-work" / "cli-overhead.jsonl"
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+    def test_instruction_batch_and_explicit_revisions(self):
+        docs = "instruction:docs"
+        one = json.loads(self.cli("expand", docs, "--json"))
+        ref = one["reference"]
+        batch = json.loads(self.cli("expand", docs, ref, "instruction:completion", "--json"))
+        self.assertEqual([one, batch["items"][1]], batch["items"])
+        self.assertEqual("instruction:completion", batch["items"][1]["record"]["id"])
+        current = json.loads(self.cli("expand", docs, "--seen", ref, "--compact"))
+        self.assertEqual({"items": [], "skipped": [ref]}, current)
+        stale = docs + "@" + "0" * 64
+        renewed = json.loads(self.cli("expand", docs, "--seen", stale, "--compact"))
+        self.assertEqual(one["record"]["statement"], renewed["items"][0]["statement"])
+        self.assertEqual(ref, renewed["items"][0]["reference"])
+        self.assertIn("revision unavailable", self.cli("expand", docs, stale, code=2))
+        self.assertIn("require local", self.cli("expand", docs, "knowledge:private-id", code=2))
+        self.assertIn("--seen requires", self.cli("expand", docs, "--seen", docs, code=2))
+        rows = self.metrics()
+        self.assertEqual(3, rows[1]["requestedCount"])
+        self.assertEqual(2, len(rows[1]["instructionRevisions"]))
+        self.assertEqual([], rows[2]["instructionRevisions"])
+        self.assertEqual("compact", rows[2]["outputMode"])
+        self.assertNotIn("private-id", json.dumps(rows))
+        self.assertNotIn("instructionRevisions", rows[4])
+
+    def test_continue_last_keeps_boundary_and_resumes(self):
+        self.cli("begin", "--continue-last", code=2)
+        old = json.loads(self.cli("begin", "Private planning goal", "--scope", "api",
+                                  "--constraint", "Keep API", "--done", "Validate output", "--compact"))["task"]
+        self.cli("begin", "--continue-last", "--replace", code=2)
+        self.cli("begin", "--continue-last", code=2)
+        self.assertEqual(old["taskId"], json.loads(self.cli("begin", "--compact"))["task"]["taskId"])
+        self.cli("complete", "unchanged", "not-applicable", "Review only", "--no-change")
+        new = json.loads(self.cli("begin", "Implement", "--continue-last", "--scope", "api",
+                                  "--scope", "tests", "--alignment-pending", "--json"))["entry"]["task"]
+        self.assertNotEqual(old["taskId"], new["taskId"])
+        self.assertEqual("Implement", new["goal"])
+        self.assertEqual(["api", "tests"], new["scope"])
+        self.assertEqual(["Keep API"], new["constraints"])
+        self.assertEqual(["Validate output"], new["definitionOfDone"])
+        self.assertEqual("pending", new["taskAlignment"]["status"])
+        self.assertFalse(new["verification"])
+        self.assertNotIn("completionVerification", new)
+        self.assertNotIn("completionReview", new)
+        reference = new["continuedFrom"]
+        self.assertTrue(reference.startswith("task:" + old["taskId"] + "@"))
+        resumed = self.cli("begin")
+        self.assertIn(reference, resumed)
+        self.assertIn("Previous review (recheck): Review only", resumed)
+        self.assertIn("Private planning goal", self.cli("context", "rehydrate", reference))
+        rows = self.metrics()
+        self.assertEqual(old["taskId"], rows[-4]["taskId"])
+        self.assertEqual(new["taskId"], rows[-3]["taskId"])
+        self.assertNotIn("Private planning goal", json.dumps(rows))
+
+    def test_continue_last_default_goal(self):
+        self.cli("begin", "Inspect fixtures")
+        self.cli("complete", "unchanged", "not-applicable", "Inspection", "--no-change")
+        payload = json.loads(self.cli("begin", "--continue-last", "--compact"))
+        self.assertEqual("Inspection", payload["recovery"]["previousTask"]["reviewNote"])
+        self.assertEqual("historical", payload["recovery"]["previousTask"]["status"])
+        task = payload["task"]
+        self.assertEqual("Inspect fixtures", task["goal"])
+        self.assertIn("continuedFrom", task)
+
+    def test_unregistered_sources_are_advisory_and_empty_streak_resets(self):
+        marker = '# Rule\n<!-- knowledge: {"id":"D-SHEET","kind":"decision","subject":"production/sheets","status":"active"} -->\n\nRetain isolated rectangles.'
+        (self.root / "README.md").write_text(marker)
+        docs = self.root / "docs"
+        docs.mkdir()
+        (docs / "example.md").write_text("```md\n" + marker + "\n```")
+        (docs / "secret.md").write_text(marker)
+        config = {"version": 1, "context": {"exclude": ["docs/secret.md"]}}
+        path = self.root / "agent-tools.json"
+        path.write_text(json.dumps(config))
+        first = json.loads(self.cli("begin", "Review D-SHEET", "--json"))["contextProjection"]
+        self.assertEqual(["README.md"], first["knowledgeCoverage"]["unregisteredMarkdown"])
+        self.assertFalse(first["knowledge"])
+        self.assertEqual(1, first["efficiency"]["emptyProjectionStreak"])
+        second = self.cli("begin")
+        self.assertIn("EMPTY_RETRIEVAL: 2", second)
+        self.assertIn("knowledgeSources.markdown.include", second)
+        config["knowledgeSources"] = {"markdown": {"include": ["README.md"]}}
+        path.write_text(json.dumps(config))
+        third = json.loads(self.cli("begin", "--json"))["contextProjection"]
+        self.assertEqual(["D-SHEET"], [item["id"] for item in third["knowledge"]])
+        self.assertEqual(0, third["efficiency"]["emptyProjectionStreak"])
+        self.assertNotIn("unregisteredMarkdown", third["knowledgeCoverage"])
+
+    def test_already_recovered_verification_requires_order_and_task(self):
+        from agent_devtools.work.verification import run_verification_command
+        def verify(code):
+            return run_verification_command(self.root, command=[sys.executable, "-c", f"exit({code})"])["id"]
+
+        self.cli("begin", "Review previous operation")
+        prior = verify(0)
+        failed = verify(1)
+        args = ["cognition", "tool-failure", "--tool", "fixture", "--error", "missing dependency",
+                "--importance", "mandatory", "--verification-id", failed, "--recovered-by"]
+        self.assertIn("later successful", self.cli(*args, prior, code=2))
+        self.assertIn("successful verify run", self.cli(*args, "latest", code=2))
+        passed = verify(0)
+        linked = json.loads(self.cli(*args, "latest", "--json"))
+        self.assertEqual(passed, linked["recoveredBy"])
+        self.assertEqual("recovered", linked["recommendedAction"])
+        self.assertFalse(linked["blocking"])
+        self.assertFalse(linked["retryAllowed"])
+        self.assertIn("already linked", self.cli(*args, passed, code=2))
+        new = json.loads(self.cli(*args[:-3], "--json"))
+        self.assertEqual(1, new["attempts"])
+        self.cli("begin", "Independent work", "--replace")
+        self.assertIn("current task", self.cli(*args, "latest", code=2))
+
     def test_shared_prefix_translation(self):
         for short, full in [('begin "quoted goal" --scope api', 'begin --goal "quoted goal" --scope api'),
                             ('expand D-1', 'context expand D-1'), ('cue --scenarios', 'cue scan --scenarios'),

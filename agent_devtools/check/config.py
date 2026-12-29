@@ -102,6 +102,7 @@ class SuiteCommand:
     reuse_within_task: bool = False
     reuse_across_tasks_seconds: int = 0
     evidence_types: tuple[str, ...] = ()
+    nested_suites: tuple[str, ...] = ()
 
 
 
@@ -386,6 +387,7 @@ def load_check_config(root: Path, config_path: Path | None = None) -> CheckConfi
             raise CheckConfigError(f"Unknown evidence type in check.commands.{suite}.evidenceTypes")
         commands[suite] = SuiteCommand(
             evidence_types=evidence_types,
+            nested_suites=_string_list(item.get("nestedSuites", []), f"check.commands.{suite}.nestedSuites"),
             suite=suite,
             argv=argv,
             inputs=inputs,
@@ -404,6 +406,23 @@ def load_check_config(root: Path, config_path: Path | None = None) -> CheckConfi
             reuse_within_task=reuse_within_task,
             reuse_across_tasks_seconds=ttl,
         )
+
+    owners = set()
+    for parent in commands.values():
+        for name in parent.nested_suites:
+            child = commands.get(name)
+            if child is None or child is parent or child.nested_suites or name in owners:
+                raise CheckConfigError(f"nestedSuites requires a unique configured leaf suite: {name}")
+            owners.add(name)
+            for spec in (parent, child):
+                if (spec.cache or spec.reuse_within_task or spec.reuse_across_tasks_seconds
+                        or not spec.inputs or spec.file_set or spec.chunks):
+                    raise CheckConfigError(f"nestedSuites requires cache:false, declared inputs, no other reuse "
+                                           f"and plain commands: {spec.suite}")
+            if (child.adapter.kind != "exit-code" or child.outputs.required or child.outputs.capture
+                    or child.idle_timeout_seconds or child.cache_env is not None or not child.tool):
+                raise CheckConfigError(f"nestedSuites child {name} requires tool, full environment, exit-code "
+                                       "and no outputs or idle timeout")
 
     raw_certification = check.get("certification", {})
     if not isinstance(raw_certification, dict):

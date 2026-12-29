@@ -54,6 +54,7 @@ def enter_work(
     no_material_gaps: bool = False,
     alignment_pending: bool = False,
     replace: bool = False,
+    continue_last: bool = False,
     handoff: Path | None = None,
     force: bool = False,
     budget: int = 1400,
@@ -71,6 +72,8 @@ def enter_work(
     done = _values(definition_of_done)
     next_clean = str(next_action or "").strip()
 
+    if continue_last and (replace or handoff is not None):
+        raise WorkEntryError("--continue-last cannot be combined with --replace or --handoff")
     if handoff is not None:
         if clean_goal or scopes or constraints_clean or done or next_clean or replace:
             raise WorkEntryError(
@@ -122,6 +125,13 @@ def enter_work(
         raise WorkEntryError("--force is only valid with --handoff")
 
     state = load_task_state(root)
+    if continue_last:
+        if not state or state.get("status") != "completed":
+            raise WorkEntryError("--continue-last requires a completed current task; use begin to resume active work")
+        clean_goal = clean_goal or state["goal"]
+        scopes = list(dict.fromkeys([*state["scope"], *scopes]))
+        constraints_clean = list(dict.fromkeys([*state["constraints"], *constraints_clean]))
+        done = list(dict.fromkeys([*state["definitionOfDone"], *done]))
     if state is not None and state.get("status") == "active" and not replace:
         if clean_goal and clean_goal != str(state.get("goal") or ""):
             raise WorkEntryError(
@@ -168,6 +178,7 @@ def enter_work(
         definition_of_done=done,
         next_step=next_clean,
         replace=bool(state is not None or replace),
+        continuation=state if continue_last else None,
     )
     state = _fast_align_if_requested(
         root,

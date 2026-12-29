@@ -43,6 +43,7 @@ _METRIC_DEPTH = 0
 class _CountingStdout:
     def __init__(self, target) -> None:
         self._target = target
+        self.parsed = None
         self.bytes_written = 0
         self.characters_written = 0
 
@@ -73,6 +74,30 @@ def _metric_command(raw_argv: list[str]) -> str:
     return first
 
 
+def _metric_details(root: Path, args: argparse.Namespace | None) -> dict:
+    from .work.state import load_task_state, TaskStateError
+    from uuid import UUID
+
+    if args is None:
+        return {}
+    mode = getattr(args, "json_output", False)
+    details = {"outputMode": "compact" if mode == "compact" else "json" if mode else "text"}
+    try:
+        state = load_task_state(root)
+        if state and (state["status"] == "active" or
+                      (args.command == "work" and getattr(args, "work_command", "") == "complete")):
+            details["taskId"] = str(UUID(str(state.get("taskId"))))
+    except (ValueError, TaskStateError, TypeError, KeyError):
+        pass
+    if getattr(args, "operation", None) == "context_expand":
+        details["referenceKind"] = ("instruction" if args.reference.startswith("instruction:")
+                                    else "project" if args.reference.startswith("project:") else "knowledge")
+        details["requestedCount"] = 1 + len(args.additional)
+        if hasattr(args, "delivered_revisions"):
+            details["instructionRevisions"] = args.delivered_revisions
+    return details
+
+
 def _record_cli_metric(
     root: Path,
     *,
@@ -83,6 +108,7 @@ def _record_cli_metric(
     stdout_characters: int | None = None,
     stderr_bytes: int | None = None,
     stderr_characters: int | None = None,
+    parsed: argparse.Namespace | None = None,
 ) -> None:
     try:
         path = default_work_root(root) / "cli-overhead.jsonl"
@@ -104,6 +130,7 @@ def _record_cli_metric(
             "actualModelTokens": None,
             "exitCode": int(exit_code),
             "recordedAtUnixNs": time.time_ns(),
+            **_metric_details(root, parsed),
         }
         with path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
@@ -346,6 +373,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
                   "for multiple typed events use agent cognition batch --stdin (JSON array).",
                   file=sys.stderr)
         raise
+    if isinstance(sys.stdout, _CountingStdout):
+        sys.stdout.parsed = args
     return dispatch(args, raw_argv, cli_parser)
 
 
@@ -683,7 +712,8 @@ def main(argv: list[str] | None = None) -> int:
         if root is not None:
             _record_cli_metric(
                 root,
-                command=_metric_command(raw_argv),
+                command=_metric_command(raw_argv) if counted.parsed else "unparsed",
+                parsed=counted.parsed,
                 duration_ms=(time.perf_counter() - started) * 1000.0,
                 stdout_bytes=counted.bytes_written,
                 exit_code=exit_code,

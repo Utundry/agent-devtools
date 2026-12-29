@@ -161,7 +161,7 @@ class ContextualCues(unittest.TestCase):
 
     def test_retrieval_review_at_completion(self):
         (self.root / "agent-tools.json").write_text(json.dumps({
-            "version": 1, "knowledgeSources": {"markdown": {"include": ["rules.md"]}}}))
+            "version": 1, "languageProfile": {"primary": "en", "languages": ["en"]}, "knowledgeSources": {"markdown": {"include": ["rules.md"]}}}))
         meta = {"id": "D-HIDDEN", "kind": "decision", "status": "active", "subject": "project.money.ledger"}
         (self.root / "rules.md").write_text("# Ledger\n<!-- knowledge: " + json.dumps(meta) +
                                             " -->\n\nRetain ledger offsets.\n\n# Button\n<!-- knowledge: " +
@@ -176,6 +176,8 @@ class ContextualCues(unittest.TestCase):
         report = self.cli(*complete)["retrievalReview"]
         self.assertEqual(1, report["explicitlyUsed"])
         self.assertEqual(["D-HIDDEN"], report["possibleGaps"], report)
+        self.assertEqual("not-admitted", report["gapOutcomes"]["D-HIDDEN"])
+        self.assertTrue(report["gapLexicalReasons"]["D-HIDDEN"])
         self.assertEqual(report, self.cli("work", "report")["retrievalReview"])
         self.cli("begin", "--goal", "Inspect ledger offsets")
         self.assertFalse(self.cli(*complete)["retrievalReview"]["possibleGaps"])

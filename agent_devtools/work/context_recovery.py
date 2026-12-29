@@ -107,3 +107,29 @@ def classify_pending(root: Path, task: dict, pending: list[dict]) -> dict:
     selected.sort(key=lambda r: (r['relation'] != 'direct', r['reference']))
     return {'counts': counts, 'notEvaluated': max(0, len(pending)-512), 'related': selected[:3],
             'relatedOmitted': max(0, len(selected)-3), 'basis': 'declared-scope-only-not-disposition'}
+
+
+def continuation_brief(root: Path, reference: str) -> dict[str, Any]:
+    """Bounded historical excerpts only. Never copy verification or acceptance state."""
+    from .task_history import read_archived_task, TaskHistoryError
+
+    result = {"reference": reference, "status": "unavailable"}
+    try:
+        kind, ids, digest = parse_reference(reference)
+        if kind != "task" or not digest:
+            return result
+        previous = read_archived_task(root, ids[0], digest)
+    except (ValueError, TaskHistoryError):
+        return result
+    if not previous or previous["status"] != "completed":
+        return result
+
+    def excerpt(value, limit):
+        text = " ".join(str(value or "").split())
+        return text if len(text) <= limit else text[:limit - 1] + "…"
+
+    review = previous.get("completionReview")
+    note = review.get("reviewNote") if isinstance(review, dict) else None
+    return {**result, "status": "historical", "goal": excerpt(previous["goal"], 180),
+            "reviewNote": excerpt(note or previous.get("summary"), 480),
+            "decisions": [excerpt(item, 160) for item in previous["decisions"][-2:]]}

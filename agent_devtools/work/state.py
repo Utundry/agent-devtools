@@ -88,6 +88,14 @@ def validate_task_state(payload: Any) -> dict[str, Any]:
         raise TaskStateError("task state goal is empty")
     clean = dict(payload)
     clean["goal"] = goal
+    if "continuedFrom" in clean:
+        from .context_units import parse_reference
+        try:
+            kind, ids, digest = parse_reference(clean["continuedFrom"])
+        except ValueError as exc:
+            raise TaskStateError("invalid continuation source") from exc
+        if kind != "task" or not digest or ids[0] == clean.get("taskId"):
+            raise TaskStateError("expected an exact previous task reference")
     for key in ("scope", "constraints", "definitionOfDone", "decisions", "findings", "assumptions", "requirements", "openQuestions", "evidence", "blockers", "changedFiles", "verification"):
         value = clean.get(key, [])
         if not isinstance(value, list):
@@ -263,17 +271,20 @@ def load_task_state(root: Path) -> dict[str, Any] | None:
     return validate_task_state(payload)
 
 
-def _preserve_outgoing_task(root: Path, *, reason: str) -> None:
+def _preserve_outgoing_task(root: Path, *, reason: str, expected: dict | None = None) -> str:
     from .task_history import TaskHistoryError, archive_task
     state = load_task_state(root)
     if state is None:
         raise TaskStateError("cannot preserve outgoing task: task file is not readable")
     try:
-        archive_task(root, state, reason=reason)
+        if expected is not None and state != expected:
+            raise TaskStateError("continuation source changed before archival")
+        reference = archive_task(root, state, reason=reason)
     except TaskHistoryError as exc:
         raise TaskStateError(f"{exc}; current task retained; repair the journal before retrying") from exc
     if load_task_state(root) != state:
         raise TaskStateError("current task changed during archival; retry the boundary operation")
+    return reference
 
 
 def start_task(
@@ -285,6 +296,7 @@ def start_task(
     definition_of_done: Iterable[str] = (),
     next_step: str = "",
     replace: bool = False,
+    continuation: dict | None = None,
 ) -> dict[str, Any]:
     path = task_state_path(root)
     if path.exists() and not replace:
@@ -298,8 +310,10 @@ def start_task(
     state["constraints"] = _strings(constraints)
     state["definitionOfDone"] = _strings(definition_of_done)
     state["nextStep"] = next_step.strip()
-    if path.exists():
-        _preserve_outgoing_task(root, reason="replace")
+    if path.exists() or continuation is not None:
+        reference = _preserve_outgoing_task(root, reason="replace", expected=continuation)
+        if continuation is not None:
+            state["continuedFrom"] = reference
     atomic_json_write(path, state)
     return state
 

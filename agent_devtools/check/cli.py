@@ -202,6 +202,10 @@ def command_run(root: Path, args: argparse.Namespace) -> int:
             item = (report.get("checks") or {}).get(suite) or {}
             cache = ((item.get("cache") or {}).get("status"))
             suffix = " · reuse=task PASS" if item.get("taskReuse") else f" · cache={cache}" if cache else ""
+            if item.get("nestedReuse"):
+                suffix = " · nested PASS in " + item["nestedReuse"]["parent"]
+            if item.get("nestedFallback"):
+                suffix += " · nested fallback: " + item["nestedFallback"]["reason"]
             if item.get("crossTaskReuse"):
                 suffix = " · reuse=previous task PASS"
             if item.get("taskReuseDiagnostic", {}).get("reason") == "cross-task-policy-disabled-same-key":

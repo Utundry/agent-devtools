@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import argparse
+import contextlib
+import io
 import hashlib
 import json
 from pathlib import Path
@@ -12,7 +15,7 @@ import test_relevance_applicability as fixtures
 from agent_devtools.core.best_practices import PRACTICES, review, remember_review
 from agent_devtools.core.configuration import (ConfigurationError, pin, read_config,
     require_locks, lock_status, preserve_for_replacement)
-from agent_devtools.core.configuration_cli import compare_profiles
+from agent_devtools.core.configuration_cli import compare_profiles, compare_queries, configure, main
 from agent_devtools.check.config import load_check_config, CheckConfigError
 from agent_devtools.profiles import set_profile, ProfileError
 from agent_devtools.work.guidance import observe
@@ -132,6 +135,61 @@ class AdaptiveConfigurationTests(unittest.TestCase):
         with self.assertRaises(BootstrapError):
             set_workspace_profile(self.root, 'research')
         self.assertEqual('general', read_config(self.root)['work']['profile'])
+
+    def test_scoped_id_uses_active_exact_identity(self):
+        self.config["languageProfile"] = PROFILE
+        self.write_config()
+        self.record("D-INDEX", "catalog", "Retain the source documents.", source=False)
+        self.record("D-INDEX-OTHER", "policy", "Only approved credentials.", source=False)
+        self.record("D-RETIRED", "legacy", "Historical decision.", lifecycle="superseded", source=False)
+        result = prepare_context(self.root, task="Build fixtures", scope=["D-INDEX", "D-RETIRED"], preview=True)
+        self.assertEqual(["D-INDEX"], [r["id"] for r in result["knowledge"]])
+        self.assertIn("reference:explicit-id", result["knowledge"][0]["reason"])
+
+    def test_registered_source_and_control_set(self):
+        self.config.update(languageProfile=PROFILE, knowledgeSources={"markdown": {"include": ["docs/*.md"]}})
+        self.write_config()
+        path = self.root / "docs" / "workspace-index.md"
+        path.parent.mkdir()
+        def section(i):
+            meta = dict(id=f"D-ITEM-{i}", kind="constraint", status="active", subject=f"project.storage.rule{i}")
+            return f"# Rule {i}\n<!-- knowledge: {json.dumps(meta)} -->\n\n" + "Retain canonical data. " * 60 + "\n"
+        path.write_text("".join(section(i) for i in range(7)), encoding="utf-8")
+        profile = self.root / "profile.json"
+        profile.write_text(json.dumps(PROFILE))
+        parser = argparse.ArgumentParser()
+        configure(parser)
+        args = parser.parse_args(["compare", "--language-profile", str(profile), "--json",
+                                  "--query", "Implement first stage of docs/workspace-index.md",
+                                  "--query", "Реализовать этап `./docs/workspace-index.md`.",
+                                  "--query", "Print invoices", "--watch", "D-ITEM-3", "--watch", "D-UNKNOWN"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(0, main(self.root, args))
+        results = json.loads(out.getvalue())["queries"]
+        self.assertEqual(3, len(results))
+        for result in results[:2]:
+            self.assertEqual(result["before"], result["after"])
+            self.assertEqual(7, len(result["before"]["primary"]))
+            self.assertLessEqual(result["before"]["estimatedTokens"], 1400)
+            watched = result["before"]["watched"]
+            self.assertEqual("delivered-primary", watched["D-ITEM-3"]["outcome"])
+            self.assertIn("path:markdown-source+30", watched["D-ITEM-3"]["directReferences"])
+            self.assertEqual("unobserved", watched["D-UNKNOWN"]["outcome"])
+        self.assertEqual([], results[-1]["after"]["primary"])
+        self.assertEqual("not-admitted", results[-1]["after"]["watched"]["D-ITEM-3"]["outcome"])
+        for query in ("other/docs/workspace-index.md", "docs/workspace-index.md.bak", "workspace-index.md"):
+            self.assertFalse(prepare_context(self.root, task=query, preview=True)["knowledge"])
+        self.assertFalse((self.root / ".agent-work" / "last-context-projection.json").exists())
+
+    def test_comparison_rejects_corpus_changes_between_queries(self):
+        def changed(*args, **kwargs):
+            result = compare_profiles(*args, **kwargs)
+            self.record("D-EXTRA", "catalog", "Extra policy.", source=False)
+            return result
+        with patch("agent_devtools.core.configuration_cli.compare_profiles", side_effect=changed):
+            with self.assertRaisesRegex(ConfigurationError, "changed across queries"):
+                compare_queries(self.root, PROFILE, queries=["first", "second"], watch=[])
 
     def test_comparison_does_not_write_configuration_or_managed_projection(self):
         self.task('сохранения галерей', scope=())

@@ -21,7 +21,9 @@ def configure(parser: argparse.ArgumentParser) -> None:
     mode = compare.add_mutually_exclusive_group(required=True)
     mode.add_argument("--language-profile", type=Path, help="JSON file containing the languageProfile object")
     mode.add_argument("--legacy", action="store_true", help="compare with languageProfile absent")
-    compare.add_argument("--query", help="explicit query; default is current task goal")
+    compare.add_argument("--query", action="append", help="repeat for a control set; defaults to current task goal")
+    compare.add_argument("--watch", action="append", default=[], metavar="ID",
+                         help="track an expected knowledge ID in a concise comparison; repeat as needed")
     compare.add_argument("--stage", default="planning")
     compare.add_argument("--scope", action="append", default=[])
     compare.add_argument("--path", action="append", default=[])
@@ -95,6 +97,44 @@ def compare_profiles(root: Path, candidate: dict | None, *, query: str | None = 
             "limitation": "Same observed corpus/settings; agent must assess actual requirements, constraints and noise. No semantic optimum inferred."}
 
 
+def _summary(projection: dict, watch: list[str]) -> dict:
+    facts = projection["retrievalDiagnostics"]
+    outcomes = {r["id"]: r for r in facts["candidateOutcomes"]}
+    return {"primary": [r["id"] for r in projection["knowledge"]],
+            "related": [r["id"] for r in projection["possiblyRelated"]],
+            "estimatedTokens": projection["estimatedTokens"],
+            "relatedEstimatedTokens": projection["relatedEstimatedTokens"],
+            "diagnostics": projection.get("knowledgeDiagnostics", []),
+            "watched": {key: outcomes.get(key, {"outcome": "unobserved"}) for key in watch},
+            "omittedRows": facts["candidateOutcomesOmitted"]}
+
+
+def compare_queries(root: Path, candidate: dict | None, *, queries, watch, **kwargs) -> dict:
+    """Compare controlled prompts without persisting the prompts or inferring relevance."""
+    from agent_devtools.work.state import load_task_state
+    if len(queries) > 32 or len(watch) > 64:
+        raise ConfigurationError("use at most 32 queries and 64 watched IDs")
+
+    def inputs():
+        config = read_config(root)
+        return config, _policy_identity(root, config), load_task_state(root)
+
+    initial = inputs()
+    results = []
+    common = None
+    for query in queries or [None]:
+        report = compare_profiles(root, candidate, query=query, **kwargs)
+        metadata = {k: report[k] for k in (
+            "comparisonCorpusFingerprint", "stage", "scope", "paths", "budget", "candidateLockConflicts",
+            "adoption", "writesProjectConfiguration", "publishesProjection", "limitation")}
+        if (common is not None and common != metadata) or inputs() != initial:
+            raise ConfigurationError("comparison inputs changed across queries; retry with stable inputs")
+        common = metadata
+        results.append({"query": report["query"], "added": report["added"], "removed": report["removed"],
+                        "before": _summary(report["before"], watch), "after": _summary(report["after"], watch)})
+    return {"format": "agent-devtools-query-comparison", "formatVersion": 1, **common, "queries": results}
+
+
 def main(root: Path, args: argparse.Namespace) -> int:
     from agent_devtools.work.context_projection import ContextProjectionError
     try:
@@ -104,8 +144,12 @@ def main(root: Path, args: argparse.Namespace) -> int:
             candidate = None if args.legacy else json.loads(args.language_profile.read_text(encoding="utf-8"))
             if not args.legacy and not isinstance(candidate, dict):
                 raise ConfigurationError("candidate languageProfile must be an object; use --legacy to compare absence")
-            payload = compare_profiles(root, candidate, query=args.query, stage=args.stage, scope=args.scope,
-                                       paths=args.path, budget=args.budget)
+            options = dict(stage=args.stage, scope=args.scope, paths=args.path, budget=args.budget)
+            queries = args.query or []
+            if args.watch or len(queries) > 1:
+                payload = compare_queries(root, candidate, queries=queries, watch=args.watch, **options)
+            else:
+                payload = compare_profiles(root, candidate, query=queries[0] if queries else None, **options)
         elif args.config_command == "lock":
             payload = pin(root, file=args.file, pointer=args.pointer, authority=args.authority,
                           reason=args.reason, user_approved=args.user_approved)
@@ -138,6 +182,23 @@ def main(root: Path, args: argparse.Namespace) -> int:
                 print(f"    observation: {row['observationFingerprint']}")
         for row in payload["locks"]:
             print(f"  {row['status']}: {row['file']}#{row['pointer']} ({row['authority']}) · {row['reason']}")
+    elif payload.get("format") == "agent-devtools-query-comparison":
+        for row in payload["queries"]:
+            print(row["query"])
+            for side in ("before", "after"):
+                summary = row[side]
+                print(f"  {side}: primary={len(summary['primary'])} related={len(summary['related'])} "
+                      f"tokens={summary['estimatedTokens']}+{summary['relatedEstimatedTokens']}")
+                for key, outcome in summary["watched"].items():
+                    print(f"    {key}: {outcome['outcome']}", *outcome.get("directReferences", []),
+                          outcome.get("lexicalReason", ""))
+                for note in summary["diagnostics"]:
+                    print("    " + note)
+            print("  added:", ", ".join(row["added"]) or "none")
+            print("  removed:", ", ".join(row["removed"]) or "none")
+        for lock in payload["candidateLockConflicts"]:
+            print(f"  candidate conflicts with lock: {lock['file']}#{lock['pointer']}")
+        print(payload["limitation"])
     elif args.config_command == "compare":
         print("Configuration comparison (preview only; review content before adoption)")
         from agent_devtools.work.agent_context_view import render_item

@@ -564,6 +564,8 @@ def configure_cognition_parser(parser: argparse.ArgumentParser) -> None:
     tool_failure.add_argument("--importance", choices=("optional", "mandatory"), required=True)
     tool_failure.add_argument("--kind", choices=("infrastructure", "precondition", "environment", "tool", "unknown"), default="unknown", help="failure classification retained in provenance")
     tool_failure.add_argument("--verification-id", default="", metavar="RECORD|latest", help="optional failed verification record to bind to this failure")
+    tool_failure.add_argument("--recovered-by", metavar="RECORD|latest",
+                              help="link an already successful verify run after the failed --verification-id")
     tool_failure.add_argument("--attempts", type=int, default=None, help="deprecated compatibility input; ignored because equivalent attempts are derived from recorded failure events")
     tool_failure.add_argument("--fallback", default="", help="available alternative path, if any")
     tool_failure.add_argument("--json", action="store_true", dest="json_output")
@@ -798,7 +800,7 @@ def _equivalent_failure_attempts(events: list[dict], fingerprint: str) -> int:
             source == "cognition.tool-failure"
             and str(metadata.get("fingerprint") or "") == fingerprint
         ):
-            count += 1
+            count = 0 if metadata.get("recoveredBy") else count + 1
     return count
 
 
@@ -838,13 +840,39 @@ def _tool_failure_recovery(root: Path, args: argparse.Namespace) -> tuple[dict, 
         verification_id = actual_id
 
     fingerprint = hashlib.sha256("\0".join((tool, operation, error)).encode("utf-8")).hexdigest()[:16]
+    recovered_by = str(getattr(args, "recovered_by", "") or "").strip()
+    if recovered_by:
+        if not verification_id or state["status"] != "active":
+            raise TaskStateError("--recovered-by requires an active task and a failed --verification-id")
+        passed = latest_verification(root) if recovered_by == "latest" else verification_record(root, recovered_by)
+        if not passed or passed.get("status") != "pass" or passed.get("verificationKind") != "executed-command":
+            raise TaskStateError("--recovered-by requires a successful verify run")
+        recovered_by = passed["id"]
+        records = [event.get("metadata") or {} for event in events]
+        positions = {row["recordId"]: i for i, row in enumerate(records)
+                     if row.get("source") == "verify.run" and row.get("recordId")}
+        if verification_id not in positions or positions.get(recovered_by, -1) <= positions[verification_id]:
+            raise TaskStateError("recovery requires a later successful verify run in the same task")
+        if passed.get("fallbackFor") or any(row.get("source") == "cognition.tool-failure" and
+                (row.get("verificationId") == verification_id or row.get("recoveredBy") == recovered_by)
+                for row in records):
+            raise TaskStateError("verification already linked to a tool failure")
+        if any(row.get("source") == "cognition.tool-failure" and row.get("fingerprint") == fingerprint
+               for row in records[positions[recovered_by] + 1:]):
+            raise TaskStateError("recovery predates another observation of this failure")
+
     attempts = _equivalent_failure_attempts(events, fingerprint) + 1
     retry_ceiling = 2
     ceiling_reached = attempts >= retry_ceiling
     retry_allowed = not ceiling_reached
     blocker = ""
 
-    if retry_allowed:
+    if recovered_by:
+        if attempts > retry_ceiling:
+            raise TaskStateError("retry ceiling already reached; use verify run --fallback-for")
+        retry_allowed = False
+        recommended = "recovered"
+    elif retry_allowed:
         recommended = "retry-once"
     elif importance == "optional":
         recommended = "use-fallback" if fallback else "skip-optional-step"
@@ -873,6 +901,7 @@ def _tool_failure_recovery(root: Path, args: argparse.Namespace) -> tuple[dict, 
             "retryCeilingReached": ceiling_reached,
             "fallback": fallback,
             "verificationId": verification_id or None,
+            "recoveredBy": recovered_by or None,
             "blocking": bool(blocker),
         },
         created_at_utc=utc_now(),
@@ -888,9 +917,9 @@ def _tool_failure_recovery(root: Path, args: argparse.Namespace) -> tuple[dict, 
         next_commands.append(f"agent verify run --fallback-for {fingerprint} -- <fallback-command>")
     elif blocker:
         next_commands.append("agent cognition resolve-blocker --stdin")
-    elif ceiling_reached and profile_id == "research":
+    elif ceiling_reached and not recovered_by and profile_id == "research":
         next_commands.extend(["agent verify research", "agent cognition checkpoint", "agent work complete"])
-    elif ceiling_reached:
+    elif ceiling_reached and not recovered_by:
         next_commands.extend(["agent cognition checkpoint", "agent work complete"])
 
     return {
@@ -903,6 +932,7 @@ def _tool_failure_recovery(root: Path, args: argparse.Namespace) -> tuple[dict, 
         "failureKind": failure_kind,
         "fingerprint": fingerprint,
         "verificationId": verification_id or None,
+        "recoveredBy": recovered_by or None,
         "importance": importance,
         "attempts": attempts,
         "attemptsSource": "semantic-journal",
@@ -982,7 +1012,7 @@ def main_cognition(root: Path, args: argparse.Namespace) -> int:
         if args.cognition_command == "tool-failure":
             payload, state = _tool_failure_recovery(root, args)
             payload["instructionCues"] = [instruction_cue("failure")]
-            if payload["attempts"] >= payload["retryCeiling"]:
+            if not payload["recoveredBy"] and payload["attempts"] >= payload["retryCeiling"]:
                 from .. import cues
                 payload["opportunities"] = cues.guidance_opportunities(root, {}, ["failure.repeated"])
                 if not args.json_output:
@@ -997,7 +1027,9 @@ def main_cognition(root: Path, args: argparse.Namespace) -> int:
                     print("Note: --attempts is deprecated and ignored; equivalent attempts are derived from the semantic journal.")
                 if payload.get("verificationId"):
                     print(f"Linked verification: {payload['verificationId']}")
-                if payload["retryAllowed"]:
+                if payload["recoveredBy"]:
+                    print("Recovered by verify run:", payload["recoveredBy"])
+                elif payload["retryAllowed"]:
                     print("Next: retry this exact tool/action at most once.")
                 elif payload["importance"] == "optional":
                     print("Retry ceiling reached. Do not loop; use the fallback or skip this optional step.")
@@ -1158,6 +1190,8 @@ def main_cognition(root: Path, args: argparse.Namespace) -> int:
 
 def configure_begin_parser(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--goal", help="new work goal; omit to resume the active task")
+    parser.add_argument("--continue-last", action="store_true",
+                        help="start fresh from the completed task scope, constraints and acceptance criteria")
     parser.add_argument("--profile", help="compatibility hint only; must match the already-selected workspace profile")
     parser.add_argument("--scope", action="append", default=[])
     parser.add_argument("--constraint", action="append", default=[])
@@ -1248,6 +1282,7 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
         entry = enter_work(
             root,
             goal=args.goal,
+            continue_last=getattr(args, "continue_last", False),
             scope=args.scope,
             constraints=args.constraint,
             definition_of_done=args.done,
@@ -1289,7 +1324,9 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
             "canonicalRecoveryCommand": "agent begin",
         }
         if not args.no_context:
-            from .context_recovery import boundary_receipt
+            from .context_recovery import boundary_receipt, continuation_brief
+            if task.get("continuedFrom"):
+                recovery["previousTask"] = continuation_brief(root, task["continuedFrom"])
             recovery["receipt"] = boundary_receipt(root, inspect_pending=recovered_context is None)
         normal_commands = ["agent cognition"]
         if current_profile.profile_id == "research":
@@ -1355,6 +1392,20 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
     except (TaskStateError, WorkEntryError, KnowledgeError, ContextProjectionError) as exc:
         print(f"agent begin: {exc}", file=sys.stderr)
         return 2
+    if not args.json_output and task.get("continuedFrom"):
+        print(f"Previous task: context rehydrate {task['continuedFrom']}")
+        history = recovery.get("previousTask", {})
+        if history.get("status") == "historical":
+            print("  Historical goal:", history["goal"])
+            if history["reviewNote"]:
+                print("  Previous review (recheck):", history["reviewNote"])
+            for decision in history["decisions"]:
+                print("  Previous decision:", decision)
+        elif history:
+            print("  Previous snapshot unavailable. Verify against current sources.")
+        for field in ("scope", "constraints", "definitionOfDone"):
+            for value in task.get(field, []):
+                print(f"  {field}: {value}")
     if args.json_output:
         emit(args, payload)
     elif not is_verbose(root):

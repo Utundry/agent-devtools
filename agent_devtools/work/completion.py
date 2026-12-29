@@ -366,8 +366,11 @@ def complete_work(
         rows = (latest or {}).get("checks", {})
         decision["executedSuites"] = [
             name for name, row in rows.items()
-            if verification_performed and not row.get("taskReuse") and not row.get("crossTaskReuse")
+            if verification_performed and not row.get("nestedReuse") and not row.get("taskReuse") and not row.get("crossTaskReuse")
             and row.get("cache", {}).get("status") in ("miss", "bypass")]
+        nested = {name: row["nestedReuse"] for name, row in rows.items() if row.get("nestedReuse")}
+        if nested:
+            decision["nestedSuiteSources"] = nested
         if verification_performed:
             decision["suiteDiagnostics"] = {name: row["taskReuseDiagnostic"] for name, row in rows.items()
                                             if row.get("taskReuseDiagnostic")}

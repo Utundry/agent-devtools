@@ -314,3 +314,44 @@ def preservation_sources(root: Path) -> dict[str, str] | None:
         if loc['kind'] == 'markdown' and result[loc['relativePath']] != loc['sourceSha256']:
             raise KnowledgeError('canonical Markdown changed during handoff inventory; retry')
     return result
+
+
+def registration_hints(root: Path, inventory: KnowledgeInventory | None) -> list[str]:
+    """Bounded advisory discovery only. Never include a document in the inventory."""
+    from itertools import chain, islice
+    from agent_devtools.context.config import load_context_config, ContextConfigError
+    from agent_devtools.core.files import iter_paths
+    from agent_devtools.core.pathmatch import matches_any
+
+    try:
+        config = load_context_config(root)
+        excluded = (*config.exclude, '.agent-knowledge/**', '.agent-updates/**', 'devtools/agent/**')
+        registered = inventory.sections if inventory else {}
+        docs = root / 'docs'
+        candidates = chain([root / 'README.md'], root.glob('README*.md'),
+                           iter_paths(root, ('docs/**/*.md',), exclude=excluded)
+                           if not docs.is_symlink() else ())
+        found = []
+        seen = set()
+        remaining = 2 * 1024 * 1024
+        for path in islice(candidates, 64):
+            rel = path.relative_to(root).as_posix()
+            relative = path.relative_to(root)
+            if rel in registered or rel in seen or path.is_symlink() or any(
+                    matches_any(part.as_posix(), excluded) for part in (relative, *relative.parents)
+                    if part.as_posix() != '.'):
+                continue
+            seen.add(rel)
+            if not path.is_file():
+                continue
+            size = path.stat().st_size
+            if size > min(config.max_file_bytes, remaining):
+                continue
+            remaining -= size
+            if read_markdown(root, rel).has_marker:
+                found.append(rel)
+                if len(found) == 3:
+                    break
+        return found
+    except (OSError, ContextConfigError, ValueError):
+        return []

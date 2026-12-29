@@ -284,7 +284,8 @@ def _score_record(
     reasons.append(f"stage:{stage}:{kind}+{score:g}")
 
     ident = str(record.get("id") or "")
-    if len(ident) >= 4 and re.search(r"(?<![\w.-])" + re.escape(ident) + r"(?![\w.-])", query, re.IGNORECASE):
+    if ident in query_scopes or (len(ident) >= 4 and re.search(
+            r"(?<![\w.-])" + re.escape(ident) + r"(?![\w.-])", query, re.IGNORECASE)):
         score += 60
         reasons.append("reference:explicit-id")
         matched = True
@@ -705,6 +706,13 @@ def _record_projection_efficiency(
                         utc_now(),
                     ),
                 )
+                streak = 0
+                if not primary and not related:
+                    for counts in conn.execute(
+                            "SELECT primary_records, related_records FROM context_projections ORDER BY seq DESC LIMIT 32"):
+                        if counts != (0, 0):
+                            break
+                        streak += 1
                 _store_projection_diagnostic(conn, projection_id, payload)
                 repeats = record_accounting(conn, projection_id=projection_id,
                                             task_id=task_id, accounting=accounting)
@@ -735,6 +743,7 @@ def _record_projection_efficiency(
         return None, f"context efficiency tracking unavailable: {exc}"
     return {
         "projectionId": projection_id,
+        "emptyProjectionStreak": streak,
         "repeatedProjection": repeated,
         "primaryTokens": int(primary_tokens),
         "relatedTokens": int(related_tokens),
@@ -916,6 +925,15 @@ def _select_primary(candidates: list[dict[str, Any]], *, budget: int,
             full = _cue(item, full=True)
             constraint_cues[index] = min((cue, full), key=_estimate_tokens)
     reserved = sum(_estimate_tokens(cue) for cue in constraint_cues.values())
+    # Prefer all direct leads to longer excerpts only when the entire set fits.
+    if reserved > budget and len(constraint_cues) > 1:
+        for limit in (180, 120):
+            shorter = {i: min((cue, _cue(deduped[i], full=False, cue_limit=limit)), key=_estimate_tokens)
+                       for i, cue in constraint_cues.items()}
+            cost = sum(map(_estimate_tokens, shorter.values()))
+            if cost <= budget:
+                constraint_cues, reserved = shorter, cost
+                break
     for index, item in enumerate(deduped):
         record = item["record"]
         if index in constraint_cues:
@@ -997,6 +1015,14 @@ def _entry_catalogue(eligible: list[dict[str, Any]], budget: int) -> tuple[list[
             selected.append(projected)
             estimated += cost
     return selected, estimated
+
+
+def _mentioned_sources(query: str, sources: dict) -> set[str]:
+    """Match only registered relative paths, without resolving user-supplied paths."""
+    text = query.replace("\\", "/")
+    paths = {source["relativePath"] for source in sources.values() if source["kind"] == "markdown"}
+    return {path for path in paths if path in text and re.search(
+        r"(?<![\w./-])(?:\./)?" + re.escape(path) + r"(?=$|[^\w./-]|\.(?:\s|$))", text)}
 
 
 def prepare_context(
@@ -1084,6 +1110,7 @@ def prepare_context(
         except LexicalProfileError as exc:
             raise ContextProjectionError(str(exc)) from exc
     lexical = LexicalCorpus(language, query, eligible_records) if language is not None else None
+    mentioned = _mentioned_sources(query, sources)
     for record in eligible_records:
         life = lifecycle.get(record["id"], "active")
         score, reasons, matched = _score_record(
@@ -1096,7 +1123,8 @@ def prepare_context(
             lexical=lexical,
         )
         source = sources.get(record["id"])
-        if source and source.get("kind") == "markdown" and source["relativePath"] in query_paths:
+        if source and source.get("kind") == "markdown" and (
+                source["relativePath"] in query_paths or source["relativePath"] in mentioned):
             score += 30
             reasons.append("path:markdown-source+30")
             matched = True
@@ -1285,6 +1313,14 @@ def prepare_context(
         if not query_scopes and not query_paths and not facts["aliasScopesUsed"] and eligible_records:
             cause += "; no task scope/paths supplied; use known scope or native source search"
         quality.append("KNOWLEDGE_INSUFFICIENT: " + cause)
+    if entry_catalogue and not preview:
+        from .knowledge_inventory import registration_hints
+        paths_found = registration_hints(root, inventory)
+        if paths_found:
+            coverage["unregisteredMarkdown"] = paths_found
+            quality.append("UNREGISTERED_MARKDOWN: " + ", ".join(paths_found) +
+                           ". Review markers, add canonical files to knowledgeSources.markdown.include "
+                           "in agent-tools.json and run knowledge validate.")
     if budget_omitted:
         quality.append("PROJECTION_LIMIT: candidates omitted by budget")
     if inventory is not None and not coverage["markdownRecords"]:
@@ -1332,7 +1368,7 @@ def prepare_context(
     if unreviewed_cues:
         quality.append("Unreviewed decision/requirement/constraint excerpts are incomplete; expand before relying on them (" +
                        str(len(unreviewed_cues)) + ").")
-    if lexical is not None or preview:
+    if lexical is not None or preview or entry_catalogue:
         # Distinguish admission from final delivery. Bounded diagnostics for
         # the last projection, never included in the normal rendered cue.
         catalogue_ids = {row["id"] for row in catalogue}
@@ -1341,6 +1377,9 @@ def prepare_context(
             ident = item["record"]["id"]
             row = {"id": ident, "outcome": "catalogue-only" if ident in catalogue_ids else outcomes.get(ident, "not-admitted"),
                    "score": round(float(item["score"]), 3)}
+            direct = [reason for reason in item["reason"] if reason.startswith(("reference:", "path:markdown-source"))]
+            if direct:
+                row["directReferences"] = direct
             if lexical is not None:
                 match = lexical.record(item["record"])
                 row.update(lexicalAdmission=match.admission, lexicalReason=match.admission_reason,
@@ -1420,6 +1459,18 @@ def prepare_context(
     )
     if efficiency is not None:
         payload["efficiency"] = efficiency
+        streak = efficiency["emptyProjectionStreak"]
+        if entry_catalogue and streak >= 2:
+            action = {
+                "no-records": "check knowledgeSources.markdown.include and run knowledge validate",
+                "no-lifecycle-eligible-records": "review knowledge lifecycle and status",
+                "budget": "review --budget or expand a known ID",
+            }.get(facts.get("emptyPrimaryReason"), "review scope and aliases with context expand instruction:config")
+            if coverage.get("unregisteredMarkdown"):
+                action = "review unregistered Markdown above"
+            payload.setdefault("knowledgeDiagnostics", []).append(
+                f"EMPTY_RETRIEVAL: {streak}{'+' if streak == 32 else ''} consecutive projections "
+                f"without primary or related matches; {action}.")
     if efficiency_warning:
         runtime_warnings.append(efficiency_warning)
     if runtime_warnings:

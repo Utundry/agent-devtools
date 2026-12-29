@@ -16,6 +16,7 @@ from agent_devtools.core.process import ManagedProcessRunner
 from agent_devtools.core.workspace import RunWorkspace, WorkspaceError, default_work_root, utc_now
 
 from .adapters import evaluate_suite_result
+from .nested import observe as observe_nested
 from .cache import StageCache, matching_input_hashes
 from .config import CheckConfig, FileSetSpec, SuiteCommand
 from .freshness import (begin_binding, latest_task_pass, reusable_task_suite, previous_pass, cross_suite,
@@ -328,7 +329,8 @@ def run_plan(
     workspace.persist()
     try:
         selected = [str(item.get("id")) for item in plan.selected]
-        for suite in selected:
+        nested = {}
+        for index, suite in enumerate(selected):
             spec = config.commands.get(suite)
             if spec is None:
                 raise CheckRunError(suite, f"no command configured for selected suite {suite!r}")
@@ -361,6 +363,17 @@ def run_plan(
             row = workspace.report["checks"].setdefault(suite, {})
             row["resumeKey"] = suite_resume_key
             row["reuseFingerprint"] = groups
+            if suite in nested:
+                parent, receipt = nested[suite]
+                if receipt.get("key") == cache_key and input_hashes:
+                    workspace.stage_finished(suite, {
+                        "status": "pass", "durationSeconds": 0.0, "inputFiles": len(input_hashes),
+                        "cache": {"status": "bypass", "key": None},
+                        "nestedReuse": {"parent": parent, **receipt},
+                        "resultAdapter": "exit-code", "result": {"exitCode": 0},
+                    })
+                    continue
+                row["nestedFallback"] = {"parent": parent, "reason": receipt.get("reason", "key-changed")}
             diagnostic = {}
             if reuse_within_task or reference or not cache_enabled or resume:
                 # Diagnostic only: a same-key PASS under disabled policy is not
@@ -479,15 +492,24 @@ def run_plan(
                 exit_code = 0 if accepted else 1
                 log_path = None
             else:
-                result = process.run(
-                    suite,
-                    argv,
-                    cwd=cwd,
-                    env=env,
-                    timeout_seconds=spec.timeout_seconds,
-                    idle_timeout_seconds=spec.idle_timeout_seconds,
-                    on_process_started=workspace.process_started,
-                )
+                children = []
+                if spec.nested_suites and cache_enabled and not resume and plan.profile == "affected":
+                    children = [name for name in spec.nested_suites if name in selected[index + 1:]]
+                receipts = {}
+                with observe_nested(root, config, plan, children, env, receipts) as parent_env:
+                    result = process.run(
+                        suite,
+                        argv,
+                        cwd=cwd,
+                        env=parent_env,
+                        timeout_seconds=spec.timeout_seconds,
+                        idle_timeout_seconds=spec.idle_timeout_seconds,
+                        on_process_started=workspace.process_started,
+                    )
+                if receipts:
+                    row["nestedEvidence"] = receipts
+                    if result.returncode == 0 and not result.timed_out:
+                        nested.update({name: (suite, receipt) for name, receipt in receipts.items()})
                 evaluation = evaluate_suite_result(
                     result,
                     root=root,
