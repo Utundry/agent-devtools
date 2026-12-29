@@ -65,10 +65,12 @@ def _metric_command(raw_argv: list[str]) -> str:
     if not raw_argv:
         return ""
     first = str(raw_argv[0])
+    if first in {"symbols", "read"}:
+        return "context " + first  # Keep historical counts across both spellings.
     if len(raw_argv) > 1 and not str(raw_argv[1]).startswith("-") and first in {
         "workflow", "profile", "onboarding", "changes", "check", "release", "context",
         "source", "verify", "cognition", "knowledge", "work", "task", "handoff",
-        "preserve", "checkpoint", "workspace-snapshot", "preset", "project", "config",
+        "preserve", "checkpoint", "workspace-snapshot", "preset", "project", "config", "inference",
     }:
         return first + " " + str(raw_argv[1])
     return first
@@ -260,7 +262,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=__version__)
     sub = p.add_subparsers(dest="command", required=True)
     launchers = sub.add_parser("launchers", help="plan or restore local adt and adt.cmd wrappers")
-    launchers.add_argument("--apply", action="store_true", help="create missing launchers and update .gitignore")
+    launchers.add_argument("--apply", action="store_true", help="apply the launcher plan")
+    launchers.add_argument("--global", dest="global_launcher", action="store_true",
+                           help="plan user adt and trust this checkout for dispatch (POSIX, use --apply to install)")
     mcp = sub.add_parser("mcp", help="experimental local MCP adapter for trusted projects")
     mcp.add_subparsers(dest="mcp_command", required=True).add_parser("serve", help="serve tools over stdio")
     bootstrap = sub.add_parser("bootstrap", help="plan/apply Agent DevTools into another project")
@@ -324,7 +328,9 @@ def parser() -> argparse.ArgumentParser:
     release_cli.configure_parser(release)
     context = sub.add_parser("context", help="local repository context/retrieval facade")
     context_cli.configure_parser(context)
-    from . import projects, cues
+    context_cli.configure_source_commands(sub)
+    from . import projects, cues, inference
+    inference.configure(sub.add_parser("inference", help="plan model routes or probe a local/LAN provider"))
     cues.configure(sub.add_parser("cue", help="inspect contextual rules and record project decisions"))
     projects.configure(sub.add_parser("projects", help="manage local project checkouts and snapshots"))
     begin = sub.add_parser("begin", help="canonical Agent Work Lifecycle entry: enter/resume work and immediately project durable context")
@@ -380,6 +386,14 @@ def _main_impl(argv: list[str] | None = None) -> int:
 
 def dispatch(args: argparse.Namespace, raw_argv: list[str], cli_parser: argparse.ArgumentParser) -> int:
     if args.command == "launchers":
+        if args.global_launcher:
+            from .core.global_launcher import install
+            try:
+                print("APPLY" if args.apply else "PLAN", install(discover_project_root(), apply=args.apply))
+            except (OSError, ValueError) as exc:
+                print("agent launchers:", exc, file=sys.stderr)
+                return 2
+            return 0
         from .bootstrap import local_launchers
         try:
             result = local_launchers(discover_project_root(), apply=args.apply)
@@ -594,6 +608,9 @@ def dispatch(args: argparse.Namespace, raw_argv: list[str], cli_parser: argparse
     if args.command == "cue":
         from . import cues
         return cues.main(discover_project_root(), args)
+    if args.command == "inference":
+        from . import inference
+        return inference.main(discover_project_root(), args)
     if args.command == "projects":
         from . import projects
         return projects.main(discover_project_root(), args)

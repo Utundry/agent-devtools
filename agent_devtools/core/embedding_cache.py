@@ -1,0 +1,151 @@
+"""Disposable, project-local knowledge vectors. Never persist task text or query vectors."""
+from __future__ import annotations
+
+from contextlib import closing
+import hashlib
+import json
+import math
+from pathlib import Path
+import sqlite3
+import struct
+import subprocess
+import sys
+import threading
+
+from .configuration import read_config
+from .inference_benchmark import _excerpt, _prefixes, _vectors, active_records
+
+
+def _inputs(root, provider, prefix, records):
+    doc, _ = _prefixes(prefix)
+    namespace = json.dumps([1, str(root.resolve()), provider["url"], provider["models"]["embed"], prefix])
+    inputs = {}
+    for record in records:
+        text = doc + _excerpt(record)
+        digest = hashlib.sha256((namespace + "\0" + text).encode()).hexdigest()
+        inputs[record["id"]] = (digest, text)
+    return inputs
+
+
+def _db(root):
+    path = root / ".agent-cache" / "embeddings.sqlite3"
+    if path.resolve() != path.absolute() or any(Path(str(path) + x).is_symlink() for x in ("-journal", "-wal", "-shm")):
+        raise ValueError("linked embedding cache refused")
+    return path
+
+
+def _read(conn, inputs):
+    found = {}
+    for key, blob in conn.execute("SELECT digest, vector FROM embeddings"):
+        if not isinstance(blob, bytes) or not blob or len(blob) > 65536 or len(blob) % 4:
+            continue
+        vector = struct.unpack(f"<{len(blob)//4}f", blob)
+        if math.isclose(math.hypot(*vector), 1.0, rel_tol=1e-5):
+            found[key] = vector
+    return {ident: found[key] for ident, (key, _) in inputs.items() if key in found}
+
+
+def lookup(root, provider, prefix, records):
+    path = _db(root)
+    if not path.is_file():
+        return {}
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.05)) as conn:
+        return _read(conn, _inputs(root, provider, prefix, records))
+
+
+def refresh(root, provider, prefix, *, name, automatic=False):
+    from ..inference import _authorized
+    from ..work.knowledge_inventory import project_records
+    from ..work.knowledge import KnowledgeError
+    path = _db(root)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        with closing(sqlite3.connect(path, timeout=0.1)) as conn, conn:
+            conn.execute("PRAGMA trusted_schema=OFF")
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("CREATE TABLE IF NOT EXISTS embeddings(digest TEXT PRIMARY KEY, vector BLOB NOT NULL)")
+            records = active_records(project_records(root))
+            inputs = _inputs(root, provider, prefix, records.values())
+            cached = _read(conn, inputs)
+            missing = {key: text for ident, (key, text) in inputs.items() if ident not in cached}
+            keys = list(missing)
+            dimensions = {len(v) for v in cached.values()}
+            if len(dimensions) > 1:
+                raise ValueError("inconsistent cached dimensions")
+            for start in range(0, len(keys), 5):
+                if _authorized(root, name, "embed", "knowledge", automatic=automatic) != provider:
+                    raise ValueError("provider changed during refresh")
+                batch = keys[start:start + 5]
+                vectors = _vectors(provider, [missing[key] for key in batch])
+                dimensions.update(map(len, vectors))
+                if len(dimensions) != 1 or max(dimensions) > 16384:
+                    raise ValueError("embedding dimensions changed, rebuild the disposable cache")
+                conn.executemany("INSERT OR REPLACE INTO embeddings VALUES (?,?)",
+                                 [(k, struct.pack(f"<{len(v)}f", *v)) for k, v in zip(batch, vectors)])
+            keep = {key for key, _ in inputs.values()}
+            obsolete = [(key,) for key, in conn.execute("SELECT digest FROM embeddings") if key not in keep]
+            conn.executemany("DELETE FROM embeddings WHERE digest=?", obsolete)
+            return dict(status="ready", records=len(inputs), reused=len(cached), embedded=len(keys), removed=len(obsolete))
+    except (sqlite3.Error, KnowledgeError) as exc:
+        raise ValueError("embedding cache busy, invalid or knowledge unavailable") from exc
+
+
+def launch(root, name, prefix):
+    script = Path(__file__).resolve().parents[2] / "agent.py"
+    process = subprocess.Popen([sys.executable, str(script), "inference", "refresh", "--provider", name,
+                                "--prefix", prefix, "--worker"], cwd=root, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return dict(status="started", pid=process.pid)
+
+
+def _query(provider, text):
+    # A socket timeout alone cannot bound DNS or a slow stream.
+    results = []
+
+    def request():
+        try:
+            results.extend(_vectors(provider, [text], timeout=0.8))
+        except (OSError, ValueError):
+            pass
+
+    worker = threading.Thread(target=request, daemon=True)
+    worker.start()
+    worker.join(1)
+    return results[0] if results else None
+
+
+def entry_matches(root, records, query):
+    """Return optional similarity leads only. Failure cannot block canonical selection."""
+    from ..inference import _authorized
+    try:
+        policy = read_config(root).get("inference", {})
+        settings = policy.get("retrieval") if isinstance(policy, dict) else None
+        if settings is None:
+            return {}, None
+        if not isinstance(settings, dict) or set(settings) - {"provider", "prefix", "minScore", "background"}:
+            raise ValueError
+        name, prefix = settings["provider"], settings.get("prefix", "none")
+        _, query_prefix = _prefixes(prefix)
+        threshold = settings["minScore"]
+        if type(threshold) not in (int, float) or not 0 <= threshold <= 1:
+            raise ValueError
+        provider = _authorized(root, name, "embed", "knowledge")
+        cached = lookup(root, provider, prefix, records)
+        facts = dict(records=len(records), cached=len(cached), status="cold")
+        if len(cached) < len(records) and settings.get("background") is True:
+            try:
+                if _authorized(root, name, "embed", "knowledge", automatic=True) == provider:
+                    facts["refresh"] = launch(root, name, prefix)["status"]
+            except (ValueError, OSError):
+                facts["refresh"] = "unavailable"
+        if not cached or not query or len(query) > 512:
+            return {}, facts
+        if _authorized(root, name, "embed", "task-query", automatic=True) != provider:
+            raise ValueError
+        vector = _query(provider, query_prefix + query)
+        if not vector or any(len(v) != len(vector) for v in cached.values()):
+            return {}, dict(facts, status="fallback")
+        scores = {key: math.fsum(a*b for a, b in zip(vector, v)) for key, v in cached.items()}
+        return {k: v for k, v in scores.items() if v >= threshold}, dict(facts, status="ready")
+    except (OSError, ValueError, RuntimeError, sqlite3.Error, KeyError, TypeError):
+        return {}, {"status": "fallback"}

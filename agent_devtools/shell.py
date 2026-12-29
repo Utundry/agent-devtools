@@ -34,7 +34,7 @@ class ShellCommandError(ValueError):
 ROUTINE_HELP = (
     'Short forms: begin "goal" | cue | expand REF | batch (JSON array on stdin) | '
     'status | check (runs affected checks) | complete KNOWLEDGE ACCEPTANCE "review note" | report. '
-    'Use the full commands for all options.'
+    'Source: symbols PATH | read REF ... | read --knowledge ID. Use the full commands for all options.'
 )
 
 
@@ -49,7 +49,7 @@ def routine_argv(tokens: list[str]) -> list[str]:
         return [name, "scan" if name == "cue" else "run", *rest]
     if name in {"status", "report"}:
         return ["work", name, *rest]
-    if name in {"expand", "symbols", "read"}:
+    if name == "expand":
         return ["context", name, *rest]
     if name == "batch":
         source = [] if any(t in {"--stdin", "--from-file"} or t.startswith("--from-file=") for t in rest) else ["--stdin"]

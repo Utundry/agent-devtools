@@ -1224,6 +1224,9 @@ def _render_begin_knowledge(projection: dict) -> None:
         print(f"  sources: JSON={coverage['jsonRecords']}; Markdown={coverage['markdownRecords']} "
               f"records in {coverage['markdownFilesWithKnowledge']}/{coverage['markdownFiles']} files")
     facts = projection.get("retrievalDiagnostics", {})
+    if facts.get("embeddings", {}).get("status") in ("fallback", "cold"):
+        print("  embeddings:", facts["embeddings"]["status"], "· using standard retrieval",
+              "· refresh started" if facts["embeddings"].get("refresh") == "started" else "")
     if facts.get("aliasScopesUsed"):
         print("  query aliases (derived scope, not task declaration): " + ", ".join(facts["aliasScopesUsed"]))
     for rows, label in ((primary, "durable context"),

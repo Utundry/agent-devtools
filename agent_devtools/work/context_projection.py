@@ -970,6 +970,7 @@ def _select_related(candidates: list[dict[str, Any]], outcomes: dict | None = No
     ordered = sorted(candidates, key=lambda item: (
         0 if item.get("applicability") == "related" else 1,
         0 if _declares_qualifiers(item["record"]) else 1,
+        -item.get("embeddingScore", -1),
         -item["lexicalWeight"] if "lexicalWeight" in item else
         -sum(len(reason.split(":", 2)[-1].split(",")) for reason in item["reason"]
              if reason.startswith("related:record:")),
@@ -1025,6 +1026,19 @@ def _mentioned_sources(query: str, sources: dict) -> set[str]:
         r"(?<![\w./-])(?:\./)?" + re.escape(path) + r"(?=$|[^\w./-]|\.(?:\s|$))", text)}
 
 
+def eligible_status(record, status):
+    allowed_semantic = {
+        "decision": {"active"},
+        "requirement": {"active"}, "constraint": {"active"},
+        "finding": {"open", "confirmed"},
+        "assumption": {"active", "confirmed"},
+        "open_question": {"open"},
+        "evidence": {"active"},
+        "source": {"active"},
+    }.get(str(record.get("kind") or ""), {status})
+    return status in allowed_semantic
+
+
 def prepare_context(
     root: Path,
     *,
@@ -1046,9 +1060,10 @@ def prepare_context(
         raise ContextProjectionError("language profile overrides are preview-only")
     if preview and sanitation is not None:
         raise ContextProjectionError("comparison preview cannot run sanitation")
-    from agent_devtools.core.configuration import require_locks, ConfigurationError
+    from agent_devtools.core.configuration import read_config, require_locks, ConfigurationError
     try:
-        require_locks(root)
+        project_config = read_config(root)
+        require_locks(root, project_config)
     except ConfigurationError as exc:
         raise ContextProjectionError(str(exc)) from exc
     if sanitation is not None and include_historical:
@@ -1088,16 +1103,7 @@ def prepare_context(
             lifecycle_omitted += 1
             continue
         status = semantic_status.get(record["id"], str(record.get("status") or ""))
-        allowed_semantic = {
-            "decision": {"active"},
-            "requirement": {"active"}, "constraint": {"active"},
-            "finding": {"open", "confirmed"},
-            "assumption": {"active", "confirmed"},
-            "open_question": {"open"},
-            "evidence": {"active"},
-            "source": {"active"},
-        }.get(str(record.get("kind") or ""), {status})
-        if status not in allowed_semantic and not include_historical:
+        if not eligible_status(record, status) and not include_historical:
             semantic_omitted += 1
             continue
         eligible_records.append(record)
@@ -1191,6 +1197,25 @@ def prepare_context(
             preference_error = f"{type(exc).__name__}: {exc}"
         preference_elapsed_ms = (perf_counter() - preference_started) * 1000
 
+    embedding_info = None
+    inference_policy = project_config.get("inference")
+    if (entry_catalogue and not preview and not include_historical and sanitation is None and eligible_records
+            and isinstance(inference_policy, dict) and "retrieval" in inference_policy):
+        from ..core.embedding_cache import entry_matches
+        similarities, embedding_info = entry_matches(root, eligible_records, query)
+        if similarities:
+            primary_ids = {item["record"]["id"] for item in candidates}
+            weak = {item["record"]["id"]: item for item in related_candidates}
+            for item in scored_records:
+                key = item["record"]["id"]
+                if key in primary_ids or key not in similarities:
+                    continue
+                previous = weak.get(key, item)
+                score = similarities[key]
+                weak[key] = {**previous, "embeddingScore": score,
+                             "reason": [*previous["reason"], f"related:embedding:{score:.3f}"]}
+            related_candidates = list(weak.values())
+            relevance_omitted = len(eligible_records) - len(primary_ids) - len(weak)
     possibly_related, related_estimated = _select_related(related_candidates, outcomes)
     # The entry call may offer a tiny catalogue when no useful primary item
     # fits/is found. Never mark catalogue entries as relevance matches or
@@ -1199,7 +1224,10 @@ def prepare_context(
     catalogue_estimated = 0
     if (entry_catalogue and not selected and not include_historical and sanitation is None
             and 0 < len(scored_records) <= 12):
-        catalogue, catalogue_estimated = _entry_catalogue(scored_records, budget)
+        vector_ids = {r["id"] for r in possibly_related
+                      if any(reason.startswith("related:embedding:") for reason in r["reason"])}
+        catalogue, catalogue_estimated = _entry_catalogue(
+            [r for r in scored_records if r["record"]["id"] not in vector_ids], budget)
         # Avoid showing the same record as both a catalogue and a related cue.
         catalogue_ids = {item["id"] for item in catalogue}
         possibly_related, related_estimated = _select_related([
@@ -1271,6 +1299,8 @@ def prepare_context(
              "aliasMatches": alias_matches, "aliasScopesUsed": alias_scopes if (
                  prepared.mapping is not None and prepared.mapping.selection_mode == "applicable"
                  and not preference_error and not include_historical) else []}
+    if embedding_info is not None:
+        facts["embeddings"] = embedding_info
     if not selected:
         facts["emptyPrimaryReason"] = ("no-records" if not records else
             "no-lifecycle-eligible-records" if not eligible_records else

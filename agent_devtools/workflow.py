@@ -9,7 +9,7 @@ from . import __version__
 from .profiles import load_profile
 from .instructions import catalog
 
-CLI_CONTRACT_VERSION = 49
+CLI_CONTRACT_VERSION = 51
 WORKFLOW_CONTRACT_VERSION = 28
 
 
@@ -470,6 +470,8 @@ def capabilities(root: Path) -> dict[str, Any]:
         "profile": asdict(profile),
         "commands": {
             "workflow": {"show": True, "validate": True, "pullOnly": True, "routineRequired": False},
+            "globalLauncher": {"optIn": True, "platform": "posix"},
+            "inference": {"offlinePlan": True, "syntheticProbe": ["local", "lan"], "pinnedHttpSynthetic": True, "syntheticBenchmark": True, "knowledgeComparison": True, "embeddingCache": True, "optInBeginEmbeddings": True, "autoTrustLanDefault": False, "cloudExecution": False},
             "capabilities": {"json": True, "summary": True, "diff": True, "pullOnly": True, "routineRequired": False},
             "selfUpdate": {"available": True, "latestDiscovery": True, "explicitVersion": True, "checkOnly": True, "freshDownload": True, "identityVerified": True, "periodicFreshness": True, "modes": ["off", "notify", "auto"], "ttlCache": True, "postUpdateCanonicalRecheck": True, "legacyUpdatedStateRecheck": True, "routineHooks": ["begin", "doctor"], "freshRuntimeCommandHandoff": True, "chainedDistinctVersionHandoff": True, "sameVersionReentryGuard": True, "nonBlockingReentryFallback": True, "daemon": False},
             "begin": {"available": True, "canonicalRoutineEntry": True, "usesWorkEnter": True, "durableContextProjection": True, "contentDelivery": True, "smallActiveCatalogue": True, "knowledgeHealth": True, "interruptionResume": True, "resumeWithoutGoal": True, "continueLast": True, "continuationBrief": True, "emptyRetrievalDiagnostics": True, "ordinaryFollowupReentryRequired": False, "interruptionRecoveryOnly": True, "profileHintCompatibility": True, "conversationMemoryAuthoritative": False, "projectStateAuthoritative": True, "newStateModel": False},

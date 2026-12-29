@@ -1,0 +1,241 @@
+"""Offline plans, synthetic probes and opt-in knowledge retrieval experiments."""
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import json
+from pathlib import Path
+import re
+import sys
+from urllib.parse import urlsplit
+
+from . import projects
+from .core.configuration import read_config, require_locks
+
+OPERATIONS = ("embed", "rerank", "generate")
+DATA = ("task-query", "knowledge", "code", "logs", "synthetic")
+ZONES = ("local", "lan", "cloud")
+
+
+def configure(parser):
+    sub = parser.add_subparsers(dest="inference_command", required=True)
+    probe = sub.add_parser("probe", help="send one fixed synthetic request to an allowed local or LAN model")
+    probe.add_argument("--provider", required=True)
+    probe.add_argument("--operation", choices=("generate", "embed"), required=True)
+    probe.add_argument("--json", action="store_true", dest="json_output")
+    bench = sub.add_parser("benchmark", help="compare retrieval on a fixed synthetic RU/EN corpus")
+    bench.add_argument("--provider", required=True)
+    bench.add_argument("--prefix", choices=("none", "nomic", "qwen3"), default="none")
+    bench.add_argument("--json", action="store_true", dest="json_output")
+    compare = sub.add_parser("compare", help="send active knowledge excerpts and queries for embedding comparison")
+    compare.add_argument("--provider", required=True)
+    compare.add_argument("--query", required=True, action="append")
+    compare.add_argument("--prefix", choices=("none", "nomic", "qwen3"), default="none")
+    compare.add_argument("--cached", action="store_true", help="require cached document vectors and embed only queries")
+    compare.add_argument("--preview", action="store_true", help="show exact inputs locally without contacting the provider")
+    compare.add_argument("--json", action="store_true", dest="json_output")
+    refresh = sub.add_parser("refresh", help="embed only missing and changed active knowledge excerpts")
+    refresh.add_argument("--provider", required=True)
+    refresh.add_argument("--prefix", choices=("none", "nomic", "qwen3"), default="none")
+    refresh.add_argument("--background", action="store_true", help="launch one automatic refresh and return")
+    refresh.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    refresh.add_argument("--json", action="store_true", dest="json_output")
+    plan = sub.add_parser(
+        "plan", help="inspect policy and model candidates offline, without reading credentials")
+    plan.add_argument("--operation", choices=OPERATIONS, required=True)
+    plan.add_argument("--data", choices=DATA, required=True)
+    plan.add_argument("--json", action="store_true", dest="json_output")
+
+
+def _check(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def _unique(pairs):
+    result = {}
+    for key, value in pairs:
+        _check(key not in result, "duplicate key in inference.json")
+        result[key] = value
+    return result
+
+
+def _provider(provider):
+    _check(isinstance(provider, dict) and set(provider) <= {"zone", "url", "models", "apiKeyEnv", "httpSyntheticIP", "thinking", "autoTrustLan"},
+           "invalid provider fields, use apiKeyEnv for credentials")
+    zone = provider.get("zone")
+    _check(zone in ZONES, "invalid provider zone")
+    url = provider.get("url")
+    _check(isinstance(url, str) and url.isascii() and not re.search(r"[\s\\?#@\x00-\x1f\x7f]", url),
+           "invalid provider URL")
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        raise ValueError("invalid provider URL") from None
+    _check(host and port != 0 and parts.scheme in ("https", "http"), "invalid provider URL")
+    _check(provider.get("thinking", "default") in ("default", "qwen-no-think"), "invalid thinking mode")
+    _check(type(provider.get("autoTrustLan", False)) is bool, "autoTrustLan must be boolean")
+    if "httpSyntheticIP" in provider or provider.get("autoTrustLan"):
+        from .core.inference_client import http_pin
+        http_pin(provider)
+    elif zone == "local":
+        try:
+            loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loopback = host == "localhost"
+        _check(loopback, "local requires a loopback address")
+    else:
+        _check(parts.scheme == "https", "lan and cloud require HTTPS")
+    if (zone != "local" and parts.scheme == "https") or "apiKeyEnv" in provider:
+        key = provider.get("apiKeyEnv")
+        _check(isinstance(key, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key),
+               "expected apiKeyEnv variable name")
+    models = provider.get("models")
+    _check(isinstance(models, dict) and models and set(models) <= set(OPERATIONS)
+           and all(isinstance(m, str) and re.fullmatch(r"[a-zA-Z0-9._:/+-]{1,160}", m) for m in models.values()),
+           "invalid models mapping")
+
+
+def _load(path):
+    if not path.exists():
+        return {}, []
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(262145)
+        _check(len(raw) <= 262144, "inference.json exceeds 256 KiB")
+        data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique)
+    except (OSError, UnicodeError, json.JSONDecodeError, RecursionError):
+        raise ValueError("cannot read inference.json") from None
+    _check(isinstance(data, dict) and set(data) == {"version", "providers", "grants"}
+           and type(data["version"]) is int and data["version"] == 1, "invalid inference.json v1")
+    providers, grants = data["providers"], data["grants"]
+    _check(isinstance(providers, dict) and isinstance(grants, list), "expected provider map and grants list")
+    for name, provider in providers.items():
+        _check(projects.ID.fullmatch(name), "invalid provider ID")
+        _provider(provider)
+    for grant in grants:
+        _check(isinstance(grant, dict) and set(grant) - {"automatic"} == {"root", "provider", "operation", "data"}
+               and type(grant.get("automatic", False)) is bool
+               and isinstance(grant["root"], str) and Path(grant["root"]).is_absolute()
+               and isinstance(grant["provider"], str) and grant["provider"] in providers
+               and grant["operation"] in OPERATIONS
+               and grant["operation"] in providers[grant["provider"]]["models"]
+               and grant["data"] in DATA, "invalid grant or missing provider model")
+    return providers, grants
+
+
+def _routes(root, operation, data, *, automatic=False):
+    config = read_config(root)
+    require_locks(root, config)
+    policy = config.get("inference", {})
+    _check(isinstance(policy, dict) and set(policy) <= {"allowZones", "allowData", "allowHttpSynthetic", "allowHttpKnowledge", "retrieval"},
+           "invalid project inference policy")
+    _check(type(policy.get("allowHttpSynthetic", False)) is bool, "expected boolean allowHttpSynthetic")
+    _check(type(policy.get("allowHttpKnowledge", False)) is bool, "expected boolean allowHttpKnowledge")
+    zones, classes = policy.get("allowZones", []), policy.get("allowData", [])
+    _check(isinstance(zones, list) and all(z in ZONES for z in zones)
+           and isinstance(classes, list) and all(c in DATA for c in classes), "invalid project allow lists")
+    checkout = root.resolve()
+    path = projects.home() / "inference.json"
+    _check(not path.is_symlink() and checkout not in path.parents, "expected user inference.json outside checkout")
+    providers, grants = _load(path)
+    allowed = {g["provider"] for g in grants if g["operation"] == operation and g["data"] == data
+               and Path(g["root"]) == checkout and (not automatic or g.get("automatic"))}
+    rows = []
+    for name, provider in providers.items():
+        zone = provider["zone"]
+        model = provider["models"].get(operation)
+        reasons = []
+        if "httpSyntheticIP" in provider or provider.get("autoTrustLan"):
+            synthetic = data == "synthetic" and policy.get("allowHttpSynthetic")
+            knowledge = (data in ("knowledge", "task-query") and operation == "embed"
+                         and provider.get("autoTrustLan") and policy.get("allowHttpKnowledge"))
+            if not (synthetic or knowledge):
+                reasons.append("http-lan-policy-denied" if provider.get("autoTrustLan") else "http-synthetic-only-opt-in")
+        if not model:
+            reasons.append("unsupported-operation")
+        if name not in allowed:
+            reasons.append("no-user-grant")
+        if zone not in zones:
+            reasons.append("project-zone-denied")
+        if data not in classes:
+            reasons.append("project-data-denied")
+        rows.append(dict(provider=name, zone=zone, model=model, reasons=reasons,
+                         status="blocked" if reasons else "candidate"))
+    return providers, rows
+
+
+def plan(root, operation, data):
+    _, rows = _routes(root, operation, data)
+    return dict(format="agent-devtools-inference-plan", formatVersion=1, operation=operation,
+                data=data, offline=True, executionEnabled=False, providers=rows)
+
+
+def _authorized(root, name, operation, data="synthetic", *, automatic=False):
+    providers, rows = _routes(root, operation, data, automatic=automatic)
+    row = next((r for r in rows if r["provider"] == name), None)
+    _check(row is not None, "unknown provider")
+    _check(not row["reasons"], "request blocked: " + ", ".join(row["reasons"]))
+    _check(row["zone"] != "cloud", "cloud probes disabled until cost controls are available")
+    return providers[name]
+
+
+def probe(root, name, operation):
+    from .core.inference_client import probe as request
+    provider = _authorized(root, name, operation)
+    result = request(provider, operation)
+    return dict(format="agent-devtools-inference-probe", formatVersion=1, provider=name, operation=operation,
+                model=provider["models"][operation], data="synthetic", status="pass", **result)
+
+
+def main(root, args):
+    checking = args.inference_command == "probe"
+    try:
+        if args.inference_command == "refresh":
+            from .core.embedding_cache import refresh, launch
+            provider = _authorized(root, args.provider, "embed", "knowledge", automatic=args.worker or args.background)
+            if args.background:
+                report = launch(root, args.provider, args.prefix)
+            else:
+                report = refresh(root, provider, args.prefix, name=args.provider, automatic=args.worker)
+        elif args.inference_command == "compare":
+            from .core.inference_benchmark import compare_knowledge
+            provider = _authorized(root, args.provider, "embed", "knowledge")
+            report = compare_knowledge(root, provider, args.query, args.prefix, preview=args.preview, cached=args.cached)
+        elif args.inference_command == "benchmark":
+            from .core.inference_benchmark import benchmark
+            report = benchmark(_authorized(root, args.provider, "embed"), args.prefix)
+        elif checking:
+            report = probe(root, args.provider, args.operation)
+        else:
+            report = plan(root, args.operation, args.data)
+    except (OSError, ValueError) as exc:
+        print("agent inference:", str(exc) if isinstance(exc, ValueError) else "configuration unavailable",
+              file=sys.stderr)
+        return 2
+    if args.json_output or (args.inference_command == "compare" and args.preview):
+        print(json.dumps(report, ensure_ascii=False))
+    elif args.inference_command == "refresh":
+        print("Embedding cache:", report)
+    elif args.inference_command == "compare":
+        print(report["model"], report["records"], "records. Candidates only, no relevance threshold.")
+        for item in report["results"]:
+            print(item["query"])
+            for key in ("lexical", "vector", "hybrid"):
+                print(" ", key, *item[key])
+    elif args.inference_command == "benchmark":
+        print("Synthetic top-1 hits (six positive prompts per language, no abstention threshold for vectors)")
+        for lang, row in report["hits"].items():
+            print(lang, "lexical", row["lexical"], "vector", row["vector"])
+        print("Unrelated controls: inspect nearest scores in --json before selecting a threshold.")
+    elif checking:
+        print("PASS synthetic probe:", report["provider"], report["operation"], report["model"])
+    else:
+        print("Offline plan only. Availability, credentials and costs unchecked. Execution disabled.")
+        if not report["providers"]:
+            print("No providers configured. Optional user file: AGENT_DEVTOOLS_HOME/inference.json")
+        for row in report["providers"]:
+            print(row["provider"], row["zone"], row["model"] or "-", row["status"], *row["reasons"])
+    return 0

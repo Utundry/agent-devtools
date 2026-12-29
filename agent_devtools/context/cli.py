@@ -15,6 +15,24 @@ from .semantic_diff import compare_semantic_states
 from agent_devtools.work.context_projection import ContextProjectionError, context_stage_choices, current_context, expand_context, prepare_context, why_selected
 
 
+def configure_source_commands(sub) -> None:
+    """Share options and dispatch for direct and context-prefixed commands."""
+    symbols = sub.add_parser("symbols", help="list symbols and line ranges in a file",
+                             epilog="Example: adt symbols assets/js/warehouse.js")
+    symbols.add_argument("path", metavar="PATH")
+    read = sub.add_parser("read", help="read code by symbol, exact ID or knowledge link",
+                          formatter_class=argparse.RawDescriptionHelpFormatter,
+                          epilog="Examples:\n  adt read warehouse.send calculations.saveCalc\n  adt read --knowledge ID")
+    read.add_argument("references", nargs="*", metavar="REF")
+    read.add_argument("--knowledge", metavar="ID", help="read explicit file#symbol:name links of one active local record")
+    read.add_argument("--max-bytes", type=int, default=65536, help="total UTF-8 content budget; never truncate")
+    for command in (symbols, read):
+        command.add_argument("--config", type=Path, default=None)
+        command.add_argument("--json", action="store_true", dest="json_output")
+    symbols.set_defaults(command="context", context_command="symbols")
+    read.set_defaults(command="context", context_command="read")
+
+
 def configure_parser(parser: argparse.ArgumentParser) -> None:
     sub = parser.add_subparsers(dest="context_command", required=True)
     prepare = sub.add_parser("prepare", help="assemble a budgeted stage-aware projection from current task + durable knowledge")
@@ -99,15 +117,7 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     query.add_argument("--max-chars", type=int, default=None, help="legacy compatibility; converted to an approximate token budget")
     query.add_argument("--config", type=Path, default=None)
     query.add_argument("--json", action="store_true", dest="json_output")
-    symbols = sub.add_parser("symbols", help="list indexed identities and line ranges in one file")
-    symbols.add_argument("path")
-    read = sub.add_parser("read", help="read one or more exact identities or unique symbol names")
-    read.add_argument("references", nargs="*")
-    read.add_argument("--knowledge", metavar="ID", help="read explicit file#symbol:name links of one active local record")
-    read.add_argument("--max-bytes", type=int, default=65536, help="total UTF-8 content budget; never truncate")
-    for command in (symbols, read):
-        command.add_argument("--config", type=Path, default=None)
-        command.add_argument("--json", action="store_true", dest="json_output")
+    configure_source_commands(sub)
     inspect = sub.add_parser("inspect", help="show one stable semantic/symbol/structural identity")
     inspect.add_argument("identity")
     inspect.add_argument("--config", type=Path, default=None)

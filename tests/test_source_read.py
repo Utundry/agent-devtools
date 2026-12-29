@@ -27,6 +27,19 @@ class SourceReading(unittest.TestCase):
         self.assertEqual(status, proc.returncode, proc.stderr + proc.stdout[:300])
         return proc.stdout + proc.stderr
 
+    def test_source_discovery_and_equivalent_commands(self):
+        help_text = self.cli("--help")
+        commands = json.loads(self.cli("capabilities", "--json"))["cliCommands"]
+        for name, value in (("symbols", "store.js"), ("read", "store.send")):
+            with self.subTest(name=name):
+                self.assertRegex(help_text, rf"(?m)^ +{name} +\w")
+                self.assertIn(name, commands)
+                self.assertIn("context " + name, commands)
+                detail = self.cli(name, "--help")
+                self.assertIn("usage: agent " + name, detail)
+                self.assertIn("adt " + name, detail)
+                self.assertEqual(self.cli(name, value, "--json"), self.cli("context", name, value, "--json"))
+
     def test_batch_and_refresh(self):
         names = self.cli("symbols", "store.js")
         self.assertIn("2-4 symbol:store.js::send", names)
