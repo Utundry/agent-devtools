@@ -51,7 +51,7 @@ _RULES = {
         'that section once (for example `<!-- knowledge: '
         '{"id":"D-001","kind":"decision","subject":"component/contract","status":"active"} -->` immediately after its '
         'heading; the body is the statement). Use a stable unique ID, known scope and verified source anchors where '
-        'relevant; improve existing links when using a fact, not by mass classification. Prefer a stable rule and its '
+        'relevant. For implementation links verify symbol:PATH::NAME with symbols PATH and store PATH#symbol:NAME. Improve existing links when using a fact, not by mass classification. Prefer a stable rule and its '
         'source over copying a computed count; qualify historical facts by release/conditions. Optional '
         'compactKnowledge.summary should state the actual reusable invariant; author constraints and exceptions for '
         'essential conditions and bind statementSha256 to the exact statement. An excerpt or a delivered ID is not a '
@@ -125,7 +125,9 @@ _RULES = {
     "config": (
         "Tune retrieval on misses. Respect locks and compare language changes before adoption.",
         "You own semantic search tuning. Diagnose missing or noisy results using source coverage, lifecycle, "
-        "classification, scope, ranking and budget. Compare representative English and user-language queries "
+        "classification, scope, ranking and budget. On AGENT_DIAGNOSIS verify named markers and expected IDs. "
+        "Use `config compare --current --stage start --query GOAL --watch ID` before and after authorized changes. "
+        "If blocked, report the cause and missing evidence. Compare representative English and user-language queries "
         "and an unrelated control under identical scope, paths, stage and budget. Keep changes only if relevant "
         "constraints survive and noise stays acceptable. Preserve source text. "
         'Best Practices are advisory. Make cheap, authorized, reversible project config or impact improvements when '

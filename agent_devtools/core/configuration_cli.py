@@ -20,6 +20,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
     compare = sub.add_parser("compare", help="preview retrieval with a candidate language profile; no changes to project settings or projections")
     mode = compare.add_mutually_exclusive_group(required=True)
     mode.add_argument("--language-profile", type=Path, help="JSON file containing the languageProfile object")
+    mode.add_argument("--current", action="store_true", help="measure current retrieval without a candidate or projection writes")
     mode.add_argument("--legacy", action="store_true", help="compare with languageProfile absent")
     compare.add_argument("--query", action="append", help="repeat for a control set; defaults to current task goal")
     compare.add_argument("--watch", action="append", default=[], metavar="ID",
@@ -57,18 +58,13 @@ def _policy_identity(root: Path, config: dict) -> str | None:
 
 
 def compare_profiles(root: Path, candidate: dict | None, *, query: str | None = None,
-                     stage: str = "planning", scope=(), paths=(), budget: int = 1400) -> dict:
+                     stage: str = "planning", scope=(), paths=(), budget: int = 1400, current_only=False) -> dict:
     from agent_devtools.work.context_projection import prepare_context, ContextProjectionError
     from agent_devtools.work.state import load_task_state
     if candidate is not None:
         parse_profile(candidate)
     current = read_config(root)
     require_locks(root, current)
-    proposed = deepcopy(current)
-    if candidate is None:
-        proposed.pop("languageProfile", None)
-    else:
-        proposed["languageProfile"] = candidate
     state = load_task_state(root)
     query = query if query is not None else (state or {}).get("goal")
     if not isinstance(query, str) or not query.strip():
@@ -77,6 +73,16 @@ def compare_profiles(root: Path, candidate: dict | None, *, query: str | None = 
     scope, paths = tuple(scope), tuple(paths)
     kwargs = dict(task=query, stage=stage, scope=scope, paths=paths, budget=budget, preview=True)
     before = prepare_context(root, **kwargs)
+    if current_only:
+        return {"query": before["query"], "current": before,
+                **{k: before[k] for k in ("comparisonCorpusFingerprint", "stage", "scope", "paths", "budget")},
+                "writesProjectConfiguration": False, "publishesProjection": False,
+                "limitation": "Current retrieval only. Verify relevance, coverage and noise against project sources."}
+    proposed = deepcopy(current)
+    if candidate is None:
+        proposed.pop("languageProfile", None)
+    else:
+        proposed["languageProfile"] = candidate
     after = prepare_context(root, language_profile_override=candidate, **kwargs)
     after_config = read_config(root)
     if (before["comparisonCorpusFingerprint"] != after["comparisonCorpusFingerprint"] or
@@ -109,7 +115,7 @@ def _summary(projection: dict, watch: list[str]) -> dict:
             "omittedRows": facts["candidateOutcomesOmitted"]}
 
 
-def compare_queries(root: Path, candidate: dict | None, *, queries, watch, **kwargs) -> dict:
+def compare_queries(root: Path, candidate: dict | None, *, queries, watch, current_only=False, **kwargs) -> dict:
     """Compare controlled prompts without persisting the prompts or inferring relevance."""
     from agent_devtools.work.state import load_task_state
     if len(queries) > 32 or len(watch) > 64:
@@ -122,16 +128,23 @@ def compare_queries(root: Path, candidate: dict | None, *, queries, watch, **kwa
     initial = inputs()
     results = []
     common = None
+    fields = ("comparisonCorpusFingerprint", "stage", "scope", "paths", "budget",
+              "writesProjectConfiguration", "publishesProjection", "limitation")
+    if not current_only:
+        fields += ("candidateLockConflicts", "adoption")
     for query in queries or [None]:
-        report = compare_profiles(root, candidate, query=query, **kwargs)
-        metadata = {k: report[k] for k in (
-            "comparisonCorpusFingerprint", "stage", "scope", "paths", "budget", "candidateLockConflicts",
-            "adoption", "writesProjectConfiguration", "publishesProjection", "limitation")}
+        report = compare_profiles(root, candidate, query=query, current_only=current_only, **kwargs)
+        metadata = {k: report[k] for k in fields}
         if (common is not None and common != metadata) or inputs() != initial:
             raise ConfigurationError("comparison inputs changed across queries; retry with stable inputs")
         common = metadata
+        if current_only:
+            results.append({"query": report["query"], "current": _summary(report["current"], watch)})
+            continue
         results.append({"query": report["query"], "added": report["added"], "removed": report["removed"],
                         "before": _summary(report["before"], watch), "after": _summary(report["after"], watch)})
+    if current_only:
+        return {"format": "agent-devtools-query-baseline", "formatVersion": 1, **common, "queries": results}
     return {"format": "agent-devtools-query-comparison", "formatVersion": 1, **common, "queries": results}
 
 
@@ -141,13 +154,13 @@ def main(root: Path, args: argparse.Namespace) -> int:
         if args.config_command == "review":
             payload = review(root)
         elif args.config_command == "compare":
-            candidate = None if args.legacy else json.loads(args.language_profile.read_text(encoding="utf-8"))
-            if not args.legacy and not isinstance(candidate, dict):
+            candidate = None if args.legacy or args.current else json.loads(args.language_profile.read_text(encoding="utf-8"))
+            if args.language_profile and not isinstance(candidate, dict):
                 raise ConfigurationError("candidate languageProfile must be an object; use --legacy to compare absence")
             options = dict(stage=args.stage, scope=args.scope, paths=args.path, budget=args.budget)
             queries = args.query or []
-            if args.watch or len(queries) > 1:
-                payload = compare_queries(root, candidate, queries=queries, watch=args.watch, **options)
+            if args.current or args.watch or len(queries) > 1:
+                payload = compare_queries(root, candidate, queries=queries, watch=args.watch, current_only=args.current, **options)
             else:
                 payload = compare_profiles(root, candidate, query=queries[0] if queries else None, **options)
         elif args.config_command == "lock":
@@ -182,21 +195,27 @@ def main(root: Path, args: argparse.Namespace) -> int:
                 print(f"    observation: {row['observationFingerprint']}")
         for row in payload["locks"]:
             print(f"  {row['status']}: {row['file']}#{row['pointer']} ({row['authority']}) · {row['reason']}")
-    elif payload.get("format") == "agent-devtools-query-comparison":
+    elif payload.get("format") in ("agent-devtools-query-comparison", "agent-devtools-query-baseline"):
         for row in payload["queries"]:
             print(row["query"])
-            for side in ("before", "after"):
+            for side in (("current",) if args.current else ("before", "after")):
                 summary = row[side]
                 print(f"  {side}: primary={len(summary['primary'])} related={len(summary['related'])} "
                       f"tokens={summary['estimatedTokens']}+{summary['relatedEstimatedTokens']}")
+                if args.current:
+                    for group in ("primary", "related"):
+                        if summary[group]:
+                            print(f"    {group}: " + ", ".join(summary[group]))
                 for key, outcome in summary["watched"].items():
                     print(f"    {key}: {outcome['outcome']}", *outcome.get("directReferences", []),
                           outcome.get("lexicalReason", ""))
                 for note in summary["diagnostics"]:
                     print("    " + note)
+            if args.current:
+                continue
             print("  added:", ", ".join(row["added"]) or "none")
             print("  removed:", ", ".join(row["removed"]) or "none")
-        for lock in payload["candidateLockConflicts"]:
+        for lock in payload.get("candidateLockConflicts", []):
             print(f"  candidate conflicts with lock: {lock['file']}#{lock['pointer']}")
         print(payload["limitation"])
     elif args.config_command == "compare":

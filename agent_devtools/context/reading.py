@@ -10,11 +10,23 @@ from .index import ContextIndexError, _connect
 _FIELDS = 'chunk_id AS id, path, kind, label, start_line AS startLine, end_line AS endLine, content_sha256 AS sha256'
 
 
-def _resolve(conn, ref):
+def implementation_ids(record):
+    """Only explicit file#symbol:name links opt in. Never infer from prose."""
+    ids = []
+    for anchor in record.get("anchors", []):
+        path, _, fragment = anchor.partition("#")
+        if path and fragment.startswith("symbol:") and fragment[7:]:
+            ids.append(f"symbol:{path}::{fragment[7:]}")
+    return list(dict.fromkeys(ids))
+
+
+def _resolve(conn, ref, *, exact_only=False):
     # Explicit identities take precedence. Shorthand must be unambiguous.
     exact = conn.execute("SELECT chunk_id FROM chunks WHERE chunk_id=?", (ref,)).fetchone()
     if exact:
         return exact[0]
+    if exact_only:
+        raise ContextIndexError(f"linked symbol unavailable: {ref!r}; check symbols PATH and the knowledge anchor")
     anchor = conn.execute("SELECT chunk_id FROM chunks WHERE anchor=?", (ref,)).fetchone()
     if anchor:
         return anchor[0]
@@ -39,7 +51,7 @@ def _resolve(conn, ref):
     raise ContextIndexError(f"unknown reference {ref!r}; use symbols PATH or context query")
 
 
-def read_index(config, references, *, listing=False, max_bytes=65536):
+def read_index(config, references, *, listing=False, max_bytes=65536, exact_only=False):
     if not 1 <= len(references) <= 64 or not 1 <= max_bytes <= 2 * 1024 * 1024:
         raise ContextIndexError("use 1..64 references and --max-bytes in 1..2097152")
     with closing(_connect(config.database)) as conn:
@@ -53,7 +65,7 @@ def read_index(config, references, *, listing=False, max_bytes=65536):
                 if not items:
                     raise ContextIndexError(f"no indexed symbols or anchors for {path!r}")
                 return items
-            ids = dict.fromkeys(_resolve(conn, ref) for ref in references)
+            ids = dict.fromkeys(_resolve(conn, ref, exact_only=exact_only) for ref in references)
             items = []
             remaining = max_bytes
             for key in ids:

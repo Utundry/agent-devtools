@@ -1318,9 +1318,7 @@ def prepare_context(
         paths_found = registration_hints(root, inventory)
         if paths_found:
             coverage["unregisteredMarkdown"] = paths_found
-            quality.append("UNREGISTERED_MARKDOWN: " + ", ".join(paths_found) +
-                           ". Review markers, add canonical files to knowledgeSources.markdown.include "
-                           "in agent-tools.json and run knowledge validate.")
+            quality.append("UNREGISTERED_MARKDOWN: " + ", ".join(paths_found))
     if budget_omitted:
         quality.append("PROJECTION_LIMIT: candidates omitted by budget")
     if inventory is not None and not coverage["markdownRecords"]:
@@ -1459,18 +1457,27 @@ def prepare_context(
     )
     if efficiency is not None:
         payload["efficiency"] = efficiency
-        streak = efficiency["emptyProjectionStreak"]
-        if entry_catalogue and streak >= 2:
-            action = {
-                "no-records": "check knowledgeSources.markdown.include and run knowledge validate",
-                "no-lifecycle-eligible-records": "review knowledge lifecycle and status",
-                "budget": "review --budget or expand a known ID",
-            }.get(facts.get("emptyPrimaryReason"), "review scope and aliases with context expand instruction:config")
-            if coverage.get("unregisteredMarkdown"):
-                action = "review unregistered Markdown above"
+    if entry_catalogue:
+        streak = efficiency["emptyProjectionStreak"] if efficiency is not None else 0
+        if streak >= 2:
             payload.setdefault("knowledgeDiagnostics", []).append(
                 f"EMPTY_RETRIEVAL: {streak}{'+' if streak == 32 else ''} consecutive projections "
-                f"without primary or related matches; {action}.")
+                "without primary or related matches.")
+        if coverage.get("unregisteredMarkdown") or streak >= 2:
+            reason = "unregistered-markdown" if coverage.get("unregisteredMarkdown") else facts.get("emptyPrimaryReason")
+            action = {
+                "unregistered-markdown": "Inspect markers. If authorized, add only canonical files to "
+                    "knowledgeSources.markdown.include in agent-tools.json and run knowledge validate.",
+                "no-records": "Check source coverage and include patterns with knowledge validate. "
+                    "If no durable knowledge exists, skip tuning.",
+                "no-lifecycle-eligible-records": "Check lifecycle and supersession. Do not revive stale rules.",
+                "budget": "Inspect omitted IDs and budget. Expand relevant IDs directly before tuning.",
+                "selection-filtered": "Check selection filters and scope before changing language settings.",
+            }.get(reason, "Check task scope, source terminology and rejected matches before tuning aliases.")
+            facts["agentDiagnosis"] = reason
+            payload.setdefault("knowledgeDiagnostics", []).append(
+                f"AGENT_DIAGNOSIS: {action} Expand instruction:config. If applicable, test before/after "
+                "with config compare --current --stage start --query GOAL --watch ID and an unrelated control.")
     if efficiency_warning:
         runtime_warnings.append(efficiency_warning)
     if runtime_warnings:

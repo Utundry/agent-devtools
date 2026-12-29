@@ -80,6 +80,8 @@ For storage, configuration, migration and release tasks, cue scan routes applica
 
 После двух подряд локальных проекций без основных и связанных записей `begin` показывает `EMPTY_RETRIEVAL`. Учитываются последние 32 проекции проекта, включая повторные вызовы в одной задаче. Каталог без подтверждённого совпадения не прерывает серию. Подсказка отражает причину текущей выдачи. История не доказывает, что в прошлых задачах была та же причина.
 
+При обнаружении маркеров или серии пустых выборок `begin` выдаёт одну инструкцию `AGENT_DIAGNOSIS`. Сначала проверьте источники, затем актуальность записей, бюджет и условия отбора. Поле `retrievalDiagnostics.agentDiagnosis` указывает, с чего начать проверку. Если полезных знаний для задачи нет, пустая выдача допустима. Инструмент не изменяет настройки и не требует заполнить базу. При наличии ограничений сообщите, что помешало проверить или исправить поиск.
+
 ## Точные ссылки в задаче
 <!-- knowledge: {"id":"D-RETRIEVAL-DIRECT","kind":"decision","subject":"context.retrieval.direct","status":"active","anchors":["agent_devtools/work/context_projection.py","tests/test_adaptive_configuration.py"]} -->
 
@@ -89,6 +91,8 @@ For storage, configuration, migration and release tasks, cue scan routes applica
 
 ## Контрольные запросы при настройке поиска
 <!-- knowledge: {"id":"D-RETRIEVAL-CONTROLS","kind":"decision","subject":"context.retrieval.controls","status":"active","anchors":["agent_devtools/core/configuration_cli.py","tests/test_adaptive_configuration.py"]} -->
+
+До и после подключения источников измерьте выдачу без изменения истории через `./adt config compare --current --stage start --query "Update workspace catalog" --query "Обновить каталог дел" --query "Print invoices" --watch D-SQLIDX-003`. Подставьте реальные запросы и ID своего проекта. Режим `--current` не требует файла профиля. Оценивайте совпадения по содержанию, включая лишние результаты на постороннем запросе.
 
 Агент сравнивает текущий и предлагаемый языковые профили до изменения настроек. Повторите `--query` для запросов на разных языках и постороннего примера. Добавьте `--watch ID` для каждого важного правила. Например:
 
@@ -161,11 +165,13 @@ For storage, configuration, migration and release tasks, cue scan routes applica
 В короткой форме `complete` сначала укажите оценку знаний (`updated`, `unchanged`, `pending`), затем приёмки (`accepted`, `pending`, `not-applicable`) и конкретное обоснование одним аргументом. Дополнительные параметры, например `--used-knowledge REF` или `--no-change`, идут после обоснования. Значения не подставляются автоматически. Для цели или обоснования, начинающихся с дефиса, используйте полную форму `--goal=...` или `--review-note=...`.
 
 ## Чтение кода по имени
-<!-- knowledge: {"id":"D-CLI-SOURCE-READ","kind":"decision","subject":"cli.source-read","status":"active","anchors":["agent_devtools/context/reading.py","agent_devtools/context/javascript.py","agent_devtools/context/cli.py","tests/test_source_read.py"]} -->
+<!-- knowledge: {"id":"D-CLI-SOURCE-READ","kind":"decision","subject":"cli.source-read","status":"active","anchors":["agent_devtools/context/reading.py#symbol:read_index","agent_devtools/context/javascript.py#symbol:boundaries","agent_devtools/context/cli.py","tests/test_source_read.py"]} -->
 
 Чтобы найти адреса и диапазоны строк без тел функций, выполните `./adt symbols assets/js/warehouse.js`. Затем запросите нужные фрагменты вместе, например `./adt read warehouse.send calculations.saveCalc`. Обе команды актуализируют индекс проекта и поддерживают `--json`.
 
 Сначала проверяется точный ID, затем явный якорь. Для символа можно указать `assets/js/warehouse.js::send`, имя файла без расширения с именем символа через точку или уникальное имя. Если короткое имя неоднозначно, выберите ID из подсказки. В одном запросе допустимо от 1 до 64 адресов. Повторы удаляются с сохранением порядка. При ошибке адреса или превышении лимита содержимого команда не выводит тела фрагментов. Лимит по умолчанию составляет 65 536 байт UTF-8, его можно изменить через `--max-bytes` до 2 МиБ.
+
+Чтобы связать правило с реализацией, найдите точный ID через `./adt symbols PATH`. Для `symbol:PATH::NAME` добавьте в поле `anchors` записи значение `PATH#symbol:NAME`. После `./adt expand knowledge:D-CLI-SOURCE-READ` команда `./adt read --knowledge D-CLI-SOURCE-READ` прочитает связанные функции из текущего индекса. Раскрытие активной локальной записи показывает подсказку, в JSON доступны адреса `implementationIds`. Обычные пути и разделы Markdown в выборку кода не входят. Если адрес устарел, весь запрос завершится ошибкой. Агент проверяет смысл связи и место вызова самостоятельно.
 
 Давайте самостоятельным операциям осмысленные имена и начинайте объявления с отдельной строки. Для устойчивых ссылок на блоки без имени используйте явные семантические якоря. Границы JavaScript эвристические. Индекс учитывает вложенность блоков функций и стрелочных функций, но при сложном синтаксисе возможны неточности. Если несколько операций записаны в одну строку, она вернётся целиком.
 

@@ -102,7 +102,8 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     symbols = sub.add_parser("symbols", help="list indexed identities and line ranges in one file")
     symbols.add_argument("path")
     read = sub.add_parser("read", help="read one or more exact identities or unique symbol names")
-    read.add_argument("references", nargs="+")
+    read.add_argument("references", nargs="*")
+    read.add_argument("--knowledge", metavar="ID", help="read explicit file#symbol:name links of one active local record")
     read.add_argument("--max-bytes", type=int, default=65536, help="total UTF-8 content budget; never truncate")
     for command in (symbols, read):
         command.add_argument("--config", type=Path, default=None)
@@ -449,6 +450,11 @@ def main(root: Path, args: argparse.Namespace) -> int:
                 raise ContextProjectionError("--checkout requires a project reference")
             else:
                 payload = expand_context(root, args.reference)
+                from .reading import implementation_ids
+                if payload.get("effectiveLifecycleStatus") == "active":
+                    links = implementation_ids(payload["record"])
+                    if links:
+                        payload["implementationIds"] = links
                 from ..cues import expanded
                 expanded(root, payload)
                 if payload.get("format") == "agent-devtools-instruction":
@@ -468,6 +474,8 @@ def main(root: Path, args: argparse.Namespace) -> int:
                     f"{record['id']} {record['kind']} {payload['effectiveLifecycleStatus']} · "
                     f"{record['subject']} · {record['statement']}"
                 )
+                if payload.get("implementationIds"):
+                    print(f"implementation: read --knowledge {record['id']} ({len(payload['implementationIds'])} unverified links)")
                 if payload.get("scope"):
                     print("scope: " + ", ".join(payload["scope"]))
                 if payload.get("evidenceRefs"):
@@ -573,11 +581,26 @@ def main(root: Path, args: argparse.Namespace) -> int:
                     print("omitted: " + ", ".join(f"{key}={value}" for key, value in sorted(briefing.omitted.items())))
                 _print_results(briefing.results)
             return 0
+        if args.context_command == "read":
+            references = args.references
+            if bool(references) == (args.knowledge is not None):
+                raise ContextIndexError("provide references or --knowledge ID, exclusively")
+            if args.knowledge is not None:
+                from .reading import implementation_ids
+                if not args.knowledge.strip() or args.knowledge.startswith(("project:", "instruction:")):
+                    raise ContextIndexError("expected a local knowledge ID")
+                knowledge = expand_context(root, args.knowledge)
+                if knowledge.get("effectiveLifecycleStatus") != "active":
+                    raise ContextIndexError("implementation lookup requires active knowledge")
+                references = implementation_ids(knowledge["record"])
+                if not references:
+                    raise ContextIndexError("no explicit file#symbol:name links; use symbols PATH")
         ensure_index(config)
         if args.context_command in {"read", "symbols"}:
             from .reading import read_index
             listing = args.context_command == "symbols"
-            items = read_index(config, [args.path] if listing else args.references, listing=listing,
+            items = read_index(config, [args.path] if listing else references, listing=listing,
+                               exact_only=not listing and args.knowledge is not None,
                                max_bytes=getattr(args, "max_bytes", 65536))
             if args.json_output:
                 print(json.dumps({"items": items}, ensure_ascii=False, separators=(",", ":")))

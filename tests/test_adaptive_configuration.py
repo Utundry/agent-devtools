@@ -196,6 +196,10 @@ class AdaptiveConfigurationTests(unittest.TestCase):
         self.record('D-GALLERY','gallery','Сохранение галереи',source=False)
         prepare_context(self.root, task='old query', stage='planning')
         before = {p.relative_to(self.root).as_posix():p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+        baseline = compare_queries(self.root, None, current_only=True, queries=["D-GALLERY", "unrelated"],
+                                   watch=["D-GALLERY"])
+        self.assertEqual([["D-GALLERY"], []], [q["current"]["primary"] for q in baseline["queries"]])
+        self.assertNotIn("after", baseline["queries"][0])
         comparison = compare_profiles(self.root, PROFILE, query='сохранения галерей')
         after = {p.relative_to(self.root).as_posix():p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
         self.assertEqual(before, after)

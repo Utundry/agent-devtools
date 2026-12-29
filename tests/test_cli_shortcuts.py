@@ -111,9 +111,16 @@ class RoutineShortcuts(unittest.TestCase):
         path.write_text(json.dumps(config))
         first = json.loads(self.cli("begin", "Review D-SHEET", "--json"))["contextProjection"]
         self.assertEqual(["README.md"], first["knowledgeCoverage"]["unregisteredMarkdown"])
+        self.assertEqual("unregistered-markdown", first["retrievalDiagnostics"]["agentDiagnosis"])
         self.assertFalse(first["knowledge"])
         self.assertEqual(1, first["efficiency"]["emptyProjectionStreak"])
+        baseline = json.loads(self.cli("config", "compare", "--current", "--query", "Review D-SHEET",
+                                       "--watch", "D-SHEET", "--json"))
+        self.assertEqual([], baseline["queries"][0]["current"]["primary"])
+        self.assertFalse(baseline["publishesProjection"])
         second = self.cli("begin")
+        self.assertEqual(1, second.count("AGENT_DIAGNOSIS:"))
+        self.assertIn("config compare --current", second)
         self.assertIn("EMPTY_RETRIEVAL: 2", second)
         self.assertIn("knowledgeSources.markdown.include", second)
         config["knowledgeSources"] = {"markdown": {"include": ["README.md"]}}
@@ -122,6 +129,14 @@ class RoutineShortcuts(unittest.TestCase):
         self.assertEqual(["D-SHEET"], [item["id"] for item in third["knowledge"]])
         self.assertEqual(0, third["efficiency"]["emptyProjectionStreak"])
         self.assertNotIn("unregisteredMarkdown", third["knowledgeCoverage"])
+        self.assertNotIn("agentDiagnosis", third["retrievalDiagnostics"])
+        self.assertIn("primary: D-SHEET", self.cli("config", "compare", "--current", "--query", "Review D-SHEET"))
+
+    def test_empty_inventory_prompts_only_after_repeated_misses(self):
+        self.assertNotIn("AGENT_DIAGNOSIS:", self.cli("begin", "Review workspace"))
+        second = json.loads(self.cli("begin", "--json"))["contextProjection"]
+        self.assertEqual("no-records", second["retrievalDiagnostics"]["agentDiagnosis"])
+        self.assertIn("skip tuning", " ".join(second["knowledgeDiagnostics"]))
 
     def test_already_recovered_verification_requires_order_and_task(self):
         from agent_devtools.work.verification import run_verification_command

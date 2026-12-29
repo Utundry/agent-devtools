@@ -73,3 +73,32 @@ const tail = 3;
         definitions = extract_semantic_document("fixture.js", text).definitions
         self.assertEqual([("send", 2, 12), ("inner", 10, 10), ("update", 14, 16)],
                          [(d.name, d.start_line, d.end_line) for d in definitions])
+
+    def rule(self, anchors, status="active"):
+        (self.root / "agent-tools.json").write_text(json.dumps({
+            "version": 1, "knowledgeSources": {"markdown": {"include": ["rule.md"]}}}))
+        meta = dict(id="D-STORE", kind="decision", subject="store", status="active", lifecycleStatus=status, anchors=anchors)
+        (self.root / "rule.md").write_text("# Rule\n<!-- knowledge: " + json.dumps(meta) + " -->\n\nUse store.\n")
+
+    def test_explicit_implementation_links(self):
+        self.rule(["store.js#symbol:follow", "rule.md#rule", "store.js", "store.js#symbol:send"])
+        expanded = json.loads(self.cli("expand", "knowledge:D-STORE", "--json"))
+        self.assertEqual(["symbol:store.js::follow", "symbol:store.js::send"], expanded["implementationIds"])
+        self.assertIn("read --knowledge D-STORE", self.cli("expand", "D-STORE"))
+        items = json.loads(self.cli("read", "--knowledge", "D-STORE", "--json"))["items"]
+        self.assertEqual(expanded["implementationIds"], [item["id"] for item in items])
+        self.assertIn("exceeds", self.cli("read", "--knowledge", "D-STORE", "--max-bytes", "5", status=2))
+        self.assertIn("exclusively", self.cli("read", "follow", "--knowledge", "D-STORE", status=2))
+        (self.root / "other.js").write_text("function send() {return 100;}")
+        path = self.root / "store.js"
+        path.write_text(path.read_text().replace("send", "renamed"))
+        error = self.cli("read", "--knowledge", "D-STORE", status=2)
+        self.assertIn("linked symbol unavailable", error)
+        self.assertNotIn("return", error)
+
+    def test_no_inferred_or_inactive_links(self):
+        self.rule(["store.js", "store.js#send"])
+        self.assertNotIn("implementationIds", json.loads(self.cli("expand", "D-STORE", "--json")))
+        self.assertIn("no explicit", self.cli("read", "--knowledge", "D-STORE", status=2))
+        self.rule(["store.js#symbol:send"], status="rejected")
+        self.assertIn("requires active", self.cli("read", "--knowledge", "D-STORE", status=2))

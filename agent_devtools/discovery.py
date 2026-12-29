@@ -12,7 +12,8 @@ TOPICS = {
     "release": ("release manifest build", "Trace the manifest to the native builder and release checks."),
 }
 REVIEW = ("Read applicable active rules first. Inspect the implementation and cite a real call site "
-          "before choosing a mechanism. Treat references as leads. Search locally if incomplete. "
+          "before choosing a mechanism. Use symbols PATH and read REF... or read --knowledge ID for linked code. "
+          "Prefer named operations starting on separate lines. Treat references as leads. Search locally if incomplete. "
           "Reuse applicable mechanisms and record significant decisions.")
 
 
