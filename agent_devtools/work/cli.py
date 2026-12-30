@@ -1425,6 +1425,11 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
         payload["instructionCues"] = routing.pop("instructionCues")
         routing["agentJudgment"] = cues.AGENT_JUDGMENT
         payload["cueReview"] = routing
+        if not args.no_context:
+            from .. import shared
+            advice = shared.entry(root, project, str(task.get("goal") or ""))
+            if advice:
+                payload["sharedKnowledge"] = advice
         if linked - set(related):
             payload["undeclaredProjects"] = sorted(linked - set(related))
         if project:
@@ -1518,6 +1523,8 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
             print(json.dumps(recovered_context, ensure_ascii=False, separators=(",", ":")))
     if not args.json_output and payload.get("undeclaredProjects"):
         print("  Review projectId and relatedProjects for references to: " + ", ".join(payload["undeclaredProjects"]))
+    if not args.json_output and payload.get("sharedKnowledge"):
+        shared.display(payload["sharedKnowledge"])
     if project and not args.json_output:
         if payload.get("bbs"):
             bbs.display(payload["bbs"])
@@ -1584,6 +1591,8 @@ def configure_work_parser(parser: argparse.ArgumentParser) -> None:
         "Raw verify run evidence is not a native check report."
     )
     complete.add_argument("--summary")
+    complete.add_argument("--suggest-practice", nargs=3, metavar=("SUBJECT", "STATEMENT", "EVIDENCE"),
+                          help="save a pending user-local suggestion only after successful completion")
     complete.add_argument("--used-knowledge", action="append", default=[], metavar="REF",
                           help="repeat for durable facts actually used (ID, knowledge reference or task alias)")
     complete.add_argument("--knowledge-review", choices=("updated", "unchanged", "pending"),
@@ -1792,6 +1801,10 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             from .retrieval_review import attest
             try:
                 used = attest(root, getattr(args, "used_knowledge", []))
+                draft = None
+                if getattr(args, "suggest_practice", None):
+                    from .. import shared
+                    draft = shared.completion_draft(root, args.suggest_practice)
             except ValueError as exc:
                 raise TaskStateError(str(exc)) from exc
             payload = complete_work(
@@ -1822,6 +1835,8 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             atomic_json_write(task_state_path(root), task)
             payload["task"] = task
             payload["completionReview"] = review
+            if draft:
+                payload["sharedSuggestion"] = shared.capture(root, draft)
             from .context_recovery import boundary_receipt
             payload["contextRecovery"] = boundary_receipt(root)
             from .guidance import observe
@@ -1940,6 +1955,11 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
                   f"{'PASS' if payload['knowledgeValidation']['ok'] else 'RECONCILE'}")
         else:
             print(f"PASS: work completed · {payload['task']['goal']}")
+        if suggestion := payload.get("sharedSuggestion"):
+            if "warning" in suggestion:
+                print("  " + suggestion["warning"])
+            else:
+                print(f"  Shared practice: {suggestion['status']} · shared read {suggestion['id']}")
         from .retrieval_review import display
         display(payload.get("retrievalReview"))
         if not brief:

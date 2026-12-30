@@ -158,17 +158,7 @@ def compare_knowledge(root, provider, queries, prefix, *, preview=False, cached=
     except (KnowledgeError, ContextProjectionError) as exc:
         raise ValueError("cannot prepare knowledge comparison, validate the inventory") from exc
     if cached:
-        from .embedding_cache import lookup
-        import sqlite3
-        try:
-            stored = lookup(root, provider, prefix, active.values())
-        except sqlite3.Error as exc:
-            raise ValueError("cannot read embedding cache") from exc
-        if len(stored) != len(active):
-            raise ValueError("incomplete cache, run inference refresh")
-        vectors = list(stored.values()) + _vectors(provider, texts)
-        if len(set(map(len, vectors))) != 1:
-            raise ValueError("incompatible vector dimensions")
+        vectors = cached_vectors(root, provider, prefix, active, texts)
     else:
         vectors = _vectors(provider, texts)
     results = []
@@ -178,3 +168,18 @@ def compare_knowledge(root, provider, queries, prefix, *, preview=False, cached=
         results.append(dict(query=q, lexical=matches, vector=nearest,
                             cosine=[round(scores[key], 5) for key in nearest], hybrid=_fusion(matches, nearest)))
     return dict(report, dimensions=len(vectors[0]), results=results)
+
+
+def cached_vectors(root, provider, prefix, active, texts):
+    from .embedding_cache import lookup
+    import sqlite3
+    try:
+        stored = lookup(root, provider, prefix, active.values())
+    except sqlite3.Error as exc:
+        raise ValueError("cannot read embedding cache") from exc
+    if len(stored) != len(active):
+        raise ValueError("incomplete cache, run inference refresh")
+    vectors = list(stored.values()) + _vectors(provider, texts)
+    if len(set(map(len, vectors))) != 1:
+        raise ValueError("incompatible vector dimensions")
+    return vectors

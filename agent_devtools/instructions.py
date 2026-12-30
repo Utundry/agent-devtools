@@ -177,7 +177,9 @@ _RULES = {
         "or work complete with --knowledge-review, --acceptance-review and --review-note. Explain updated, "
         "reviewed with no additions needed, or pending. After a checkpoint, never claim knowledge was preserved "
         "without evidence. Optionally repeat --used-knowledge REF for applied facts, especially outside begin. "
-        "Review gaps before tuning scope, aliases or budget."
+        "Review gaps before tuning scope, aliases or budget. For transferable practices, check shared search "
+        "and optionally use --suggest-practice SUBJECT STATEMENT EVIDENCE. Keep secrets out. "
+        "Only confirm a shared revision with explicit user approval."
     ),
     "tips": (
         "Optional workflow and diagnostic commands.",

@@ -1070,7 +1070,10 @@ def prepare_context(
     adapt_domains: bool = True,
     preview: bool = False,
     language_profile_override: Any = _PROFILE_UNSET,
+    preview_embeddings: tuple[dict[str, float], str] | None = None,
 ) -> dict[str, Any]:
+    if preview_embeddings is not None and not (preview and entry_catalogue and not include_historical):
+        raise ContextProjectionError("embedding replay requires an entry preview")
     if language_profile_override is not _PROFILE_UNSET and not preview:
         raise ContextProjectionError("language profile overrides are preview-only")
     if preview and sanitation is not None:
@@ -1214,23 +1217,27 @@ def prepare_context(
 
     embedding_info = None
     inference_policy = project_config.get("inference")
-    if (entry_catalogue and not preview and not include_historical and sanitation is None and eligible_records
+    similarities = {}
+    if preview_embeddings is not None:
+        similarities, ranking = preview_embeddings
+        embedding_info = {"status": "ready", "ranking": ranking}
+    elif (entry_catalogue and not preview and not include_historical and sanitation is None and eligible_records
             and ("inference" not in project_config or (isinstance(inference_policy, dict) and "retrieval" in inference_policy))):
         from ..core.embedding_cache import entry_matches
         similarities, embedding_info = entry_matches(root, eligible_records, query)
-        if similarities:
-            primary_ids = {item["record"]["id"] for item in candidates}
-            weak = {item["record"]["id"]: item for item in related_candidates}
-            for item in scored_records:
-                key = item["record"]["id"]
-                if key in primary_ids or key not in similarities:
-                    continue
-                previous = weak.get(key, item)
-                score = similarities[key]
-                weak[key] = {**previous, "embeddingScore": score,
-                             "reason": [*previous["reason"], f"related:embedding:{score:.3f}"]}
-            related_candidates = list(weak.values())
-            relevance_omitted = len(eligible_records) - len(primary_ids) - len(weak)
+    if similarities:
+        primary_ids = {item["record"]["id"] for item in candidates}
+        weak = {item["record"]["id"]: item for item in related_candidates}
+        for item in scored_records:
+            key = item["record"]["id"]
+            if key in primary_ids or key not in similarities:
+                continue
+            previous = weak.get(key, item)
+            score = similarities[key]
+            weak[key] = {**previous, "embeddingScore": score,
+                         "reason": [*previous["reason"], f"related:embedding:{score:.3f}"]}
+        related_candidates = list(weak.values())
+        relevance_omitted = len(eligible_records) - len(primary_ids) - len(weak)
     possibly_related, related_estimated = _select_related(related_candidates, outcomes)
     # The entry call may offer a tiny catalogue when no useful primary item
     # fits/is found. Never mark catalogue entries as relevance matches or
