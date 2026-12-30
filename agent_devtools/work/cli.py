@@ -1427,6 +1427,10 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
         payload["cueReview"] = routing
         if not args.no_context:
             from .. import shared
+            from .. import maiden
+            count = maiden.unread(root)
+            if count:
+                payload["maidenUnread"] = count
             advice = shared.entry(root, project, str(task.get("goal") or ""))
             if advice:
                 payload["sharedKnowledge"] = advice
@@ -1523,6 +1527,8 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
             print(json.dumps(recovered_context, ensure_ascii=False, separators=(",", ":")))
     if not args.json_output and payload.get("undeclaredProjects"):
         print("  Review projectId and relatedProjects for references to: " + ", ".join(payload["undeclaredProjects"]))
+    if not args.json_output and payload.get("maidenUnread"):
+        print(f"  MAIDEN: {payload['maidenUnread']} unread suggestions · maiden suggestions")
     if not args.json_output and payload.get("sharedKnowledge"):
         shared.display(payload["sharedKnowledge"])
     if project and not args.json_output:

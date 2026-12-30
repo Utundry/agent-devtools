@@ -204,7 +204,16 @@ def _routes(root, operation, data, *, automatic=False):
     config = read_config(root)
     require_locks(root, config)
     rules = _trusted_rules(root) if operation == "embed" and data in EMBED_DATA else {}
+    maiden_routes = {}
+    if automatic and operation == "generate" and data == "knowledge":
+        from .maiden import trusted_generation
+        if "maiden" in config:
+            _check(isinstance(config["maiden"], dict) and config["maiden"].get("enabled") is True,
+                   "project disabled MAIDEN")
+        maiden_routes = trusted_generation(root)
     policy = config.get("inference", {})
+    if maiden_routes and "inference" not in config:
+        policy = {"allowZones":["lan"], "allowData":["knowledge"], "allowHttpKnowledge":True}
     if rules and "inference" not in config:
         policy = {"allowZones": [r["zone"] for r in rules.values()], "allowData": list(EMBED_DATA),
                   "allowHttpKnowledge": True}
@@ -219,6 +228,8 @@ def _routes(root, operation, data, *, automatic=False):
     path = projects.home() / "inference.json"
     _check(not path.is_symlink() and checkout not in path.parents, "expected user inference.json outside checkout")
     providers, grants = _load(path)
+    _check(not providers.keys() & maiden_routes.keys(), "MAIDEN provider ID already in inference.json")
+    providers.update(maiden_routes)
     allowed = {g["provider"] for g in grants if g["operation"] == operation and g["data"] == data
                and Path(g["root"]) == checkout and (not automatic or g.get("automatic"))}
     rows = []
@@ -230,7 +241,7 @@ def _routes(root, operation, data, *, automatic=False):
             synthetic = data == "synthetic" and policy.get("allowHttpSynthetic")
             knowledge = (data in EMBED_DATA and operation == "embed"
                          and provider.get("autoTrustLan") and policy.get("allowHttpKnowledge"))
-            if not (synthetic or knowledge):
+            if not (synthetic or knowledge or (name in maiden_routes and policy.get("allowHttpKnowledge"))):
                 reasons.append("http-lan-policy-denied" if provider.get("autoTrustLan") else "http-synthetic-only-opt-in")
         if not model:
             reasons.append("unsupported-operation")
@@ -240,7 +251,9 @@ def _routes(root, operation, data, *, automatic=False):
                          and provider["url"] == rule["url"] and model
                          and (zone == "local" or provider.get("autoTrustLan") is True
                               or provider["url"].startswith("https://")))
-        if rules and "inference" not in config and not inherited:
+        if name in maiden_routes:
+            inherited = True
+        if (rules or maiden_routes) and "inference" not in config and not inherited:
             reasons.append("outside-default-route")
         if name not in allowed and not inherited:
             reasons.append("no-user-grant")

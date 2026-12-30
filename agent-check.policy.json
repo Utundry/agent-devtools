@@ -221,6 +221,7 @@
         "agent_devtools/projects.py",
         "agent_devtools/bbs.py",
         "agent_devtools/shared.py",
+        "agent_devtools/maiden.py",
         "agent-tools.json",
         "agent-check.policy.json"
       ],

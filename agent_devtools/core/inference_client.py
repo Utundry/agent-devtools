@@ -67,7 +67,18 @@ def probe(provider, operation):
     return _validate(_post(provider, model, path, body), model, operation)
 
 
-def _post(provider, model, path, body, *, timeout=15):
+def _post(provider, model, path, body, *, timeout=15, background=False):
+    if background:
+        return _request(provider, model, path, body, timeout=timeout)
+    from ..maiden import foreground, COOLDOWN
+    foreground(timeout + COOLDOWN)
+    try:
+        return _request(provider, model, path, body, timeout=timeout)
+    finally:
+        foreground(COOLDOWN)
+
+
+def _request(provider, model, path, body, *, timeout):
     zone = provider["zone"]
     url = urlsplit(provider["url"])
     if zone not in ("local", "lan") or url.scheme not in ("http", "https"):

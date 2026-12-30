@@ -335,6 +335,13 @@ def parser() -> argparse.ArgumentParser:
     context_cli.configure_parser(context)
     context_cli.configure_source_commands(sub)
     from . import bbs, projects, cues, inference, shared
+    from . import maiden
+    maintenance = sub.add_parser(
+        "maiden", help="MAIDEN background knowledge review",
+        description="MAIDEN — Maintenance AI for Documentation, Evaluation and Navigation",
+    )
+    maintenance.add_argument("action", choices=maiden.ACTIONS)
+    maintenance.add_argument("--provider", help="synthetic benchmark only")
     shared.configure(sub.add_parser("shared", help="local preferences, practices and configuration advice"))
     bbs.configure(sub.add_parser("bbs", help="local cross-project notices and replies"))
     inference.configure(sub.add_parser("inference", help="plan model routes or probe a local/LAN provider"))
@@ -618,6 +625,9 @@ def dispatch(args: argparse.Namespace, raw_argv: list[str], cli_parser: argparse
     if args.command == "inference":
         from . import inference
         return inference.main(discover_project_root(), args)
+    if args.command == "maiden":
+        from . import maiden
+        return maiden.main(discover_project_root(), args)
     if args.command == "shared":
         from . import shared
         return shared.main(discover_project_root(), args)
@@ -740,6 +750,12 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             root = None
         if root is not None:
+            if exit_code == 0 and counted.parsed and counted.parsed.command != "maiden":
+                try:
+                    from . import maiden
+                    maiden.pulse(root)
+                except Exception:
+                    pass  # Optional maintenance must not break ordinary commands.
             _record_cli_metric(
                 root,
                 command=_metric_command(raw_argv) if counted.parsed else "unparsed",
