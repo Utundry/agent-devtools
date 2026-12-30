@@ -1221,7 +1221,7 @@ def configure_begin_parser(parser: argparse.ArgumentParser) -> None:
     configure_output(parser, "task_begin")
 
 
-def _render_begin_knowledge(projection: dict) -> None:
+def _render_begin_knowledge(projection: dict, *, brief=False) -> None:
     from .agent_context_view import render_item
     primary = projection.get("knowledge", [])
     related = projection.get("possiblyRelated", [])
@@ -1234,7 +1234,8 @@ def _render_begin_knowledge(projection: dict) -> None:
             continue  # The numerical budget omission below is more specific.
         print(f"  {warning}")
     coverage = projection.get("knowledgeCoverage", {})
-    if coverage.get("markdownRecords"):
+    if coverage.get("markdownRecords") and (not brief or
+            coverage.get("markdownFilesWithKnowledge") != coverage.get("markdownFiles")):
         print(f"  sources: JSON={coverage['jsonRecords']}; Markdown={coverage['markdownRecords']} "
               f"records in {coverage['markdownFilesWithKnowledge']}/{coverage['markdownFiles']} files")
     facts = projection.get("retrievalDiagnostics", {})
@@ -1244,6 +1245,8 @@ def _render_begin_knowledge(projection: dict) -> None:
         if "cached" in embedding:
             parts.append(f"{embedding['cached']}/{embedding['records']} cached")
         if embedding["status"] == "ready":
+            if embedding.get("ranking") == "hybrid":
+                parts.append("hybrid")
             parts.append(f"{embedding.get('relatedDelivered', 0)} vector-backed leads")
         else:
             parts.append("using standard retrieval")
@@ -1252,21 +1255,34 @@ def _render_begin_knowledge(projection: dict) -> None:
         print("  embeddings:", " · ".join(parts))
     if facts.get("aliasScopesUsed"):
         print("  query aliases (derived scope, not task declaration): " + ", ".join(facts["aliasScopesUsed"]))
-    for rows, label in ((primary, "durable context"),
-                        (related, "possibly related (weaker cues)"),
-                        (catalogue, "active catalogue (applicability not established)")):
+    groups = [(primary, "durable context"), (related, "possibly related (weaker cues)")]
+    order = (embedding or {}).get("readingOrder")
+    if order and order != [row["id"] for row in primary + related]:
+        by_id = {row["id"]: (row, label) for rows, label in groups for row in rows}
+        if sorted(order) == sorted(by_id) and len(by_id) == len(primary) + len(related):
+            groups = []
+            for key in order:
+                row, label = by_id[key]
+                if not groups or groups[-1][1] != label:
+                    groups.append(([], label))
+                groups[-1][0].append(row)
+    groups.append((catalogue, "active catalogue (applicability not established)"))
+    for rows, label in groups:
         if rows:
-            print(f"  {label}: {len(rows)}")
+            if not brief or label != "durable context" or order:
+                print(f"  {label}: {len(rows)}")
             for item in rows:
                 print(render_item(item, concise_source=True))
                 if label == "durable context" and item.get("mode") == "cue":
                     matches = [r for r in item.get("reason", []) if r.startswith(("scope:", "applicability:", "path:", "reference:", "subject:", "terms:"))]
+                    if brief:
+                        matches = [r for r in matches if not r.startswith("terms:")]
                     if matches:
                         print("  match: " + "; ".join(matches[:2]))
                     # Only one concise provenance explanation; detailed
                     # evidence remains in the structured projection.
                     admission = next((r for r in item.get("reason", []) if r.startswith("admission:primary:")), None)
-                    if admission:
+                    if admission and not brief:
                         print("  " + admission)
                 if label == "possibly related (weaker cues)":
                     # Show why a weak cue was delivered, not a claim of relevance.
@@ -1413,6 +1429,11 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
             payload["undeclaredProjects"] = sorted(linked - set(related))
         if project:
             payload["projects"] = projects.on_begin(root, project, related)
+            if not args.no_context and "warning" not in payload["projects"]:
+                from .. import bbs
+                notices = bbs.notify(project)
+                if notices:
+                    payload["bbs"] = notices
         if recovered_context is not None:
             payload["recoveredContext"] = recovered_context
     except (TaskStateError, WorkEntryError, KnowledgeError, ContextProjectionError) as exc:
@@ -1432,9 +1453,12 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
         for field in ("scope", "constraints", "definitionOfDone"):
             for value in task.get(field, []):
                 print(f"  {field}: {value}")
+    verbose = not args.json_output and is_verbose(root)
+    brief = (not verbose and entry["action"] == "started" and entry["alignmentReady"]
+             and not task.get("continuedFrom") and not args.handoff and not getattr(args, "recover_context", False))
     if args.json_output:
         emit(args, payload)
-    elif not is_verbose(root):
+    elif not verbose:
         context_summary = "off" if projection is None else str(projection.get("selectedRecords", 0))
         print(
             f"BEGIN: {entry['action']} · "
@@ -1442,7 +1466,7 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
             f"knowledge={payload['knowledge']['records']} · context={context_summary}"
         )
         if projection is not None:
-            _render_begin_knowledge(projection)
+            _render_begin_knowledge(projection, brief=brief)
         if payload["recovery"]["mode"] == "active-task-resume":
             print("  interruption recovery: active task resumed from project state")
             print("  project task state is authoritative; do not reconstruct progress from chat memory")
@@ -1468,7 +1492,10 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
     if not args.json_output:
         for row in payload["instructionCues"]:
             print(render_instruction(row))
-        cues.display(payload["cueReview"])
+        review = payload["cueReview"]
+        if brief:
+            review = {**review, "agentJudgment": "DevTools has no built-in AI. Verify hints and tune search. English for tools, user language for replies/docs."}
+        cues.display(review)
         _render_guidance(payload.get("guidance"))
         receipt = payload["recovery"].get("receipt") or {}
         if transferred_history.get("status") == "not-included-legacy":
@@ -1492,6 +1519,8 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
     if not args.json_output and payload.get("undeclaredProjects"):
         print("  Review projectId and relatedProjects for references to: " + ", ".join(payload["undeclaredProjects"]))
     if project and not args.json_output:
+        if payload.get("bbs"):
+            bbs.display(payload["bbs"])
         info = payload["projects"]
         if "warning" in info:
             print("  registry warning: " + info["warning"])
@@ -1902,18 +1931,35 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
         if payload["nextAction"]:
             print(f"Next: {payload['nextAction']}")
     elif args.work_command in {"complete", "finish"}:
-        print(f"PASS: work completed · {payload['task']['goal']}")
+        brief = not is_verbose(root) and args.work_command == "complete"
+        decision = payload["task"].get("completionVerification") or {}
+        action = payload.get("verificationAction", "recorded")
+        reason = payload.get("verificationReason", "")
+        if brief:
+            print(f"PASS: completed · verification: {action} · knowledge: "
+                  f"{'PASS' if payload['knowledgeValidation']['ok'] else 'RECONCILE'}")
+        else:
+            print(f"PASS: work completed · {payload['task']['goal']}")
         from .retrieval_review import display
         display(payload.get("retrievalReview"))
-        action = payload.get("verificationAction", "recorded")
-        print(f"  verification: {action}")
-        if payload.get("verificationReason"):
-            print("  reason: " + payload["verificationReason"])
-        decision = payload["task"].get("completionVerification") or {}
+        if not brief:
+            print(f"  verification: {action}")
+        if reason:
+            if brief and action == "executed":
+                reason = reason.removesuffix("; run work complete")
+                if reason == "cannot complete work without a successful check":
+                    reason = "no reusable PASS"
+            print("  reason: " + reason)
         if "executedSuites" in decision:
             print(f"  executed suites: {len(decision['executedSuites'])}")
         if payload.get("verificationPerformed") and payload.get("verificationOutput"):
-            print("  " + payload["verificationOutput"].replace("\n", "\n  "))
+            output = payload["verificationOutput"]
+            if brief and decision.get("sourceReport") and action == "executed":
+                from ..check.cli import report_header
+                # Only collapse a known successful header. Retain every suite and fallback diagnostic.
+                header = report_header("PASS", len(decision["coveredSuites"]), decision["sourceReport"])
+                output = output.removeprefix(header + "\n")
+            print("  " + output.replace("\n", "\n  "))
         if payload.get("semanticPromotions"):
             print(f"  durable promotions: {len(payload['semanticPromotions'])}")
         maintenance = payload.get("knowledgeMaintenance")
@@ -1922,7 +1968,8 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
                 print(render_instruction(row))
         if maintenance and _maintenance_visible(maintenance):
             print("  " + _maintenance_text(maintenance))
-        print(f"  knowledge: {'PASS' if payload['knowledgeValidation']['ok'] else 'RECONCILE'}")
+        if not brief:
+            print(f"  knowledge: {'PASS' if payload['knowledgeValidation']['ok'] else 'RECONCILE'}")
         guidance = payload.get("guidance")
         if guidance and maintenance and maintenance.get("candidateCount"):
             guidance = {**guidance, "hints": [h for h in guidance.get("hints", []) if h["id"] != "knowledge.affected"]}

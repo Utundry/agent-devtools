@@ -13,7 +13,8 @@ from . import projects
 from .core.configuration import read_config, require_locks
 
 OPERATIONS = ("embed", "rerank", "generate")
-DATA = ("task-query", "knowledge", "code", "logs", "synthetic")
+EMBED_DATA = ("task-query", "knowledge", "comparison-query")
+DATA = (*EMBED_DATA, "code", "logs", "synthetic")
 ZONES = ("local", "lan", "cloud")
 
 
@@ -126,56 +127,86 @@ def _load(path):
     return providers, grants
 
 
-def _trusted_local(root: Path) -> dict | None:
-    """User-only directory grant. Resolve the checkout, never a project-supplied ID."""
-    path = projects.home() / "trusted-local.json"
-    if not path.exists():
-        return None
-    checkout = root.resolve()
-    _check(not path.is_symlink() and checkout not in path.parents and path.is_file(),
-           "expected user trusted-local.json outside checkout")
-    with path.open("rb") as stream:
-        raw = stream.read(16385)
-    _check(len(raw) <= 16384, "trusted-local.json exceeds 16 KiB")
-    try:
-        rule = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique)
-    except (UnicodeError, RecursionError, ValueError):
-        raise ValueError("cannot read trusted-local.json") from None
+def _directory_match(rule, checkout, *, legacy=False):
     _check(isinstance(rule, dict) and set(rule) == {"version", "directories", "provider", "url",
            "zone", "automatic", "prefix", "minScore"} and type(rule["version"]) is int and rule["version"] == 1
            and isinstance(rule["provider"], str) and projects.ID.fullmatch(rule["provider"])
            and rule["zone"] in ("local", "lan") and isinstance(rule["url"], str)
-           and rule["automatic"] is True and rule["prefix"] in ("none", "qwen3", "nomic")
+           and type(rule["automatic"]) is bool and (not legacy or rule["automatic"])
+           and rule["prefix"] in ("none", "qwen3", "nomic")
            and type(rule["minScore"]) in (int, float) and 0 <= rule["minScore"] <= 1,
-           "invalid trusted-local.json v1")
+           "invalid trusted directory rule")
     directories = rule["directories"]
     _check(isinstance(directories, list) and 1 <= len(directories) <= 64,
            "expected 1..64 trusted directories")
     for value in directories:
         _check(isinstance(value, str) and Path(value).is_absolute() and Path(value).parent != Path(value)
                and ".." not in Path(value).parts, "expected absolute non-root trusted directory")
-    if any(Path(value) in checkout.parents for value in directories):
-        return rule
-    return None
+    return any(Path(value) in checkout.parents for value in directories)
+
+
+def _trusted_rules(root: Path) -> dict:
+    """Prefer the provider policy. Never merge it with legacy grants."""
+    home = projects.home()
+    path = home / "trusted-providers.json"
+    legacy = not (path.exists() or path.is_symlink())
+    if legacy:
+        path = home / "trusted-local.json"
+        if not path.exists():
+            return {}
+    checkout = root.resolve()
+    _check(not path.is_symlink() and checkout not in path.resolve().parents and path.is_file(),
+           "expected user trust file outside checkout")
+    with path.open("rb") as stream:
+        raw = stream.read(16385)
+    _check(len(raw) <= 16384, "trust file exceeds 16 KiB")
+    try:
+        config = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique)
+    except (UnicodeError, RecursionError, ValueError):
+        raise ValueError("cannot read trust file") from None
+    if legacy:
+        if _directory_match(config, checkout, legacy=True):
+            return {config["provider"]: dict(config, allowData=["knowledge", "task-query"])}
+        return {}
+    _check(isinstance(config, dict) and set(config) == {"version", "rules"}
+           and type(config["version"]) is int and config["version"] == 1
+           and isinstance(config["rules"], list), "invalid trusted-providers.json v1")
+    matches = {}
+    for entry in config["rules"]:
+        _check(isinstance(entry, dict) and "version" not in entry, "invalid provider rule")
+        rule = dict(entry, version=1)
+        _check(rule.pop("ranking", "supplemental") in ("supplemental", "hybrid"), "invalid ranking")
+        classes = rule.pop("allowData", None)
+        auto = rule.get("automatic")
+        _check(isinstance(classes, list) and classes and all(k in EMBED_DATA for k in classes)
+               and len(set(classes)) == len(classes) and type(auto) is bool
+               and (not auto or {"knowledge", "task-query"} <= set(classes)),
+               "invalid embedding data policy")
+        if _directory_match(rule, checkout):
+            name = rule["provider"]
+            _check(name not in matches, "overlapping directory grants for provider")
+            matches[name] = entry
+    _check(sum(r["automatic"] for r in matches.values()) <= 1, "ambiguous automatic provider")
+    return matches
 
 
 def _retrieval_settings(root, config):
     if "inference" in config:
         policy = config["inference"]
         return policy.get("retrieval") if isinstance(policy, dict) else None
-    rule = _trusted_local(root)
+    rule = next((r for r in _trusted_rules(root).values() if r["automatic"]), None)
     if rule:
-        return {key: rule[key] for key in ("provider", "prefix", "minScore")} | {"background": True}
+        return {key: rule[key] for key in ("provider", "prefix", "minScore")} | {"background": True, "ranking": rule.get("ranking", "supplemental")}
     return None
 
 
 def _routes(root, operation, data, *, automatic=False):
     config = read_config(root)
     require_locks(root, config)
-    rule = _trusted_local(root) if operation == "embed" and data in ("knowledge", "task-query") else None
+    rules = _trusted_rules(root) if operation == "embed" and data in EMBED_DATA else {}
     policy = config.get("inference", {})
-    if rule and "inference" not in config:
-        policy = {"allowZones": [rule["zone"]], "allowData": ["knowledge", "task-query"],
+    if rules and "inference" not in config:
+        policy = {"allowZones": [r["zone"] for r in rules.values()], "allowData": list(EMBED_DATA),
                   "allowHttpKnowledge": True}
     _check(isinstance(policy, dict) and set(policy) <= {"allowZones", "allowData", "allowHttpSynthetic", "allowHttpKnowledge", "retrieval"},
            "invalid project inference policy")
@@ -197,17 +228,19 @@ def _routes(root, operation, data, *, automatic=False):
         reasons = []
         if "httpSyntheticIP" in provider or provider.get("autoTrustLan"):
             synthetic = data == "synthetic" and policy.get("allowHttpSynthetic")
-            knowledge = (data in ("knowledge", "task-query") and operation == "embed"
+            knowledge = (data in EMBED_DATA and operation == "embed"
                          and provider.get("autoTrustLan") and policy.get("allowHttpKnowledge"))
             if not (synthetic or knowledge):
                 reasons.append("http-lan-policy-denied" if provider.get("autoTrustLan") else "http-synthetic-only-opt-in")
         if not model:
             reasons.append("unsupported-operation")
-        inherited = bool(rule and name == rule["provider"] and zone == rule["zone"]
+        rule = rules.get(name)
+        inherited = bool(rule and data in rule["allowData"] and zone == rule["zone"]
+                         and (not automatic or (rule["automatic"] and data != "comparison-query"))
                          and provider["url"] == rule["url"] and model
                          and (zone == "local" or provider.get("autoTrustLan") is True
                               or provider["url"].startswith("https://")))
-        if rule and "inference" not in config and not inherited:
+        if rules and "inference" not in config and not inherited:
             reasons.append("outside-default-route")
         if name not in allowed and not inherited:
             reasons.append("no-user-grant")
@@ -257,7 +290,10 @@ def main(root, args):
                 report = refresh(root, provider, args.prefix, name=args.provider, automatic=args.worker)
         elif args.inference_command == "compare":
             from .core.inference_benchmark import compare_knowledge
-            provider = _authorized(root, args.provider, "embed", "knowledge")
+            provider = _authorized(root, args.provider, "embed", "comparison-query")
+            if not args.cached:
+                _check(provider == _authorized(root, args.provider, "embed", "knowledge"),
+                       "provider changed during authorization")
             report = compare_knowledge(root, provider, args.query, args.prefix, preview=args.preview, cached=args.cached)
         elif args.inference_command == "benchmark":
             from .core.inference_benchmark import benchmark

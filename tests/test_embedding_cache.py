@@ -60,6 +60,59 @@ class EmbeddingCacheTests(unittest.TestCase):
                          zone="lan", url=self.provider["url"], automatic=True, prefix="qwen3", minScore=0.55)
         self.trust.write_text(json.dumps(self.rule))
 
+    def provider_rule(self, **changes):
+        return {**{k: v for k, v in self.rule.items() if k != "version"},
+                "allowData": ["knowledge", "task-query", "comparison-query"], **changes}
+
+    def policies(self, *rules):
+        self.file.with_name("trusted-providers.json").write_text(json.dumps(dict(version=1, rules=rules)))
+
+    def test_compare_requires_every_transmitted_class(self):
+        from agent_devtools import inference
+        from argparse import Namespace
+        self.trust_directory()
+        args = Namespace(inference_command="compare", provider="lm", query=["lamp"], prefix="none",
+                         cached=True, preview=False, json_output=True)
+        with patch("agent_devtools.core.inference_benchmark.compare_knowledge", return_value={}) as send, \
+                patch("builtins.print"):
+            self.assertEqual(2, inference.main(self.root, args))
+            self.policies(self.provider_rule(automatic=False, allowData=["comparison-query"]))
+            self.assertEqual(0, inference.main(self.root, args))
+            args.cached = False
+            self.assertEqual(2, inference.main(self.root, args))
+            send.assert_called_once()
+            self.policies(self.provider_rule())
+            self.assertEqual(0, inference.main(self.root, args))
+            self.config["inference"] = {"allowZones": ["lan"], "allowData": ["knowledge"],
+                                        "allowHttpKnowledge": True}
+            self.save()
+            self.assertEqual(2, inference.main(self.root, args))
+            self.assertEqual(2, send.call_count)
+
+    def test_provider_rules_isolate_grants_and_disable_legacy_fallback(self):
+        from agent_devtools.inference import _authorized, _retrieval_settings
+        self.trust_directory()
+        other = dict(self.provider, url="http://192.168.1.13:1234/v1")
+        self.file.write_text(json.dumps(dict(version=1, providers={"lm": self.provider, "other": other}, grants=[])))
+        self.policies(self.provider_rule(allowData=["knowledge", "task-query"]),
+                      self.provider_rule(provider="other", url=other["url"], automatic=False,
+                                         allowData=["comparison-query"]))
+        self.assertEqual("lm", _retrieval_settings(self.root, {})["provider"])
+        self.assertEqual(other, _authorized(self.root, "other", "embed", "comparison-query"))
+        for name, kind in (("other", "knowledge"), ("lm", "comparison-query"), ("lm", "code"), ("lm", "logs")):
+            with self.assertRaises(ValueError):
+                _authorized(self.root, name, "embed", kind)
+        with self.assertRaises(ValueError):
+            _authorized(self.root, "other", "embed", "comparison-query", automatic=True)
+        self.policies()
+        self.assertIsNone(_retrieval_settings(self.root, {}))
+        for rules in [[], [self.provider_rule(allowData=["logs"])], [self.provider_rule(url=other["url"])],
+                      [self.provider_rule(), self.provider_rule()],
+                      [self.provider_rule(), self.provider_rule(provider="other", url=other["url"])]]:
+            self.policies(*rules)
+            with self.assertRaises(ValueError):
+                _authorized(self.root, "lm", "embed", "knowledge")
+
     def test_inherited_retrieval_and_revocation(self):
         self.trust_directory()
         with patch.object(cache, "launch", return_value={"status": "started"}) as launch:
@@ -145,6 +198,54 @@ class EmbeddingCacheTests(unittest.TestCase):
             self.rules.write_text(self.rules.read_text().split("# Two")[0])
             self.assertEqual(1, self.refresh()["removed"])
             self.assertNotIn(b"Bulb.", cache._db(self.root).read_bytes())
+
+    def test_hybrid_reading_order_preserves_protected_rows_and_budget(self):
+        from agent_devtools.work.context_projection import _reading_order
+        from agent_devtools.work.cli import _render_begin_knowledge
+        import contextlib
+        import io
+        primary = [dict(id=k, mode="cue", reason=[]) for k in ("PIN", "EXACT", "A", "B")]
+        related = [dict(id="WEAK", mode="cue", reason=["related:embedding:0.910"])]
+        candidates = [dict(record=dict(id=r["id"], kind="decision"), reason=[]) for r in primary]
+        candidates[0]["applicability"] = "direct"
+        candidates[1]["exactIdentifiers"] = ["Foo"]
+        order = _reading_order(primary, related, candidates, {"B": .99, "WEAK": .91})
+        self.assertEqual(["PIN", "EXACT", "B", "A", "WEAK"], order)
+        order = _reading_order(primary, related, candidates, {"WEAK": .91})
+        self.assertEqual(["PIN", "EXACT", "A", "WEAK", "B"], order)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            _render_begin_knowledge(dict(knowledge=primary, possiblyRelated=related,
+                retrievalDiagnostics=dict(embeddings=dict(status="ready", ranking="hybrid",
+                                                           readingOrder=order, relatedDelivered=1))), brief=True)
+        text = out.getvalue()
+        self.assertLess(text.index("possibly related"), text.index("WEAK ·"))
+        self.assertLess(text.index("WEAK ·"), text.index("B ·"))
+        self.assertIn("durable context", text.split("WEAK ·")[1])
+        self.assertEqual(1, text.count("WEAK ·"))
+        self.assertEqual(["PIN", "EXACT", "A", "B"], [r["id"] for r in primary])
+
+    def test_hybrid_opt_in_and_fallback(self):
+        with patch.object(cache, "_vectors", return_value=[[1., 0.], [0., 1.]]):
+            self.refresh()
+        with patch.object(cache, "_query", return_value=[1., 0.]) as query:
+            baseline = self.entry(scope=["D-TWO"])
+            self.assertNotIn("readingOrder", baseline["retrievalDiagnostics"]["embeddings"])
+            self.config["inference"]["retrieval"]["ranking"] = "hybrid"
+            self.save()
+            hybrid = self.entry(scope=["D-TWO"])
+            self.assertEqual(["D-TWO", "D-ONE"], hybrid["retrievalDiagnostics"]["embeddings"]["readingOrder"])
+            for field in ("knowledge", "possiblyRelated", "estimatedTokens", "relatedEstimatedTokens"):
+                self.assertEqual(baseline[field], hybrid[field])
+            self.assertEqual(2, query.call_count)
+            self.config["inference"]["retrieval"]["ranking"] = "unknown"
+            self.save()
+            self.assertEqual("fallback", self.entry()["retrievalDiagnostics"]["embeddings"]["status"])
+            self.assertEqual(2, query.call_count)
+        self.trust_directory()
+        self.policies(self.provider_rule(ranking="hybrid"))
+        from agent_devtools.inference import _retrieval_settings
+        self.assertEqual("hybrid", _retrieval_settings(self.root, {})["ranking"])
 
     def test_begin_enrichment_fallback_and_consent(self):
         with patch.object(cache, "_vectors", return_value=[[1., 0.], [0., 1.]]):

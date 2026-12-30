@@ -146,6 +146,10 @@ def command_plan(root: Path, args: argparse.Namespace) -> int:
     return 0
 
 
+def report_header(status: str, selected: int, directory: str) -> str:
+    return f"{status}: {selected} selected suite(s) · report={directory}/report.json"
+
+
 def command_run(root: Path, args: argparse.Namespace) -> int:
     from .. import cues
     # The outer work complete command already owns routing and its presentation.
@@ -198,7 +202,7 @@ def command_run(root: Path, args: argparse.Namespace) -> int:
     else:
         selected = [str(item.get("id")) for item in plan.selected]
         status = str(report.get("status") or "unknown").upper()
-        print(f"{status}: {len(selected)} selected suite(s) · report={report.get('runDirectory')}/report.json")
+        print(report_header(status, len(selected), report.get("runDirectory")))
         for line in fallback_details(plan):
             print(line)
         for suite in selected:

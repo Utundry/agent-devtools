@@ -902,6 +902,21 @@ def _protected_delivery(item: dict[str, Any]) -> bool:
     return (_strong_delivery(item) and item["record"].get("kind") in {"requirement", "decision", "constraint"})
 
 
+def _reading_order(primary, related, candidates, similarities):
+    """Fuse only delivered leads. Keep structural matches ahead of model hints."""
+    from ..core.inference_benchmark import _fusion
+    protected = {item["record"]["id"] for item in candidates if _delivery_priority(item) < 4}
+    pinned = [row["id"] for row in primary if row["id"] in protected]
+    lexical = [row["id"] for row in primary if row["id"] not in protected]
+    remaining = lexical + [row["id"] for row in related]
+    vector = sorted((key for key in remaining if key in similarities),
+                    key=similarities.get, reverse=True)
+    if not vector:
+        return pinned + remaining
+    top = _fusion(lexical[:5], vector[:5])
+    return pinned + top + [key for key in remaining if key not in top]
+
+
 def _select_primary(candidates: list[dict[str, Any]], *, budget: int,
                     dedup_threshold: float, outcomes: dict | None = None) -> tuple[list[dict[str, Any]], int, int, int]:
     """Select direct constraints before optional depth upgrades.
@@ -1304,6 +1319,9 @@ def prepare_context(
         facts["embeddings"] = {**embedding_info, "relatedDelivered": sum(
             any(reason.startswith("related:embedding:") for reason in row["reason"])
             for row in possibly_related)}
+        if embedding_info.get("ranking") == "hybrid" and similarities:
+            facts["embeddings"]["readingOrder"] = _reading_order(
+                selected, possibly_related, candidates, similarities)
     if not selected:
         facts["emptyPrimaryReason"] = ("no-records" if not records else
             "no-lifecycle-eligible-records" if not eligible_records else

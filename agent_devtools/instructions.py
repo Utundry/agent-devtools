@@ -14,6 +14,41 @@ AGENT_JUDGMENT = (
     "the user's language for replies and user-facing docs."
 )
 
+_REVIEW = (
+    "Before checkpoint or completion, compare the request and implementation (architecture, invariants, "
+    "requirements, failure modes) with durable knowledge. Review affected records now. Source changes alone "
+    "do not prove staleness. Update or supersede canonical facts. Capture new rules once in marked Markdown "
+    "or subject-bearing cognition. Chat and release notes alone are insufficient.\n"
+    "work complete runs the semantic checkpoint for durable classification. For uncovered REQUIRED facts, "
+    "mark canonical Markdown or use `cognition checkpoint --promote-required`. "
+    "`cognition batch --stdin --promote-required` covers all required task candidates. After successful capture "
+    "retry only the checkpoint. Advisory events may be remembered by ID. Zero promotions is valid."
+)
+
+_EVIDENCE = (
+    "Treat assertion failures as verification results. Fix their causes without tool-failure registration. For external evidence use "
+    "`verify record --external-tool TOOL --label SCENARIO --status pass|fail --summary RESULT --artifact PATH` "
+    "(relative path) or --evidence. Link rechecks with --recheck-of latest and recovery with --fallback-for. "
+    "Attestations never replace native checks or acceptance."
+)
+
+_SHARED = {"knowledge": _REVIEW, "completion": _REVIEW, "failure": _EVIDENCE, "verification": _EVIDENCE}
+
+
+def batch_statements(items):
+    """Only factor explicitly shared suffixes within this one text response."""
+    shown = {}
+    for item in items:
+        record = item["record"]
+        text = record["statement"]
+        block = _SHARED.get(record["id"].removeprefix("instruction:"))
+        if block and text.endswith("\n" + block):
+            first = shown.setdefault(block, record["id"])
+            if first != record["id"]:
+                text = text.removesuffix(block) + f"Shared rules: see {first} above."
+        yield item["reference"], text
+
+
 # Stable names double as event identifiers. Full text is returned only on expansion.
 _RULES = {
     "database": (
@@ -39,24 +74,17 @@ _RULES = {
     ),
     "docs": (
         "Mark reusable rules in the registered canonical source.",
-        "Write user-facing documentation in the user's language unless explicitly directed otherwise. "
-        "Keep original quotations, requirements and identifiers intact. "
-        'Documentation discipline: when editing canonical docs, mark reusable requirements, decisions, constraints and '
-        'failure modes immediately after their headings. Separate independent rules, preserve stable IDs and '
-        'distinguish plans from implemented behavior. Register marked paths or globs in '
-        'knowledgeSources.markdown.include. Review changed sections for omissions and add verified source anchors or '
-        'mapped components where applicable. Leave transient reports and examples unmarked. Keep one canonical '
-        'representation. After task alignment is ready, prefer editing the existing canonical Markdown section for '
-        'reusable facts that belong in documentation. In sources enabled by `knowledgeSources.markdown.include`, mark '
-        'that section once (for example `<!-- knowledge: '
-        '{"id":"D-001","kind":"decision","subject":"component/contract","status":"active"} -->` immediately after its '
-        'heading; the body is the statement). Use a stable unique ID, known scope and verified source anchors where '
-        'relevant. For implementation links verify symbol:PATH::NAME with symbols PATH and store PATH#symbol:NAME. Improve existing links when using a fact, not by mass classification. Prefer a stable rule and its '
-        'source over copying a computed count; qualify historical facts by release/conditions. Optional '
-        'compactKnowledge.summary should state the actual reusable invariant; author constraints and exceptions for '
-        'essential conditions and bind statementSha256 to the exact statement. An excerpt or a delivered ID is not a '
-        'complete condition; do not infer missing semantics from the retrieval score. Do not mass-mark unrelated '
-        'documentation. Do not copy the same fact into JSON or journal.'
+        "Write user docs in the user's language unless directed otherwise. Preserve quotes, requirements and IDs. "
+        "After alignment, update canonical Markdown. Register paths/globs in knowledgeSources.markdown.include. "
+        "Separate reusable requirements, decisions, constraints and failure modes. Mark each once directly below "
+        "its heading, e.g. `<!-- knowledge: {\"id\":\"D-001\",\"kind\":\"decision\",\"subject\":\"component/contract\",\"status\":\"active\"} -->`. "
+        "The body is the statement. Keep IDs unique and stable. Include known scope and verified anchors or "
+        "mapped components. Verify symbol:PATH::NAME with symbols PATH and store PATH#symbol:NAME. "
+        "Review edited sections for omissions. Improve links as used. Leave examples and temporary "
+        "reports unmarked. Avoid bulk marking and duplicate JSON/journal entries. Distinguish plans from shipped behavior. Prefer sourced rules "
+        "to computed counts. Qualify history by release/conditions. Optional compactKnowledge.summary states the "
+        "invariant. Include essential constraints and exceptions and bind statementSha256 to the exact statement. "
+        "Never infer missing conditions from excerpts, IDs or scores."
     ),
     "cognition": (
         "Capture semantic events without duplicating documentation.",
@@ -77,19 +105,10 @@ _RULES = {
     ),
     "knowledge": (
         "Check affected facts and preserve required decisions.",
-        'Consult durable knowledge before changing behavior. A fresh clone may lack `.agent-work`. Project-owned '
-        '`.agent-knowledge` JSON and configured marked Markdown are durable. Pass known IDs via `begin --scope`, never '
-        'invent them. Read returned statements and expand excerpts by source or exact reference. Investigate coverage, '
-        'classification, retrieval and budget before explaining misses. Semantic checkpoint is the routine authority '
-        'for durable classification, invoked by work complete. For uncovered REQUIRED facts, mark canonical Markdown or'
-        ' use `cognition checkpoint --promote-required`. Combined `cognition batch --stdin --promote-required` covers '
-        'all required task candidates. After capture succeeds retry only the checkpoint. Advisory events may be '
-        'remembered by ID, zero promotions is valid. Before checkpoint or completion, review affected knowledge '
-        'candidates within this task (a changed source is not proof of stale meaning). Prefer updating existing '
-        'canonical facts or explicit supersession to duplicating them; perform a Knowledge Review: compare request and '
-        'implementation (architecture, invariants, requirements, failure modes) with existing durable knowledge; '
-        'capture new reusable facts in marked canonical Markdown or with subject-bearing cognition, not duplicate '
-        'records or mere release notes/chat.'
+        "Before changing behavior consult project .agent-knowledge JSON and registered Markdown. "
+        "A fresh clone may lack .agent-work. Pass only known IDs via begin --scope. Read statements, "
+        "expand excerpts by source or exact reference. Check coverage, classification, retrieval and budget "
+        "before explaining misses."
     ),
     "failure": (
         "Bind failure evidence and check retry limits before retrying.",
@@ -105,24 +124,17 @@ _RULES = {
         'fallback resolves the matching blocker. For an unrecorded failure already recovered by a later verify run, '
         'use --recovered for consecutive identical commands and labels, or --verification-id FAILED_ID --recovered-by PASS_ID. Do not loop. Optional work may fallback or skip; mandatory work blocks'
         ' completion until recovered. Always preserve already completed findings, evidence, decisions, and '
-        'verification. Fix assertion failures without separate tool-failure registration. For external observations use'
-        ' `verify record --external-tool <tool> --label <scenario> --status pass|fail --summary <result> --artifact '
-        '<relative-path>` or --evidence. Link rechecks with --recheck-of latest and recovered tool failures with '
-        '--fallback-for. Attestations never replace native checks or acceptance.'
+        'verification.'
     ),
     "verification": (
         "Check profile evidence and reuse an existing valid PASS.",
-        'Read-only development tasks may use `work complete --no-change` with an unchanged project snapshot, including '
-        'dirty or Gitless trees. No test PASS is claimed. For interim development checks use `check run --profile '
-        'affected`. Current bound PASS is reused even without Git. Do not repeat current checks. Raw commands and '
-        'verify run are not native reports. Review same-key diagnostics before enabling reuseWithinTask or '
-        'reuseAcrossTasksSeconds for deterministic suites. Keep required coverage. Deployment needs an operational '
-        'profile, artifact identity, rollback and target smoke evidence. Research uses `python devtools/agent/agent.py '
-        'verify research`. Other profiles record explicit evidence. Include untracked knowledge in canonical handoffs. '
-        'Fix assertion failures without separate tool-failure registration. For external observations use `verify '
-        'record --external-tool <tool> --label <scenario> --status pass|fail --summary <result> --artifact '
-        '<relative-path>` or --evidence. Link rechecks with --recheck-of latest and recovered tool failures with '
-        '--fallback-for. Attestations never replace native checks or acceptance.'
+        "Development: use `check run --profile affected` for interim checks. Reuse current bound PASS even without Git. "
+        "Raw commands and verify run cannot replace native reports. Read-only work with an unchanged snapshot "
+        "(including dirty or Gitless trees) permits `work complete --no-change` without claiming test PASS. "
+        "Check same-key diagnostics before enabling reuseWithinTask or reuseAcrossTasksSeconds for deterministic suites. "
+        "Preserve coverage. Deployment requires an operational profile, artifact identity, rollback and target smoke evidence. "
+        "Research: `python devtools/agent/agent.py verify research`. Other profiles need explicit evidence. "
+        "Include untracked knowledge in canonical handoffs."
     ),
     "config": (
         "Tune retrieval on misses. Respect locks and compare language changes before adoption.",
@@ -158,23 +170,14 @@ _RULES = {
     ),
     "completion": (
         "Review knowledge and acceptance before work complete.",
-        'Completion: alignment ready, technical verification passes, no unresolved blockers. Check user-visible outcome'
-        ' separately; delegate untestable necessary scenarios with reproducible numbered steps, expected observable '
-        'results and failure-report guidance. Mark user acceptance pending, not PASS; delegation is not evidence of a '
-        'successful test. Before checkpoint or completion, review affected knowledge candidates within this task (a '
-        'changed source is not proof of stale meaning). Prefer updating existing canonical facts or explicit '
-        'supersession to duplicating them; perform a Knowledge Review: compare request and implementation '
-        '(architecture, invariants, requirements, failure modes) with existing durable knowledge; capture new reusable '
-        'facts in marked canonical Markdown or with subject-bearing cognition, not duplicate records or mere release '
-        'notes/chat. Optionally repeat `--used-knowledge REF` for facts actually used, especially those found '
-        'outside begin. Review possible retrieval gaps before tuning scope, aliases or budget. Supply `work complete --knowledge-review` (updated/unchanged/pending), `--acceptance-review` '
-        '(accepted/pending/not-applicable), `--review-note` (specific evidence/reason/delegation). Distinguish updated '
-        'knowledge, reviewed with no additions needed (and why), and pending; never claim knowledge was preserved '
-        'solely because a checkpoint ran. Semantic checkpoint is the routine authority for durable classification, '
-        'invoked by work complete. For uncovered REQUIRED facts, mark canonical Markdown or use `cognition checkpoint '
-        '--promote-required`. Combined `cognition batch --stdin --promote-required` covers all required task '
-        'candidates. After capture succeeds retry only the checkpoint. Advisory events may be remembered by ID, zero '
-        'promotions is valid.'
+        "Require ready alignment, passing technical verification and no blockers. Check user-visible outcomes "
+        "separately. For necessary untested scenarios give reproducible numbered steps, expected results and "
+        "failure-report guidance. Keep user acceptance pending. Delegation does not prove PASS. "
+        "Use `complete updated|unchanged|pending accepted|pending|not-applicable \"evidence or delegation\"` "
+        "or work complete with --knowledge-review, --acceptance-review and --review-note. Explain updated, "
+        "reviewed with no additions needed, or pending. After a checkpoint, never claim knowledge was preserved "
+        "without evidence. Optionally repeat --used-knowledge REF for applied facts, especially outside begin. "
+        "Review gaps before tuning scope, aliases or budget."
     ),
     "tips": (
         "Optional workflow and diagnostic commands.",
@@ -194,6 +197,8 @@ def _record(name: str) -> dict[str, Any]:
         level = "mandatory"
     elif name in _RULES:
         summary, body = _RULES[name]
+        if name in _SHARED:
+            body += "\n" + _SHARED[name]
         level = "advisory" if name == "tips" else "conditional"
     else:
         raise ValueError("Unknown instruction. Choose " + ", ".join(["core", *_RULES]))

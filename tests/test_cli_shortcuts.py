@@ -35,6 +35,22 @@ class RoutineShortcuts(unittest.TestCase):
         path = self.root / ".agent-work" / "cli-overhead.jsonl"
         return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
+    def test_shared_rules_are_complete_in_isolation_and_factored_only_in_text_batches(self):
+        for first, second, phrase in (
+            ("instruction:completion", "instruction:knowledge", "cognition checkpoint --promote-required"),
+            ("instruction:failure", "instruction:verification", "verify record --external-tool"),
+        ):
+            batch = json.loads(self.cli("expand", first, second, "--json"))["items"]
+            for row in batch:
+                self.assertIn(phrase, row["record"]["statement"])
+            text = self.cli("expand", second, first)
+            self.assertEqual(1, text.count(phrase))
+            self.assertIn(f"see {second} above", text)
+            seen = self.cli("expand", first, second, "--seen", batch[0]["reference"])
+            self.assertIn(phrase, seen)
+            self.assertNotIn("Shared rules", seen)
+            self.assertIn(phrase, self.cli("expand", first))
+
     def test_instruction_batch_and_explicit_revisions(self):
         docs = "instruction:docs"
         one = json.loads(self.cli("expand", docs, "--json"))

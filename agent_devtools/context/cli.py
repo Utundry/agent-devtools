@@ -207,8 +207,9 @@ def _instruction_batch(root: Path, args: argparse.Namespace) -> int:
         emit(args, {"format": "agent-devtools-instruction-batch", "formatVersion": 1,
                     "items": items, "skipped": skipped})
     else:
-        for item in items:
-            print(f"{item['reference']}\n{item['record']['statement']}")
+        from ..instructions import batch_statements
+        for ref, text in batch_statements(items):
+            print(f"{ref}\n{text}")
         for ref in skipped:
             print(f"Already read: {ref}")
     for item in items:

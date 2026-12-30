@@ -106,6 +106,11 @@ class RoutineCompletionTests(unittest.TestCase):
         route.assert_called_once_with(self.root)
         self.assertEqual(1, stream.getvalue().count("Review fixture"))
         self.assertIn("PASS:", stream.getvalue())
+        self.assertNotIn("run work complete", stream.getvalue())
+        self.assertIn("no reusable PASS", stream.getvalue())
+        self.assertIn("cache=", stream.getvalue())
+        self.assertNotIn("selected suite(s) · report=", stream.getvalue())
+        self.assertTrue(load_task_state(self.root)["completionVerification"]["sourceReport"])
         self.assertEqual(1, len(self.reports()))
 
     def test_no_change_cli_and_report(self):

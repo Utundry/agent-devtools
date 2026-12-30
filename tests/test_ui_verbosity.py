@@ -53,6 +53,27 @@ class UIVerbosityTests(unittest.TestCase):
         finally:
             tmp.cleanup()
 
+    def test_brief_knowledge_preserves_policy_and_warnings(self):
+        from agent_devtools.work.cli import _render_begin_knowledge
+        projection = {
+            "knowledge": [dict(id="D-1", kind="constraint", mode="cue", subject="storage",
+                               summary="Keep revisions", constraints=["Preserve the API"],
+                               exceptions=["Temporary export"], reason=["terms:storage", "scope:files",
+                                                                      "admission:primary:terms"])],
+            "knowledgeCoverage": dict(jsonRecords=0, markdownRecords=1, markdownFilesWithKnowledge=1, markdownFiles=1),
+            "knowledgeDiagnostics": ["UNREGISTERED_MARKDOWN: docs/new.md"],
+            "retrievalDiagnostics": {"embeddings": {"status": "fallback"}},
+        }
+        for brief in (True, False):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                _render_begin_knowledge(projection, brief=brief)
+            for value in ("Keep revisions", "Preserve the API", "Temporary export", "scope:files",
+                          "UNREGISTERED_MARKDOWN: docs/new.md", "fallback", "D-1"):
+                self.assertIn(value, out.getvalue())
+            for value in ("terms:storage", "admission:primary:terms", "sources: JSON"):
+                self.assertEqual(not brief, value in out.getvalue())
+
     def test_compact_begin_omits_repeated_routine_boilerplate(self) -> None:
         tmp, root = self.make_root(VERBOSITY_COMPACT)
         try:

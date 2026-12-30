@@ -121,10 +121,13 @@ def entry_matches(root, records, query):
         settings = _retrieval_settings(root, read_config(root))
         if settings is None:
             return {}, None
-        if not isinstance(settings, dict) or set(settings) - {"provider", "prefix", "minScore", "background"}:
+        if not isinstance(settings, dict) or set(settings) - {"provider", "prefix", "minScore", "background", "ranking"}:
             raise ValueError
         name, prefix = settings["provider"], settings.get("prefix", "none")
         _, query_prefix = _prefixes(prefix)
+        ranking = settings.get("ranking", "supplemental")
+        if ranking not in ("supplemental", "hybrid"):
+            raise ValueError
         threshold = settings["minScore"]
         if type(threshold) not in (int, float) or not 0 <= threshold <= 1:
             raise ValueError
@@ -145,6 +148,6 @@ def entry_matches(root, records, query):
         if not vector or any(len(v) != len(vector) for v in cached.values()):
             return {}, dict(facts, status="fallback")
         scores = {key: math.fsum(a*b for a, b in zip(vector, v)) for key, v in cached.items()}
-        return {k: v for k, v in scores.items() if v >= threshold}, dict(facts, status="ready")
+        return {k: v for k, v in scores.items() if v >= threshold}, dict(facts, status="ready", ranking=ranking)
     except (OSError, ValueError, RuntimeError, sqlite3.Error, KeyError, TypeError):
         return {}, {"status": "fallback"}

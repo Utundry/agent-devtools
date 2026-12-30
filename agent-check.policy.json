@@ -219,6 +219,7 @@
         "agent_devtools/mcp_stdio.py",
         "agent_devtools/project.py",
         "agent_devtools/projects.py",
+        "agent_devtools/bbs.py",
         "agent-tools.json",
         "agent-check.policy.json"
       ],

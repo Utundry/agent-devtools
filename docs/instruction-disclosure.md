@@ -3,12 +3,18 @@
 
 The managed AGENTS.md block keeps mandatory gates and a map of conditional rules. Expand the relevant rule before its action even when no cue appeared. Begin selects short cues from alignment, task wording, scope, known changes and profile. It cannot observe every future edit. Project guidance is advisory and cannot disable mandatory or conditional rules. A displayed cue does not prove that the agent read or followed it.
 
+При обычном старте согласованной задачи компактный `begin` скрывает повторные счётчики и детали ранжирования. Предупреждения, выдержки и ссылки остаются видимыми. После потери контекста запустите `./adt begin` без цели для подробного восстановления. Если предыдущая выдача ещё доступна, `./adt context prepare --since HANDLE` позволяет запросить изменения относительно сохранённого снимка.
+
+При успешном завершении компактный `complete` показывает результат, причину запуска или повторного использования проверок и сведения о наборах тестов. Ссылку на исходный отчёт выполненной проверки можно найти в `./adt report --json` в поле `completionVerification.sourceReport`.
+
 ## Reference stability
 <!-- knowledge: {"id":"D-INSTRUCTION-EXPAND","kind":"constraint","subject":"workflow.instructions","status":"active","anchors":["agent_devtools/work/context_projection.py","agent_devtools/cli.py"]} -->
 
 Use `workflow show --json` to discover the catalog and `context expand instruction:docs` to read the current built-in documentation rule. The instruction namespace resolves only bundled rules, independently of project configuration. A revisionRef pins the SHA-256 of the statement. A stale digest fails and requires review of the current rule. Historical bodies are not archived.
 
 Для чтения нескольких правил используйте `./adt expand instruction:docs instruction:verification --compact`. Повтор одной редакции выдаётся один раз. Весь пакет проверяется до выдачи. Устаревшая закреплённая ссылка или ссылка другого типа блокирует весь пакет. Одиночный запрос без `--seen` сохраняет прежний формат.
+
+В текстовом ответе на `./adt expand instruction:completion instruction:knowledge` общая часть о пересмотре знаний приводится один раз. Вторая инструкция ссылается на первую в том же ответе. Аналогично объединены правила внешних проверок у `instruction:verification` и `instruction:failure`. Если первое правило пропущено через `--seen`, второе выводится полностью. Одиночные запросы и JSON сохраняют полный текст каждой выданной инструкции. Хеш редакции всегда относится к полному тексту.
 
 После чтения в текущем контексте агент может передать `--seen instruction:docs@SHA256`, подставив точную ссылку из ответа. Совпадающая редакция попадёт в `skipped`, а обновлённая будет показана при запросе по имени. После потери контекста запросите правила заново. Инструмент не выводит факт прочтения из истории вызовов.
 

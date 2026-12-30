@@ -334,7 +334,8 @@ def parser() -> argparse.ArgumentParser:
     context = sub.add_parser("context", help="local repository context/retrieval facade")
     context_cli.configure_parser(context)
     context_cli.configure_source_commands(sub)
-    from . import projects, cues, inference
+    from . import bbs, projects, cues, inference
+    bbs.configure(sub.add_parser("bbs", help="local cross-project notices and replies"))
     inference.configure(sub.add_parser("inference", help="plan model routes or probe a local/LAN provider"))
     cues.configure(sub.add_parser("cue", help="inspect contextual rules and record project decisions"))
     projects.configure(sub.add_parser("projects", help="manage local project checkouts and snapshots"))
@@ -616,6 +617,9 @@ def dispatch(args: argparse.Namespace, raw_argv: list[str], cli_parser: argparse
     if args.command == "inference":
         from . import inference
         return inference.main(discover_project_root(), args)
+    if args.command == "bbs":
+        from . import bbs
+        return bbs.main(discover_project_root(), args)
     if args.command == "projects":
         from . import projects
         return projects.main(discover_project_root(), args)
