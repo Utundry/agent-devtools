@@ -14,7 +14,9 @@ from contextlib import closing, contextmanager
 
 from . import inference, projects
 
-ACTIONS = ("status", "benchmark", "preview", "doctor", "queue", "suggestions", "pause", "resume", "stop")
+from .core import maiden_findings
+
+ACTIONS = maiden_findings.ACTIONS + ("status", "benchmark", "preview", "doctor", "queue", "suggestions", "pause", "resume", "stop")
 IDLE = 900
 COOLDOWN = 30
 
@@ -113,6 +115,9 @@ def database():
             PRIMARY KEY(root,key));
         CREATE TABLE IF NOT EXISTS details(root TEXT, key TEXT, reason TEXT, seen INTEGER DEFAULT 0,
             PRIMARY KEY(root,key));
+        CREATE TABLE IF NOT EXISTS feedback(root TEXT,key TEXT,action TEXT,stamp REAL,reason TEXT,
+            PRIMARY KEY(root,key));
+        CREATE TABLE IF NOT EXISTS maintenance(root TEXT PRIMARY KEY,until REAL);
         CREATE TABLE IF NOT EXISTS control(id INTEGER PRIMARY KEY, paused INTEGER DEFAULT 0,
             cooldown REAL DEFAULT 0, epoch INTEGER DEFAULT 0, launch REAL DEFAULT 0);
         INSERT OR IGNORE INTO control(id) VALUES(1);
@@ -141,7 +146,7 @@ def foreground(seconds):
         pass  # Foreground inference never depends on the maintenance queue.
 
 
-def pulse(root):
+def pulse(root, *, completed=False):
     root = str(root.resolve())
     if not selection(root):
         return
@@ -149,6 +154,10 @@ def pulse(root):
     with database() as db:
         db.execute("INSERT INTO projects(root,pulse) VALUES(?,?) ON CONFLICT(root) DO UPDATE SET pulse=excluded.pulse",
                    (root, now))
+        if completed:
+            db.execute("INSERT OR REPLACE INTO maintenance VALUES(?,?)", (root, now+1800))
+        else:
+            db.execute("DELETE FROM maintenance WHERE root=?", (root,))
         # A new pulse cancels a stop still draining its last request.
         db.execute("UPDATE control SET epoch=0 WHERE paused=0 AND epoch!=0")
         with lease() as free:
@@ -213,9 +222,12 @@ def candidates(root, route=None):
                 pairs[a, b] = max(score, pairs.get((a, b), 0))
     for a, b in sorted(pairs, key=lambda pair: (-pairs[pair], pair))[:100]:
         excerpts = [docs[a], docs[b]]
-        identity = [route["url"], route["models"]["generate"], route.get("thinking"), route.get("generation")] if route else []
-        key = hashlib.sha256(json.dumps([3, a, b, excerpts, identity], sort_keys=True).encode()).hexdigest()
-        yield key, a, b, excerpts
+        yield pair_key(route, a, b, excerpts), a, b, excerpts
+
+
+def pair_key(route, a, b, excerpts):
+    identity = [route["url"], route["models"]["generate"], route.get("thinking"), route.get("generation")] if route else []
+    return hashlib.sha256(json.dumps([3, a, b, excerpts, identity], sort_keys=True).encode()).hexdigest()
 
 
 def review(route, excerpts):
@@ -272,7 +284,8 @@ def step(db, root, pulse_time, epoch):
     if todo:
         key, a, b, excerpts = todo[0]
         if (provider(root) != route or not allowed(db, epoch)
-                or time.time()-pulse_time >= IDLE):
+                or (time.time()-pulse_time >= IDLE and not db.execute(
+                    "SELECT 1 FROM maintenance WHERE root=? AND until>?", (path,time.time())).fetchone())):
             return
         verdict, reason = review(route, excerpts)
         db.execute("INSERT OR REPLACE INTO details(root,key,reason) VALUES(?,?,?)", (path, key, reason))
@@ -290,8 +303,9 @@ def worker(epoch):
         last = ""
         while db.execute("SELECT 1 FROM control WHERE paused=0 AND epoch=?", (epoch,)).fetchone():
             now = time.time()
-            rows = db.execute("""SELECT root,pulse FROM projects WHERE pulse>? AND retry<=?
-                AND (pending>0 OR scanned<pulse) ORDER BY root<=?,root""", (now-IDLE, now, last)).fetchall()
+            rows = db.execute("""SELECT root,pulse FROM projects LEFT JOIN maintenance USING(root)
+                WHERE (pulse>? OR until>?) AND retry<=?
+                AND (pending>0 OR scanned<pulse) ORDER BY root<=?,root""", (now-IDLE, now, now, last)).fetchall()
             if not rows:
                 empty = empty or now
                 if now-empty >= 30 or not db.execute("SELECT 1 FROM projects WHERE pulse>?", (now-IDLE,)).fetchone():
@@ -308,14 +322,28 @@ def worker(epoch):
             time.sleep(2)
 
 
+def read_database(name="queue.sqlite"):
+    uri = (directory() / name).as_uri() + "?mode=ro"
+    return closing(sqlite3.connect(uri, uri=True, timeout=.05 if name == "queue.sqlite" else 0))
+
+
+def worker_active():
+    # A live worker holds BEGIN EXCLUSIVE. Probe with a shared read, never take its lease.
+    if not (directory() / "worker.sqlite").exists():
+        return False
+    try:
+        with read_database("worker.sqlite") as db:
+            db.execute("PRAGMA schema_version").fetchone()
+    except sqlite3.OperationalError as exc:
+        if getattr(exc, "sqlite_errorcode", None) in (5, 6) or str(exc) == "database is locked":
+            return True
+        raise
+    return False
+
+
 def unread(root):
     try:
-        if not (directory() / "queue.sqlite").exists() or not selection(root):
-            return 0
-        uri = (directory() / "queue.sqlite").as_uri() + "?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True, timeout=.05)) as db:
-            return db.execute("""SELECT count(*) FROM results JOIN details USING(root,key)
-                               WHERE root=? AND seen=0 AND verdict!='distinct'""", (str(root.resolve()),)).fetchone()[0]
+        return sum(not row["seen"] for row in maiden_findings.current(root))
     except Exception:
         return 0
 
@@ -325,6 +353,12 @@ def main(root, args):
     path = str(root)
     action = args.action
     try:
+        if args.mark_read and action != "suggestions":
+            raise ValueError("--mark-read is for suggestions only")
+        if getattr(args, "finding", None) and action not in maiden_findings.ACTIONS:
+            raise ValueError("unexpected finding ID")
+        if getattr(args, "reason", None) and action not in ("accept","dismiss","defer"):
+            raise ValueError("--reason is for a review decision")
         if action == "benchmark":
             from .core.maiden_benchmark import run
             if not args.provider:
@@ -345,10 +379,13 @@ def main(root, args):
             return 0
         if action in ("resume", "queue", "suggestions") and not selection(root):
             raise ValueError("project disabled")
-        if action == "status" and not (directory() / "queue.sqlite").exists():
+        if action in maiden_findings.ACTIONS or action == "suggestions":
+            return maiden_findings.command(root, args)
+        if action in ("status", "queue") and not (directory() / "queue.sqlite").exists():
             print("maiden: sleeping" if selection(root) else "maiden: disabled")
             return 0
-        with database() as db:
+        write = action in ("pause", "stop", "resume")
+        with (database() if write else read_database()) as db:
             if action in ("pause", "stop"):
                 db.execute("UPDATE control SET epoch=epoch+1,launch=0" +
                            (",paused=1" if action == "pause" else ""))
@@ -360,18 +397,8 @@ def main(root, args):
                 pulse(root)
                 print("maiden: resumed")
                 return 0
-            if action == "suggestions":
-                current = {row[0] for row in candidates(root, provider(root))}
-                for key, a, b, verdict in db.execute("SELECT key,a,b,verdict FROM results WHERE root=? ORDER BY a,b",
-                                                      (path,)):
-                    if key in current and verdict != "distinct":
-                        row = db.execute("SELECT reason FROM details WHERE root=? AND key=?", (path,key)).fetchone()
-                        print(json.dumps(dict(suggestion=verdict, records=[a, b], untrustedReason=row[0] if row else None)))
-                        db.execute("UPDATE details SET seen=1 WHERE root=? AND key=?", (path,key))
-                return 0
             paused, until = db.execute("SELECT paused,cooldown FROM control").fetchone()
-            with lease() as free:
-                state = "paused" if paused else "sleeping" if free else "yielding" if until > time.time() else "running"
+            state = "paused" if paused else "sleeping" if not worker_active() else "yielding" if until > time.time() else "running"
             row = db.execute("SELECT state,pending,pulse,scanned FROM projects WHERE root=?", (path,)).fetchone()
             print(f"maiden: {state} · enabled={bool(selection(root))}")
             if row:

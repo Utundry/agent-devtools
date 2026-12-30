@@ -98,6 +98,10 @@ def launch(root, name, prefix):
     return dict(status="started", pid=process.pid)
 
 
+class QueryFailure(ValueError):
+    """Fixed diagnostic codes only, never provider messages or query text."""
+
+
 def _query(provider, text):
     # A socket timeout alone cannot bound DNS or a slow stream.
     results = []
@@ -105,18 +109,31 @@ def _query(provider, text):
     def request():
         try:
             results.extend(_vectors(provider, [text], timeout=0.8))
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as exc:
+            if isinstance(exc, TimeoutError) or isinstance(exc.__context__, TimeoutError):
+                reason = "query-timeout"
+            elif str(exc).startswith("probe returned HTTP "):
+                reason = "provider-http"
+            elif isinstance(exc, OSError) or str(exc).startswith("probe connection"):
+                reason = "connection-failed"
+            else:
+                reason = "invalid-response"
+            results.append(QueryFailure(reason))
 
     worker = threading.Thread(target=request, daemon=True)
     worker.start()
     worker.join(1)
+    if worker.is_alive():
+        raise QueryFailure("query-timeout")
+    if results and isinstance(results[0], QueryFailure):
+        raise results[0]
     return results[0] if results else None
 
 
 def entry_matches(root, records, query):
     """Return optional similarity leads only. Failure cannot block canonical selection."""
     from ..inference import _authorized, _retrieval_settings
+    stage, facts = "configuration", {}
     try:
         settings = _retrieval_settings(root, read_config(root))
         if settings is None:
@@ -131,7 +148,9 @@ def entry_matches(root, records, query):
         threshold = settings["minScore"]
         if type(threshold) not in (int, float) or not 0 <= threshold <= 1:
             raise ValueError
+        stage = "knowledge-authorization"
         provider = _authorized(root, name, "embed", "knowledge")
+        stage = "cache-unavailable"
         cached = lookup(root, provider, prefix, records)
         facts = dict(records=len(records), cached=len(cached), status="cold")
         if len(cached) < len(records) and settings.get("background") is True:
@@ -141,13 +160,17 @@ def entry_matches(root, records, query):
             except (ValueError, OSError):
                 facts["refresh"] = "unavailable"
         if not cached or not query or len(query) > 512:
-            return {}, facts
+            return {}, dict(facts, reason="empty-cache" if not cached else "empty-query" if not query else "query-too-long")
+        stage = "query-authorization"
         if _authorized(root, name, "embed", "task-query", automatic=True) != provider:
             raise ValueError
+        stage = "query-failed"
         vector = _query(provider, query_prefix + query)
         if not vector or any(len(v) != len(vector) for v in cached.values()):
-            return {}, dict(facts, status="fallback")
+            return {}, dict(facts, status="fallback", reason="dimension-mismatch" if vector else "empty-response")
         scores = {key: math.fsum(a*b for a, b in zip(vector, v)) for key, v in cached.items()}
         return {k: v for k, v in scores.items() if v >= threshold}, dict(facts, status="ready", ranking=ranking)
+    except QueryFailure as exc:
+        return {}, dict(facts, status="fallback", reason=str(exc))
     except (OSError, ValueError, RuntimeError, sqlite3.Error, KeyError, TypeError):
-        return {}, {"status": "fallback"}
+        return {}, dict(facts, status="fallback", reason=stage)

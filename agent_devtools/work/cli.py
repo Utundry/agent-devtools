@@ -1242,6 +1242,8 @@ def _render_begin_knowledge(projection: dict, *, brief=False) -> None:
     embedding = facts.get("embeddings")
     if embedding:
         parts = [embedding["status"]]
+        if embedding.get("reason"):
+            parts.append(embedding["reason"])
         if "cached" in embedding:
             parts.append(f"{embedding['cached']}/{embedding['records']} cached")
         if embedding["status"] == "ready":
@@ -1427,10 +1429,10 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
         payload["cueReview"] = routing
         if not args.no_context:
             from .. import shared
-            from .. import maiden
-            count = maiden.unread(root)
-            if count:
-                payload["maidenUnread"] = count
+            from ..core import maiden_findings
+            selected = {row["id"] for group in ("knowledge", "possiblyRelated")
+                        for row in (projection or {}).get(group, []) if row.get("id")}
+            maiden_findings.attach(payload, root, selected, begin=True)
             advice = shared.entry(root, project, str(task.get("goal") or ""))
             if advice:
                 payload["sharedKnowledge"] = advice
@@ -1527,6 +1529,9 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
             print(json.dumps(recovered_context, ensure_ascii=False, separators=(",", ":")))
     if not args.json_output and payload.get("undeclaredProjects"):
         print("  Review projectId and relatedProjects for references to: " + ", ".join(payload["undeclaredProjects"]))
+    if not args.json_output and payload.get("maidenFindings"):
+        from ..core import maiden_findings
+        maiden_findings.display(payload)
     if not args.json_output and payload.get("maidenUnread"):
         print(f"  MAIDEN: {payload['maidenUnread']} unread suggestions · maiden suggestions")
     if not args.json_output and payload.get("sharedKnowledge"):
@@ -1872,6 +1877,9 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             payload["knowledgeReviewObservation"] = guidance["knowledgeReviewObservation"]
             if "knowledgeMaintenance" in guidance:
                 payload["knowledgeMaintenance"] = guidance.pop("knowledgeMaintenance")
+                from ..core import maiden_findings
+                affected = {row["knowledgeId"] for row in payload["knowledgeMaintenance"].get("candidates", [])}
+                maiden_findings.attach(payload, root, affected)
             if guidance.get("bestPractices"):
                 payload["configurationReview"] = guidance["bestPractices"]
             if guidance["hints"] or guidance["diagnostics"] or guidance["omitted"]:
@@ -1988,6 +1996,8 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             print("  " + output.replace("\n", "\n  "))
         if payload.get("semanticPromotions"):
             print(f"  durable promotions: {len(payload['semanticPromotions'])}")
+        from ..core import maiden_findings
+        maiden_findings.display(payload)
         maintenance = payload.get("knowledgeMaintenance")
         for row in payload.get("instructionCues", []):
             if row["expandRef"] == "instruction:knowledge":

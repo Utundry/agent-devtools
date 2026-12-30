@@ -4,6 +4,7 @@ from agent_devtools.operations import configure_output, emit
 
 import argparse
 import json
+import sys
 import math
 from pathlib import Path
 
@@ -617,8 +618,13 @@ def main(root: Path, args: argparse.Namespace) -> int:
             items = read_index(config, [args.path] if listing else references, listing=listing,
                                exact_only=not listing and args.knowledge is not None,
                                max_bytes=getattr(args, "max_bytes", 65536))
+            output = {"items": items}
+            if not listing:
+                from ..core import maiden_findings
+                ids = [knowledge["record"]["id"]] if args.knowledge is not None else []
+                maiden_findings.attach(output, root, ids, [item["id"] for item in items])
             if args.json_output:
-                print(json.dumps({"items": items}, ensure_ascii=False, separators=(",", ":")))
+                print(json.dumps(output, ensure_ascii=False, separators=(",", ":")))
             else:
                 for item in items:
                     location = f"{item['startLine']}-{item['endLine']}"
@@ -627,6 +633,8 @@ def main(root: Path, args: argparse.Namespace) -> int:
                     else:
                         print(f"--- {item['id']} · {item['path']}:{location}")
                         print(item["content"], end="" if item["content"].endswith("\n") else "\n")
+            if not listing and not args.json_output:
+                maiden_findings.display(output, file=sys.stderr)
             if not listing and args.knowledge is not None:
                 args.knowledge_access = ("implementationRead", knowledge["record"]["id"])
             return 0

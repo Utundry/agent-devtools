@@ -353,3 +353,21 @@ class EmbeddingCacheTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "incomplete cache"):
                 compare_knowledge(*args, cached=True)
             self.assertEqual(1, embed.call_count)
+
+    def test_fallback_reason_without_sensitive_text(self):
+        with patch.object(cache, "_vectors", return_value=[[1.,0.],[0.,1.]]):
+            self.refresh()
+        for error, reason in [(TimeoutError("secret"),"query-timeout"),
+                              (ConnectionError("secret"),"connection-failed"),
+                              (ValueError("probe returned HTTP 503"),"provider-http"),
+                              (ValueError("secret"),"invalid-response")]:
+            with patch.object(cache, "_vectors", side_effect=error):
+                facts = self.entry()["retrievalDiagnostics"]["embeddings"]
+                self.assertEqual(facts["reason"], reason)
+                self.assertEqual(facts["status"], "fallback")
+                self.assertNotIn("secret", str(facts))
+        with patch.object(cache,"_query",return_value=[1.]):
+            self.assertEqual(self.entry()["retrievalDiagnostics"]["embeddings"]["reason"],"dimension-mismatch")
+        self.grants[-1].pop("automatic")
+        self.save()
+        self.assertEqual(self.entry()["retrievalDiagnostics"]["embeddings"]["reason"],"query-authorization")

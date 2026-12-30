@@ -341,6 +341,9 @@ def parser() -> argparse.ArgumentParser:
         description="MAIDEN — Maintenance AI for Documentation, Evaluation and Navigation",
     )
     maintenance.add_argument("action", choices=maiden.ACTIONS)
+    maintenance.add_argument("finding", nargs="?", help="M-ID for read, accept, dismiss or defer")
+    maintenance.add_argument("--reason", help="optional local review note")
+    maintenance.add_argument("--mark-read", action="store_true", help="mark displayed suggestions as read")
     maintenance.add_argument("--provider", help="synthetic benchmark only")
     shared.configure(sub.add_parser("shared", help="local preferences, practices and configuration advice"))
     bbs.configure(sub.add_parser("bbs", help="local cross-project notices and replies"))
@@ -753,7 +756,7 @@ def main(argv: list[str] | None = None) -> int:
             if exit_code == 0 and counted.parsed and counted.parsed.command != "maiden":
                 try:
                     from . import maiden
-                    maiden.pulse(root)
+                    maiden.pulse(root, completed=getattr(counted.parsed, "work_command", None) == "complete")
                 except Exception:
                     pass  # Optional maintenance must not break ordinary commands.
             _record_cli_metric(

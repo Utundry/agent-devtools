@@ -79,6 +79,8 @@ class MaidenTests(unittest.TestCase):
                 review.assert_called_once()
         self.assertEqual(m.unread(self.root), 1)
         self.assertIn("different limits", self.cli("maiden","suggestions"))
+        self.assertEqual(m.unread(self.root), 1)
+        self.assertIn("different limits", self.cli("maiden", "suggestions", "--mark-read"))
         self.assertEqual(m.unread(self.root), 0)
         self.rules.write_text(self.rules.read_text().replace("frozen", "chilled"))
         self.assertNotIn("conflict", self.cli("maiden","suggestions"))
@@ -249,3 +251,89 @@ class MaidenTests(unittest.TestCase):
         store()
         with self.assertRaises(ValueError):
             m.provider(self.root)
+
+    def test_information_does_not_create_queue_or_worker(self):
+        self.enable()
+        for action in ("status", "queue", "suggestions", "doctor", "preview"):
+            self.cli("maiden", action)
+        self.assertFalse(m.directory().exists())
+        with m.database():
+            pass
+        self.assertIn("sleeping", self.cli("maiden", "queue"))
+        self.assertFalse((m.directory() / "worker.sqlite").exists())
+
+    def test_read_only_probe_respects_live_worker_and_never_opens_for_write(self):
+        import argparse
+        import contextlib
+        import io
+        self.enable()
+        with m.database(), m.lease() as free:
+            self.assertTrue(free)
+            connect = m.sqlite3.connect
+
+            def readonly(filename, **kwargs):
+                self.assertTrue(kwargs.get("uri"))
+                self.assertTrue(filename.endswith("?mode=ro"))
+                return connect(filename, **kwargs)
+
+            with patch.object(m.sqlite3, "connect", side_effect=readonly):
+                for action in ("status", "queue", "suggestions"):
+                    out = io.StringIO()
+                    args = argparse.Namespace(action=action, provider=None, mark_read=False)
+                    with contextlib.redirect_stdout(out):
+                        self.assertEqual(m.main(self.root, args), 0)
+                    if action != "suggestions":
+                        self.assertIn("running", out.getvalue())
+        self.assertFalse(m.worker_active())
+
+    def test_scoped_review_and_disposition(self):
+        from agent_devtools.core import maiden_findings as mf
+        self.enable()
+        self.rules.write_text(self.rules.read_text().replace('"id": "D-0"',
+            '"id": "D-0", "anchors":["example.py#symbol:demo"]'))
+        (self.root/"example.py").write_text("def demo(): pass\n")
+        with patch.object(m.subprocess, "Popen"):
+            m.pulse(self.root)
+        with m.database() as db, patch.object(m,"review",return_value=("overlap","model text")):
+            m.step(db, self.root, time.time(), 0)
+        payload = {}
+        mf.attach(payload, self.root, ["D-1"], begin=True)
+        self.assertNotIn("model text",str(payload))
+        ident = payload["maidenFindings"][0]["id"]
+        self.assertEqual(payload["maidenUnread"],1)
+        unrelated = {}
+        mf.attach(unrelated, self.root, ["unknown"])
+        self.assertEqual(unrelated,{})
+        with m.lease():
+            entry = json.loads(self.cli("begin", "--goal", "Review example function", "--scope", "D-0", "--json"))
+            self.assertEqual(entry["maidenFindings"][0]["id"], ident)
+            self.assertNotIn("model text",str(entry["maidenFindings"]))
+            result = json.loads(self.cli("read","--knowledge","D-0","--json"))
+            self.assertEqual(result["maidenFindings"][0]["id"],ident)
+            result = json.loads(self.cli("read","symbol:example.py::demo","--json"))
+            self.assertEqual(result["maidenFindings"][0]["id"],ident)
+        self.cli("maiden","defer",ident)
+        self.assertFalse(mf.current(self.root))
+        later = time.time() + 86401
+        with patch.object(mf.time, "time", return_value=later):
+            self.assertEqual(mf.current(self.root)[0]["id"],ident)
+        self.cli("maiden","dismiss",ident,"--reason","different scope")
+        self.assertFalse(mf.current(self.root))
+        self.assertEqual(json.loads(self.cli("maiden","read",ident))["reviewNote"],"different scope")
+        self.cli("maiden","accept",ident)
+        self.assertEqual(json.loads(self.cli("maiden","read",ident))["disposition"],"accept")
+        self.rules.write_text(self.rules.read_text().replace("frozen", "chilled"))
+        self.assertFalse(mf.current(self.root,include_reviewed=True))
+
+    def test_completion_extends_only_current_maintenance_window(self):
+        self.enable()
+        with patch.object(m.subprocess,"Popen"), patch.object(m,"time") as clock:
+            clock.time.return_value = 10000
+            m.pulse(self.root,completed=True)
+            clock.time.return_value = 11000
+            with m.database() as db, patch.object(m,"review",return_value=("distinct","different")) as model:
+                m.step(db,self.root,10000,0)
+                model.assert_called_once()
+                self.assertEqual(db.execute("SELECT until FROM maintenance").fetchone()[0],11800)
+                m.pulse(self.root)
+                self.assertIsNone(db.execute("SELECT until FROM maintenance").fetchone())
