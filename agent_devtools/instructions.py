@@ -233,6 +233,8 @@ def catalog() -> dict:
 
 
 def render(row: dict) -> str:
+    if row.get("repeatOffer") and row["level"] == "conditional":
+        return f"  conditional · context expand {row['expandRef']}"
     return f"  {row['level']} · context expand {row['expandRef']} · {row['summary']}"
 
 

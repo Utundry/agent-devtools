@@ -1433,6 +1433,7 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
             selected = {row["id"] for group in ("knowledge", "possiblyRelated")
                         for row in (projection or {}).get(group, []) if row.get("id")}
             maiden_findings.attach(payload, root, selected, begin=True)
+            args.maiden_count = len(payload.get("maidenFindings", []))
             advice = shared.entry(root, project, str(task.get("goal") or ""))
             if advice:
                 payload["sharedKnowledge"] = advice
@@ -1880,6 +1881,7 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
                 from ..core import maiden_findings
                 affected = {row["knowledgeId"] for row in payload["knowledgeMaintenance"].get("candidates", [])}
                 maiden_findings.attach(payload, root, affected)
+                args.maiden_count = len(payload.get("maidenFindings", []))
             if guidance.get("bestPractices"):
                 payload["configurationReview"] = guidance["bestPractices"]
             if guidance["hints"] or guidance["diagnostics"] or guidance["omitted"]:
@@ -1902,6 +1904,11 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
         emit(args, payload)
     elif args.work_command == "report":
         print("WORK REPORT")
+        cost = (payload.get("retrievalReview") or {}).get("cliBeforeCompletion") or {}
+        if cost.get("byCommand"):
+            top = sorted(cost["byCommand"].items(), key=lambda row: -row[1]["estimatedTokens"])[:3]
+            print(f"  CLI before completion: {cost['calls']} calls · ~{cost['outputEstimatedTokens']} output tokens · " +
+                  ", ".join(f"{key} ~{value['estimatedTokens']}" for key, value in top))
         from .retrieval_review import display
         display(payload.get("retrievalReview"))
         print(f"Status: {payload['status']} · task={payload['taskId']}")
@@ -1999,6 +2006,11 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
         from ..core import maiden_findings
         maiden_findings.display(payload)
         maintenance = payload.get("knowledgeMaintenance")
+        if maintenance:
+            from ..core.maiden_insights import source_review
+            checks = source_review(maintenance)
+            if checks:
+                print("  Source review · " + " · ".join(f"{k}: {', '.join(v[:3])}" for k,v in checks.items()))
         for row in payload.get("instructionCues", []):
             if row["expandRef"] == "instruction:knowledge":
                 print(render_instruction(row))

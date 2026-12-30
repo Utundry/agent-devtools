@@ -97,6 +97,8 @@ def _metric_details(root: Path, args: argparse.Namespace | None) -> dict:
         details["requestedCount"] = 1 + len(args.additional)
         if hasattr(args, "delivered_revisions"):
             details["instructionRevisions"] = args.delivered_revisions
+    if getattr(args, "maiden_count", 0):
+        details["maidenDisplayed"] = args.maiden_count
     if "taskId" in details and hasattr(args, "knowledge_access"):
         from .work.projection_delta import fingerprint
         action, ident = args.knowledge_access
@@ -344,6 +346,7 @@ def parser() -> argparse.ArgumentParser:
     maintenance.add_argument("finding", nargs="?", help="M-ID for read, accept, dismiss or defer")
     maintenance.add_argument("--reason", help="optional local review note")
     maintenance.add_argument("--mark-read", action="store_true", help="mark displayed suggestions as read")
+    maintenance.add_argument("--json", dest="insights_json", action="store_true", help="machine-readable insights")
     maintenance.add_argument("--provider", help="synthetic benchmark only")
     shared.configure(sub.add_parser("shared", help="local preferences, practices and configuration advice"))
     bbs.configure(sub.add_parser("bbs", help="local cross-project notices and replies"))

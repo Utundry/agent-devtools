@@ -138,11 +138,17 @@ def command_plan(root: Path, args: argparse.Namespace) -> int:
         return 0
 
     assert plan is not None
+    from . import config_impact
+    info = config_impact.explain(root, plan, args)
     payload = plan.to_dict() | {"base": args.base or "HEAD"}
+    if info:
+        payload["configurationImpact"] = info
     if args.json_output:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         print(render_selection_plan(plan, base=args.base, explain=args.explain))
+        if info:
+            config_impact.render(info)
     return 0
 
 
@@ -205,6 +211,10 @@ def command_run(root: Path, args: argparse.Namespace) -> int:
         print(report_header(status, len(selected), report.get("runDirectory")))
         for line in fallback_details(plan):
             print(line)
+        from . import config_impact
+        if info := config_impact.explain(root, plan, args):
+            config_impact.render(info)
+        groups = {}
         for suite in selected:
             item = (report.get("checks") or {}).get(suite) or {}
             cache = ((item.get("cache") or {}).get("status"))
@@ -225,7 +235,13 @@ def command_run(root: Path, args: argparse.Namespace) -> int:
                     suffix += " (" + ", ".join(decision["changed"]) + ")"
                 elif reason == "key-changed":
                     suffix += " (component unknown)"
-            print(f"  {suite}: {item.get('status', 'not-run')}{suffix}")
+            label = str(item.get("status", "not-run")) + suffix
+            if status == "PASS" and code == 0 and getattr(args, "parent_cue_review", None) is not None:
+                groups.setdefault(label, []).append(suite)
+            else:
+                print(f"  {suite}: {label}")
+        for label, names in groups.items():
+            print(f"  {', '.join(names)}: {label}")
         disabled = [suite for suite in selected if (report.get("checks", {}).get(suite) or {}).get("taskReuseDiagnostic", {}).get("reason") == "policy-disabled-same-key"]
         if disabled:
             print(f"  Task reuse disabled for {len(disabled)} same-key prior PASS suite(s): " + ", ".join(disabled[:6])

@@ -182,6 +182,8 @@ class ContextualCues(unittest.TestCase):
         self.assertFalse(report["useInferred"])
         metrics = report["cliBeforeCompletion"]
         self.assertEqual(8, metrics["calls"])
+        self.assertEqual(metrics["calls"], sum(r["calls"] for r in metrics["byCommand"].values()))
+        self.assertEqual(metrics["outputEstimatedTokens"], sum(r["estimatedTokens"] for r in metrics["byCommand"].values()))
         self.assertEqual(3, metrics["instructionDeliveries"])
         self.assertEqual(1, metrics["repeatInstructionDeliveries"])
         self.assertGreater(metrics["instructionOutputEstimatedTokens"], 0)

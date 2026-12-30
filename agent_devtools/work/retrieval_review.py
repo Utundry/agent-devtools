@@ -7,6 +7,7 @@ from .short_refs import resolve
 def activity(root, task_id):
     """Count distinct records per action from successful CLI receipts, without logging source text."""
     import json
+    import re
     from ..core.workspace import default_work_root
     path = default_work_root(root) / "cli-overhead.jsonl"
     seen = {"expanded": set(), "implementationRead": set()}
@@ -22,6 +23,7 @@ def activity(root, task_id):
         return {}
     partial = bool(offset)
     calls = failed = estimated = 0
+    commands = {}
     delivered = repeated = instruction_tokens = 0
     revisions = set()
     for line in data.splitlines()[int(partial):]:
@@ -34,9 +36,15 @@ def activity(root, task_id):
                 or row.get("format") != "agent-devtools-cli-overhead"):
             continue
         calls += 1
+        command = row.get("command", "")
+        if not isinstance(command,str) or not re.fullmatch(r"[a-z][a-z-]{0,25}(?: [a-z][a-z-]{0,25})?", command):
+            command = "other"
+        bucket = commands.setdefault(command, dict(calls=0, estimatedTokens=0))
+        bucket["calls"] += 1
         tokens = row.get("outputEstimatedTokens")
         if type(tokens) is int and tokens >= 0:
             estimated += tokens
+            bucket["estimatedTokens"] += tokens
         else:
             partial = True
         if row.get("exitCode") != 0:
@@ -55,7 +63,7 @@ def activity(root, task_id):
         if isinstance(action, str) and action in seen and isinstance(key, str):
             seen[action].add(key)
     return {**{k: len(v) for k, v in seen.items()}, "activityPartial": partial,
-            "cliBeforeCompletion": {"calls": calls, "nonzeroExits": failed,
+            "cliBeforeCompletion": {"calls": calls, "byCommand": commands, "nonzeroExits": failed,
                                     "outputEstimatedTokens": estimated,
                                     "instructionDeliveries": delivered,
                                     "repeatInstructionDeliveries": repeated,

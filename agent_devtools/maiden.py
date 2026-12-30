@@ -16,7 +16,7 @@ from . import inference, projects
 
 from .core import maiden_findings
 
-ACTIONS = maiden_findings.ACTIONS + ("status", "benchmark", "preview", "doctor", "queue", "suggestions", "pause", "resume", "stop")
+ACTIONS = maiden_findings.ACTIONS + ("status", "insights", "benchmark", "preview", "doctor", "queue", "suggestions", "pause", "resume", "stop")
 IDLE = 900
 COOLDOWN = 30
 
@@ -118,6 +118,8 @@ def database():
         CREATE TABLE IF NOT EXISTS feedback(root TEXT,key TEXT,action TEXT,stamp REAL,reason TEXT,
             PRIMARY KEY(root,key));
         CREATE TABLE IF NOT EXISTS maintenance(root TEXT PRIMARY KEY,until REAL);
+        CREATE TABLE IF NOT EXISTS events(root TEXT, stamp REAL, outcome TEXT, duration REAL);
+        CREATE INDEX IF NOT EXISTS events_time ON events(root,stamp);
         CREATE TABLE IF NOT EXISTS control(id INTEGER PRIMARY KEY, paused INTEGER DEFAULT 0,
             cooldown REAL DEFAULT 0, epoch INTEGER DEFAULT 0, launch REAL DEFAULT 0);
         INSERT OR IGNORE INTO control(id) VALUES(1);
@@ -176,33 +178,44 @@ def pulse(root, *, completed=False):
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **options)
 
 
-def semantic_pairs(root, active):
+def semantic_pairs(root, active, diagnostics=None):
     """Bound CPU use. No remote lookup or cache refresh on the maintenance path."""
     from .core.embedding_cache import lookup
+    facts = diagnostics if diagnostics is not None else {}
+    facts.update(active=len(active), semantic="disabled", compared=0, cached=0)
     try:
         config = inference._retrieval_settings(root, inference.read_config(root))
-        if not config or len(active) > 256:
+        if not config:
+            return
+        if len(active) > 256:
+            facts["semantic"] = "record-limit"
             return
         embed = inference._authorized(root, config["provider"], "embed", "knowledge", automatic=True)
         vectors = lookup(root, embed, config.get("prefix", "none"), active.values())
+        facts.update(cached=len(vectors), semantic="empty-cache" if not vectors else
+                     "partial-cache" if len(vectors)<len(active) else "ready")
     except (ValueError, KeyError, TypeError, OSError, sqlite3.Error):
+        facts["semantic"] = "cache-or-policy-unavailable"
         return
     from itertools import combinations
     from operator import mul
-    budget = 12000000
+    import math
+    budget = 33554432
     for a, b in combinations(sorted(vectors), 2):
         x, y = vectors[a], vectors[b]
         if len(x) != len(y):
             continue
         budget -= len(x)
         if budget < 0:
+            facts["semantic"] = "coordinate-limit"
             return
-        score = sum(map(mul, x, y))
+        facts["compared"] += 1
+        score = math.sumprod(x,y) if hasattr(math,"sumprod") else sum(map(mul,x,y))
         if score >= .84:
             yield (a, b), score
 
 
-def candidates(root, route=None):
+def candidates(root, route=None, *, diagnostics=None):
     from .core.inference_benchmark import _excerpt, active_records
     from .work.knowledge_inventory import project_records
     from collections import defaultdict, Counter
@@ -213,7 +226,7 @@ def candidates(root, route=None):
     for k in sorted(words):
         for word in words[k]:
             index[word].append(k)
-    pairs = dict(semantic_pairs(root, active))
+    pairs = dict(semantic_pairs(root, active, diagnostics))
     for a in sorted(words):
         overlap = Counter(b for w in words[a] if len(index[w]) <= 64 for b in index[w] if b > a)
         for b, count in overlap.items():
@@ -287,12 +300,20 @@ def step(db, root, pulse_time, epoch):
                 or (time.time()-pulse_time >= IDLE and not db.execute(
                     "SELECT 1 FROM maintenance WHERE root=? AND until>?", (path,time.time())).fetchone())):
             return
+        started = time.monotonic()
         verdict, reason = review(route, excerpts)
+        record_event(db, path, verdict, time.monotonic()-started)
         db.execute("INSERT OR REPLACE INTO details(root,key,reason) VALUES(?,?,?)", (path, key, reason))
         db.execute("INSERT OR IGNORE INTO results VALUES(?,?,?,?,?)", (path, key, a, b, verdict))
         todo.pop(0)
     db.execute("UPDATE projects SET scanned=?,pending=?,state=?,retry=0 WHERE root=?",
                (pulse_time, len(todo), "working" if todo else "done", path))
+
+
+def record_event(db, root, outcome, duration=None):
+    now = time.time()
+    db.execute("DELETE FROM events WHERE root=? AND stamp<?", (root, now-7*86400))
+    db.execute("INSERT INTO events VALUES(?,?,?,?)", (root,now,outcome,duration))
 
 
 def worker(epoch):
@@ -317,7 +338,16 @@ def worker(epoch):
                 last, stamp = rows[0]
                 try:
                     step(db, Path(last), stamp, epoch)
-                except Exception:
+                except Exception as exc:
+                    cause = "analysis-error"
+                    if isinstance(exc, ValueError):
+                        if str(exc).startswith("probe "):
+                            cause = "provider-error"
+                        elif str(exc).startswith(("invalid verdict", "incomplete response", "invalid probe")):
+                            cause = "response-error"
+                        elif str(exc).startswith(("request blocked", "project disabled", "unknown provider")):
+                            cause = "authorization-error"
+                    record_event(db, last, cause)
                     db.execute("UPDATE projects SET state='blocked',retry=? WHERE root=?", (now+120, last))
             time.sleep(2)
 
@@ -359,6 +389,8 @@ def main(root, args):
             raise ValueError("unexpected finding ID")
         if getattr(args, "reason", None) and action not in ("accept","dismiss","defer"):
             raise ValueError("--reason is for a review decision")
+        if getattr(args, "insights_json", False) and action != "insights":
+            raise ValueError("--json is for insights only")
         if action == "benchmark":
             from .core.maiden_benchmark import run
             if not args.provider:
@@ -367,6 +399,10 @@ def main(root, args):
             return 0
         if args.provider:
             raise ValueError("--provider is for benchmark only")
+        if action == "insights":
+            from .core.maiden_insights import show
+            show(root, args.insights_json)
+            return 0
         if action == "preview":
             rows = list(candidates(root))
             print(f"maiden: {len(rows)} candidate pairs (offline)")

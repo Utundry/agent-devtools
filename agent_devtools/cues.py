@@ -294,6 +294,8 @@ def scan(root, entry, profile, guidance, *, extra=(), linked=(), explicit=None, 
                 ref = row["revisionRef"]
                 if ref in events or len(events) < 256:
                     counts = events.setdefault(ref, {})
+                    if counts.get("offered") and not repeat and row.get("level") == "conditional" and ref.startswith("instruction:"):
+                        row["repeatOffer"] = True
                     counts["offered"] = counts.get("offered", 0) + 1
             atomic_json_write(path, history)
     except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:

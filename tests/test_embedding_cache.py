@@ -371,3 +371,17 @@ class EmbeddingCacheTests(unittest.TestCase):
         self.grants[-1].pop("automatic")
         self.save()
         self.assertEqual(self.entry()["retrievalDiagnostics"]["embeddings"]["reason"],"query-authorization")
+
+    def test_first_refresh_failure_allows_background_recovery(self):
+        self.config["inference"]["retrieval"]["background"] = True
+        self.save()
+        with patch.object(cache, "_vectors", side_effect=ValueError("provider offline")):
+            with self.assertRaises(ValueError):
+                self.refresh()
+        self.assertTrue(cache._db(self.root).exists())
+        with patch.object(cache, "launch",return_value={"status":"started"}) as launch:
+            result = self.entry()["retrievalDiagnostics"]["embeddings"]
+            self.assertEqual(result["reason"],"empty-cache")
+            launch.assert_called_once()
+        with patch.object(cache, "_vectors", return_value=[[1.,0.],[0.,1.]]):
+            self.assertEqual(self.refresh()["embedded"],2)

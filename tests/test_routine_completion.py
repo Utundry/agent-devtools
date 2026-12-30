@@ -20,6 +20,23 @@ from agent_devtools.work.state import TaskStateError, align_task, load_task_stat
 
 @unittest.skipUnless(shutil.which("git"), "Git is required")
 class RoutineCompletionTests(unittest.TestCase):
+    def test_config_impact_tracks_timing_without_weakening_selection(self):
+        from agent_devtools.check.config_impact import explain
+        plan = argparse.Namespace(fallback_full=True,source_classification={"agent-tools.json":["global"]})
+        args = argparse.Namespace(base=None,config=None,changed=[])
+        path = self.root / "agent-tools.json"
+        config = json.loads(path.read_text())
+        config["relatedProjects"] = [{"id":"example","relation":"test"}]
+        path.write_text(json.dumps(config))
+        info = explain(self.root,plan,args)
+        self.assertEqual(info["timing"],"changed-since-begin")
+        self.assertEqual(info["sections"],["relatedProjects"])
+        self.new_task()
+        self.assertEqual(explain(self.root,plan,args)["timing"],"unchanged-since-begin")
+        self.assertTrue(plan.fallback_full)
+        args.base="HEAD~1"
+        self.assertIsNone(explain(self.root,plan,args))
+
     def test_external_artifact_after_native_closeout(self):
         from agent_devtools.work.verification import record_external_verification
         from agent_devtools.work.cli import _work_report

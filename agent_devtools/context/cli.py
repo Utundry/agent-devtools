@@ -623,6 +623,7 @@ def main(root: Path, args: argparse.Namespace) -> int:
                 from ..core import maiden_findings
                 ids = [knowledge["record"]["id"]] if args.knowledge is not None else []
                 maiden_findings.attach(output, root, ids, [item["id"] for item in items])
+                args.maiden_count = len(output.get("maidenFindings", []))
             if args.json_output:
                 print(json.dumps(output, ensure_ascii=False, separators=(",", ":")))
             else:

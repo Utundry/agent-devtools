@@ -50,6 +50,9 @@ def lookup(root, provider, prefix, records):
     if not path.is_file():
         return {}
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.05)) as conn:
+        # A first refresh can roll back all DDL after a provider failure.
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='embeddings'").fetchone():
+            return {}
         return _read(conn, _inputs(root, provider, prefix, records))
 
 

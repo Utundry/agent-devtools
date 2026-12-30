@@ -302,6 +302,9 @@ def start_task(
     if path.exists() and not replace:
         raise TaskStateError("task state already exists; use task update or task start --replace")
     state = _base_state(goal)
+    from ..check.config_impact import snapshot
+    if digest := snapshot(root):
+        state["initialConfigDigest"] = digest
     from .read_only import project_boundary
     baseline = project_boundary(root)
     if baseline:

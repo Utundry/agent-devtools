@@ -163,6 +163,7 @@ class MaidenTests(unittest.TestCase):
         self.enable()
         with m.database() as db, patch.object(m, "time") as clock:
             clock.time.return_value = 10000
+            clock.monotonic.side_effect = lambda: clock.time()
             clock.sleep.side_effect = lambda seconds: setattr(clock.time, "return_value", clock.time()+seconds)
             db.execute("INSERT INTO projects(root,pulse) VALUES(?,?)", (str(self.root),clock.time()))
             with patch.object(m,"review",side_effect=ValueError("private text")) as model:
@@ -329,6 +330,7 @@ class MaidenTests(unittest.TestCase):
         self.enable()
         with patch.object(m.subprocess,"Popen"), patch.object(m,"time") as clock:
             clock.time.return_value = 10000
+            clock.monotonic.side_effect = lambda: clock.time()
             m.pulse(self.root,completed=True)
             clock.time.return_value = 11000
             with m.database() as db, patch.object(m,"review",return_value=("distinct","different")) as model:
@@ -337,3 +339,30 @@ class MaidenTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT until FROM maintenance").fetchone()[0],11800)
                 m.pulse(self.root)
                 self.assertIsNone(db.execute("SELECT until FROM maintenance").fetchone())
+
+    def test_insights_offline_and_existing_queue(self):
+        from agent_devtools.core.maiden_insights import snapshot
+        self.enable()
+        info = json.loads(self.cli("maiden","insights","--json"))
+        self.assertEqual((info["candidates"], info["pending"]), (1,1))
+        self.assertFalse(m.directory().exists())
+        with m.database() as db:
+            db.execute("INSERT INTO projects(root,pulse) VALUES(?,?)", (str(self.root),time.time()))
+            with patch.object(m,"review",return_value=("distinct","no common scope")):
+                m.step(db,self.root,time.time(),0)
+            m.record_event(db,str(self.root),"provider-error")
+        with patch.object(m,"review") as model, patch.object(m,"database",side_effect=AssertionError):
+            data = snapshot(self.root)
+            model.assert_not_called()
+        self.assertEqual(data["evaluations7d"],1)
+        self.assertEqual(data["errors7d"],{"provider-error":1})
+        self.assertIn("all-distinct", data["diagnostics"])
+        self.assertNotIn("no common scope",str(data))
+
+    def test_local_drift_excludes_file_fallback_and_updated_record(self):
+        from agent_devtools.core.maiden_insights import source_review
+        def row(granularity, changed):
+            return dict(knowledgeId="D-1",revisionChange=changed,reasons=[
+                dict(kind="source-changed",anchor="demo.py#symbol:main",granularity=granularity)])
+        self.assertFalse(source_review(dict(candidates=[row("file","unchanged"),row("symbol","changed")])))
+        self.assertTrue(source_review(dict(candidates=[row("symbol","unchanged")])))
