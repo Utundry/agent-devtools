@@ -17,7 +17,7 @@ def _writable(path):
 
 def deliveries(root, now):
     from .workspace import default_work_root
-    path = default_work_root(root) / "cli-overhead.jsonl"
+    path = default_work_root(root, create=False) / "cli-overhead.jsonl"
     count = 0
     if path.is_symlink() or not path.is_file():
         return None

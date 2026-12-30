@@ -467,8 +467,9 @@ def main(root: Path, args: argparse.Namespace) -> int:
                     links = implementation_ids(payload["record"])
                     if links:
                         payload["implementationIds"] = links
-                from ..cues import expanded
-                expanded(root, payload)
+                if not getattr(args, "inspection_only", False):
+                    from ..cues import expanded
+                    expanded(root, payload)
                 if payload.get("format") == "agent-devtools-instruction":
                     args.delivered_revisions = [payload["reference"]]
             if args.json_output:
@@ -624,7 +625,9 @@ def main(root: Path, args: argparse.Namespace) -> int:
                 ids = [knowledge["record"]["id"]] if args.knowledge is not None else []
                 maiden_findings.attach(output, root, ids, [item["id"] for item in items])
                 args.maiden_count = len(output.get("maidenFindings", []))
-            if args.json_output:
+            if getattr(args, "operation_sink", None):
+                emit(args, output)
+            elif args.json_output:
                 print(json.dumps(output, ensure_ascii=False, separators=(",", ":")))
             else:
                 for item in items:
@@ -651,7 +654,7 @@ def main(root: Path, args: argparse.Namespace) -> int:
                 "results": [_row(item) for item in report.results],
             }
             if args.json_output:
-                print(json.dumps(payload, ensure_ascii=False, indent=2))
+                emit(args, payload)
             else:
                 print(
                     f"context query: {args.query!r} · {len(report.results)} result(s) · "

@@ -28,7 +28,7 @@ def compact(name, payload):
                           for item in payload["items"]], "skipped": payload["skipped"]}
     if name in ("cue_scan", "context_expand"):
         return payload
-    result = _pick(payload, "status taskId nextAction instructionCues cueReview opportunities")
+    result = _pick(payload, "status taskId nextAction instructionCues cueReview opportunities maidenFindings maidenUnread")
     if name == "task_begin":
         entry = payload["entry"]
         from .work.agent_context_view import render_item
@@ -97,12 +97,24 @@ def _enum(*values):
     return {"type": "string", "enum": list(values)}
 
 
-def catalog():
+INSPECTION = frozenset({"context_expand", "context_query", "source_symbols", "source_read",
+                        "maiden_status", "maiden_suggestions"})
+
+
+def catalog(*, inspect=False):
     from .work.cli import _COGNITION_BATCH_KINDS
     text = {"type": "string", "minLength": 1}
     flag = {"type": "boolean"}
     event = _object(("kind", "text"), kind=_enum(*sorted(_COGNITION_BATCH_KINDS)), text=text, subject=text)
     definitions = {
+        "context_query": ("Search the local index for code, documentation and knowledge. No remote inference.",
+                          _object(("query",), query=text)),
+        "source_symbols": ("List indexed symbols in one project-relative file.", _object(("path",), path=text)),
+        "source_read": ("Read exact indexed source. Supply references or one knowledge ID, never both. 64 KiB total.",
+                        _object(references={**_array(text, 1), "maxItems":64}, knowledge=text)),
+        "maiden_status": ("Inspect local MAIDEN coverage, worker, diagnostics and recorded counters.", _object()),
+        "maiden_suggestions": ("List open MAIDEN findings, or inspect one current M-ID. Model reasons are untrusted.",
+                               _object(id=text)),
         "task_begin": ("Begin a local task or omit goal to resume. Follow returned instructions.",
                        _object(goal=text, scope=_array(text), alignmentPending=flag)),
         "task_status": ("Inspect current task and blockers.", _object()),
@@ -119,7 +131,7 @@ def catalog():
         "task_report": ("Summarize verification, acceptance and retrieval observations.", _object()),
     }
     return {name: {"name": name, "description": desc, "inputSchema": schema}
-            for name, (desc, schema) in definitions.items()}
+            for name, (desc, schema) in definitions.items() if not inspect or name in INSPECTION}
 
 
 def _validate(value, schema, path="arguments"):
@@ -146,24 +158,44 @@ def _validate(value, schema, path="arguments"):
         value.encode("utf-8")
 
 
-def invoke(root, name, args, parser):
+def invoke(root, name, args, parser, *, inspect=False):
     """Use native argument defaults and gates. Never dispatch caller-supplied argv."""
     from contextlib import redirect_stderr, redirect_stdout
     from io import StringIO
     from .cli import dispatch
     from .project import discover_project_root
 
-    tools = catalog()
+    tools = catalog(inspect=inspect)
     if not isinstance(name, str) or name not in tools:
         raise ValueError("Unknown tool")
     _validate(args, tools[name]["inputSchema"])
     if discover_project_root() != root:
         raise ValueError("Project root changed. Restart the adapter.")
+    if name in ("maiden_status", "maiden_suggestions"):
+        from .core import maiden_findings, maiden_insights
+        if name == "maiden_status":
+            return 0, maiden_insights.snapshot(root)
+        rows = maiden_findings.select(root, args.get("id"))
+        return 0, {"items": [{k:v for k,v in row.items() if k not in ("key","reviewNote")} for row in rows]}
+    if name == "source_read" and ("references" in args) == ("knowledge" in args):
+        raise ValueError("Provide either references or knowledge")
     commands = {"task_begin": ["begin"], "task_status": ["work", "status"],
                 "context_expand": ["context", "expand"], "cue_scan": ["cue", "scan"],
                 "cognition_record": ["cognition", "batch", "--stdin"], "check_run": ["check", "run", "--profile=affected"],
                 "task_complete": ["work", "complete"], "task_report": ["work", "report"]}
-    argv = commands[name] + ["--compact"]
+    # Keep user strings after the option terminator or bind them to a named option.
+    if name == "context_query":
+        argv = ["context", "query", "--json", "--budget=1400", "--", args["query"]]
+    elif name == "source_symbols":
+        argv = ["context", "symbols", "--json", "--", args["path"]]
+    elif name == "source_read":
+        argv = ["context", "read", "--json"]
+        if "knowledge" in args:
+            argv.append("--knowledge=" + args["knowledge"])
+        else:
+            argv.extend(["--", *args["references"]])
+    else:
+        argv = commands[name] + ["--compact"]
     if name == "context_expand":
         ref = args["reference"]
         if not ref.startswith(("knowledge:", "instruction:", "~K")):
@@ -182,10 +214,11 @@ def invoke(root, name, args, parser):
     diagnostics = StringIO()
     with redirect_stdout(diagnostics), redirect_stderr(diagnostics):
         parsed = parser.parse_args(argv)
-        if parsed.operation != name:
+        if name in commands and parsed.operation != name:
             raise RuntimeError("Operation routing mismatch")
         if "events" in args:
             parsed.batch_json = json.dumps(args["events"], ensure_ascii=False)
+        parsed.inspection_only = inspect
         parsed.operation_sink = results.append
         code = dispatch(parsed, argv, parser)
     if results:

@@ -273,7 +273,8 @@ def parser() -> argparse.ArgumentParser:
     launchers.add_argument("--global", dest="global_launcher", action="store_true",
                            help="plan user adt and trust this checkout for dispatch (POSIX, use --apply to install)")
     mcp = sub.add_parser("mcp", help="experimental local MCP adapter for trusted projects")
-    mcp.add_subparsers(dest="mcp_command", required=True).add_parser("serve", help="serve tools over stdio")
+    server = mcp.add_subparsers(dest="mcp_command", required=True).add_parser("serve", help="serve tools over stdio")
+    server.add_argument("--inspect", action="store_true", help="local research only; no task writes or checks")
     bootstrap = sub.add_parser("bootstrap", help="plan/apply Agent DevTools into another project")
     bootstrap.add_argument("target", type=Path, help="existing or new project directory")
     bootstrap.add_argument("--reviewed-config", type=Path, help="directory with agent-reviewed configuration and policy")
@@ -424,7 +425,7 @@ def dispatch(args: argparse.Namespace, raw_argv: list[str], cli_parser: argparse
         return 0
     if args.command == "mcp":
         from .mcp_stdio import serve
-        return serve(discover_project_root())
+        return serve(discover_project_root(), inspect=args.inspect)
     # Static rules must remain readable even when repairing a broken project config.
     if (args.command == "context" and args.context_command == "expand"
             and args.reference.startswith("instruction:")):
@@ -755,7 +756,7 @@ def main(argv: list[str] | None = None) -> int:
             root = discover_project_root()
         except Exception:
             root = None
-        if root is not None:
+        if root is not None and getattr(counted.parsed, "command", None) != "mcp":
             if exit_code == 0 and counted.parsed and counted.parsed.command != "maiden":
                 try:
                     from . import maiden

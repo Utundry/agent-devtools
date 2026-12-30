@@ -76,13 +76,9 @@ def command(root, args):
     from .. import maiden
     action = args.action
     ident = getattr(args, "finding", None)
-    if action != "suggestions" and not re.fullmatch(r"M-[0-9a-f]{16}", ident or ""):
+    if action != "suggestions" and not ident:
         raise ValueError("expected finding ID from maiden suggestions")
-    rows = current(root, include_reviewed=bool(ident))
-    if ident:
-        rows = [r for r in rows if r["id"] == ident]
-        if len(rows) != 1:
-            raise ValueError("unknown, stale or ambiguous finding")
+    rows = select(root, ident)
     if action in ("accept","dismiss","defer"):
         note = args.reason or ""
         if len(note)>240 or not note.isprintable():
@@ -99,3 +95,14 @@ def command(root, args):
             db.executemany("UPDATE details SET seen=1 WHERE root=? AND key=?",
                            [(str(root),row["key"]) for row in rows])
     return 0
+
+
+def select(root, ident=None):
+    if ident is not None and not re.fullmatch(r"M-[0-9a-f]{16}", ident):
+        raise ValueError("expected finding ID from maiden suggestions")
+    rows = current(root, include_reviewed=bool(ident))
+    if ident:
+        rows = [r for r in rows if r["id"] == ident]
+        if len(rows) != 1:
+            raise ValueError("unknown, stale or ambiguous finding")
+    return rows

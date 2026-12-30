@@ -50,11 +50,13 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
-def default_work_root(root: Path) -> Path:
+def default_work_root(root: Path, *, create: bool = True) -> Path:
     override = os.environ.get("AGENT_DEVTOOLS_WORK_ROOT")
     if override:
         return Path(override).expanduser().resolve()
     candidate = root.resolve() / ".agent-work"
+    if not create:
+        return candidate
     try:
         candidate.mkdir(parents=True, exist_ok=True)
         return candidate

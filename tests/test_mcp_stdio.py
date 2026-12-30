@@ -47,9 +47,9 @@ class McpTests(unittest.TestCase):
         return subprocess.run([sys.executable, CLI, *args], input=data, text=True, encoding="utf-8",
                               cwd=self.root, env=self.env, capture_output=True, timeout=30, check=True).stdout
 
-    def serve(self, *messages):
+    def serve(self, *messages, inspect=False):
         raw = "".join(json.dumps(msg) + "\n" for msg in messages)
-        rows = [json.loads(line) for line in self.run_cli("mcp", "serve", data=raw).splitlines()]
+        rows = [json.loads(line) for line in self.run_cli("mcp", "serve", *(["--inspect"] if inspect else []), data=raw).splitlines()]
         self.assertEqual([msg["id"] for msg in messages if "id" in msg], [r["id"] for r in rows])
         return rows
 
@@ -68,6 +68,53 @@ class McpTests(unittest.TestCase):
         for row in rows[5:]:
             self.assertEqual(-32602, row["error"]["code"])
         self.assertFalse((self.root / ".agent-work/task.json").exists())
+
+    def test_inspection_session_limits_and_no_task_writes(self):
+        init = request("initialize", 1, protocolVersion="2025-06-18", capabilities={},
+                       clientInfo={"name":"inspection","version":"1"})
+        rows = self.serve(init, HELLO[1], request("tools/list", 2),
+                          call("context_expand", 3, reference="instruction:docs"),
+                          call("maiden_status", 4), call("maiden_suggestions", 5),
+                          call("task_begin", 6, goal="not allowed"), call("check_run", 7),
+                          call("task_complete", 8), call("cognition_record", 9, events=[]),
+                          call("maiden_suggestions", 10, markRead=True),
+                          call("source_read", 11, references=["demo"], knowledge="D-1"),
+                          call("source_read", 12, config="other", references=["demo"]),
+                          call("source_read", 13, references=["x"]*65),
+                          call("context_expand", 14, reference="project:other"), inspect=True)
+        self.assertEqual("2025-06-18", rows[0]["result"]["protocolVersion"])
+        self.assertEqual({t["name"] for t in rows[1]["result"]["tools"]},
+                         {"context_expand","context_query","source_symbols","source_read",
+                          "maiden_status","maiden_suggestions"})
+        self.assertFalse(rows[2]["result"]["isError"])
+        self.assertFalse(body(rows[3])["authorized"])
+        self.assertEqual(body(rows[4]), {"items":[]})
+        for row in rows[5:]:
+            self.assertEqual(row["error"]["code"], -32602)
+        self.assertFalse((self.root/".agent-work").exists())
+        self.assertFalse(Path(self.env["AGENT_DEVTOOLS_HOME"]).exists())
+
+    def test_source_parity_and_literal_options(self):
+        (self.root/"shop.py").write_text("def price():\n    return 125\n")
+        (self.root/"agent-tools.json").write_text(json.dumps(
+            dict(version=1, knowledgeSources={"markdown":{"include":["rules.md"]}})))
+        meta = dict(id="D-PRICE", subject="pricing", kind="decision", status="active",
+                    anchors=["shop.py#symbol:price"])
+        (self.root/"rules.md").write_text("# Pricing\n<!-- knowledge: "+json.dumps(meta)+" -->\n\nFixed price.\n")
+        rows = self.serve(*HELLO, call("source_symbols",2,path="shop.py"),
+                          call("source_read",3,references=["shop.price"]),
+                          call("source_read",4,knowledge="D-PRICE"),
+                          call("context_query",5,query="price"),
+                          call("source_read",6,references=["--help"]),
+                          call("source_symbols",7,path="--config=/tmp/x"),
+                          request("ping",8), inspect=True)
+        self.assertEqual(body(rows[1]), json.loads(self.run_cli("symbols","shop.py","--json")))
+        self.assertEqual(body(rows[2]), json.loads(self.run_cli("read","shop.price","--json")))
+        self.assertEqual(body(rows[2]), body(rows[3]))
+        self.assertTrue(body(rows[4])["results"])
+        self.assertTrue(rows[5]["result"]["isError"])
+        self.assertTrue(rows[6]["result"]["isError"])
+        self.assertEqual(rows[7]["result"],{})
 
     def test_framing_recovery(self):
         stream = io.BytesIO(b"{bad\n" + b"x" * (MAX_LINE + 5) + b"\n" + json.dumps(request("ping", 0)).encode() + b"\n")
