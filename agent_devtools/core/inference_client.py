@@ -149,13 +149,18 @@ def _request(provider, model, path, body, *, timeout):
     if token:
         headers["Authorization"] = "Bearer " + token
     transport = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
-    conn = transport(url.hostname, port=url.port, timeout=timeout)
+    if "localRuntime" in provider:
+        from .local_embeddings import LocalConnection
+        conn = LocalConnection(provider, timeout)
+    else:
+        conn = transport(url.hostname, port=url.port, timeout=timeout)
     try:
         conn.connect()
         conn.auto_open = False
-        address = conn.sock.getpeername()[0]
-        if not _peer_ok(zone, address) or (pin and ipaddress.ip_address(pin) != ipaddress.ip_address(address)):
-            raise ValueError("server address outside provider zone")
+        if "localRuntime" not in provider:
+            address = conn.sock.getpeername()[0]
+            if not _peer_ok(zone, address) or (pin and ipaddress.ip_address(pin) != ipaddress.ip_address(address)):
+                raise ValueError("server address outside provider zone")
         conn.request("POST", url.path.rstrip("/") + path, json.dumps({"model": model, **body}), headers)
         with conn.getresponse() as response:
             if response.status != 200:

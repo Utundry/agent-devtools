@@ -22,6 +22,8 @@ from .inference_benchmark import _excerpt, _prefixes, _vectors, active_records
 def _inputs(root, provider, prefix, records):
     doc, _ = _prefixes(prefix)
     identity = [1, str(root.resolve()), provider["url"], provider["models"]["embed"], prefix]
+    if "localRuntime" in provider:
+        identity.append(provider["localRuntime"]["modelFile"])
     if "embeddingSpace" in provider:
         identity.append(provider["embeddingSpace"])
     namespace = json.dumps(identity)
@@ -127,6 +129,8 @@ def _query(provider, text, *, root, name):
         except (OSError, ValueError) as exc:
             if isinstance(exc, TimeoutError) or isinstance(exc.__context__, TimeoutError):
                 reason = "query-timeout"
+            elif isinstance(exc, inference_routing.Starting):
+                reason = "local-starting"
             elif str(exc) == "probe providers in cooldown":
                 reason = "provider-cooldown"
             elif str(exc).startswith("TLS certificate verification failed"):

@@ -28,7 +28,7 @@ def compact(name, payload):
                           for item in payload["items"]], "skipped": payload["skipped"]}
     if name in ("cue_scan", "context_expand"):
         return payload
-    result = _pick(payload, "status taskId nextAction instructionCues cueReview opportunities maidenFindings maidenUnread")
+    result = _pick(payload, "status taskId nextAction instructionCues cueReview opportunities maidenFindings maidenUnread runtimeOffer")
     if name == "task_begin":
         entry = payload["entry"]
         from .work.agent_context_view import render_item

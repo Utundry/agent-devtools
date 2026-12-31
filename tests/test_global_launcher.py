@@ -53,3 +53,56 @@ class GlobalLauncher(unittest.TestCase):
         self.adt.write_text("foreign")
         self.install(status=2)
         self.assertEqual(self.adt.read_text(), "foreign")
+
+    def test_user_install_pin_rollback_detach(self):
+        import json
+        def runtime(*args):
+            out, _ = self.cli(sys.executable, self.script, "runtime", *args, "--json")
+            return json.loads(out)
+        plan = runtime("install")
+        self.assertFalse(self.adt.exists())
+        self.assertFalse(plan["applied"])
+        initial = runtime("install","--apply")
+        self.assertEqual(plan["current"], initial["current"])
+        self.assertEqual(initial["attached"],0)
+        self.cli(self.adt, "--version",status=2)
+        (self.root/"agent_devtools.py").write_text("raise RuntimeError('project import')")
+        self.cli(self.adt,"runtime","attach")
+        self.cli(self.adt,"--version",status=2)
+        self.cli(self.adt,"runtime","attach","--pin","--apply")
+        before = self.cli(self.adt, "--version")[0]
+        self.assertEqual(json.loads(self.cli(self.adt,"runtime","status","--json")[0])["mode"],"pinned")
+        init = self.script.parent/"agent_devtools/__init__.py"
+        init.write_text('__version__ = "91.23.1"\n')
+        second = runtime("install","--apply")
+        self.assertEqual(second["previous"],initial["current"])
+        self.assertEqual(self.cli(self.adt, "--version")[0],before)
+        runtime("attach","--apply")
+        self.assertEqual(self.cli(self.adt, "--version")[0].strip(), b"91.23.1")
+        runtime("rollback","--apply")
+        self.assertEqual(self.cli(self.adt, "--version")[0],before)
+        self.assertEqual(self.cli(sys.executable,self.script,"--version")[0].strip(),b"91.23.1")
+        self.script.rename(self.script.with_suffix(".old"))
+        self.assertEqual(self.cli(self.adt, "--version")[0],before)
+        self.script.with_suffix(".old").rename(self.script)
+        runtime("detach","--apply")
+        self.cli(self.adt, "--version",status=2)
+        self.assertTrue(self.script.is_file())
+
+    def test_offer_once_only_after_configuration(self):
+        import json
+        from unittest.mock import patch
+        from agent_devtools.core.user_runtime import offer
+        user = Path(self.env["AGENT_DEVTOOLS_HOME"])
+        user.mkdir()
+        with patch.dict(os.environ,self.env):
+            self.assertIsNone(offer(self.root,{}))
+            path = user/"inference.json"
+            path.write_text('{"version":1,"providers":{},"grants":[]}')
+            self.assertIsNone(offer(self.root,{}))
+            path.write_text(json.dumps({"providers":{"one":{"private":"not-for-output"}}}))
+            self.assertIn("runtime install",offer(self.root,{}))
+            self.assertIsNone(offer(self.root,{}))
+            self.assertIsNone(offer(self.root.parent/"other",{}))
+            self.assertFalse(self.adt.exists())
+            self.assertFalse((user/"runtime-v1.json").exists())

@@ -70,7 +70,7 @@ def _metric_command(raw_argv: list[str]) -> str:
     if len(raw_argv) > 1 and not str(raw_argv[1]).startswith("-") and first in {
         "workflow", "profile", "onboarding", "changes", "check", "release", "context",
         "source", "verify", "cognition", "knowledge", "work", "task", "handoff",
-        "preserve", "checkpoint", "workspace-snapshot", "preset", "project", "config", "inference",
+        "preserve", "checkpoint", "workspace-snapshot", "preset", "project", "config", "inference", "runtime",
     }:
         return first + " " + str(raw_argv[1])
     return first
@@ -268,6 +268,8 @@ def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="agent", description="Portable agent work toolbox", epilog=shell_cli.ROUTINE_HELP)
     p.add_argument("--version", action="version", version=__version__)
     sub = p.add_subparsers(dest="command", required=True)
+    from .core import user_runtime
+    user_runtime.configure(sub.add_parser("runtime", help="plan a shared user installation or attach this project"))
     launchers = sub.add_parser("launchers", help="plan or restore local adt and adt.cmd wrappers")
     launchers.add_argument("--apply", action="store_true", help="apply the launcher plan")
     launchers.add_argument("--global", dest="global_launcher", action="store_true",
@@ -406,6 +408,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
 
 
 def dispatch(args: argparse.Namespace, raw_argv: list[str], cli_parser: argparse.ArgumentParser) -> int:
+    if args.command == "runtime":
+        from .core import user_runtime
+        return user_runtime.main(discover_project_root(), args)
     if args.command == "launchers":
         if args.global_launcher:
             from .core.global_launcher import install
@@ -757,7 +762,7 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             root = None
         if root is not None and getattr(counted.parsed, "command", None) != "mcp":
-            if (exit_code == 0 and counted.parsed and counted.parsed.command != "maiden"
+            if (exit_code == 0 and counted.parsed and counted.parsed.command not in ("maiden", "runtime")
                     and getattr(counted.parsed, "inference_command", None) not in ("doctor", "routes", "health", "status")):
                 try:
                     from . import maiden

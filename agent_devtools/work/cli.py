@@ -1437,6 +1437,10 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
             advice = shared.entry(root, project, str(task.get("goal") or ""))
             if advice:
                 payload["sharedKnowledge"] = advice
+            from ..core.user_runtime import offer
+            suggestion = offer(root, advice or {})
+            if suggestion:
+                payload["runtimeOffer"] = suggestion
         if linked - set(related):
             payload["undeclaredProjects"] = sorted(linked - set(related))
         if project:
@@ -1535,6 +1539,8 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
         maiden_findings.display(payload)
     if not args.json_output and payload.get("maidenUnread"):
         print(f"  MAIDEN: {payload['maidenUnread']} unread suggestions · maiden suggestions")
+    if not args.json_output and payload.get("runtimeOffer"):
+        print("  " + payload["runtimeOffer"])
     if not args.json_output and payload.get("sharedKnowledge"):
         shared.display(payload["sharedKnowledge"])
     if project and not args.json_output:

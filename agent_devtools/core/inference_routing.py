@@ -9,26 +9,37 @@ import time
 from .. import inference, projects
 from .inference_client import Unavailable
 from .io import atomic_json_write
+from .local_embeddings import Starting
 
 
 def settings(root):
-    path = projects.home() / "inference-routing.json"
+    home = projects.home()
+    routes, limit, delay = _settings(root, home / "inference-routing.json", 1)
+    extension = home / "extensions" / "inference-routing.v2.json"
+    if extension.exists() or extension.is_symlink():
+        extra, limit, delay = _settings(root, extension, 2, limit, delay)
+        routes.update(extra)
+    return routes, limit, delay
+
+
+def _settings(root, path, version, limit=2, delay=60):
     if not path.exists() and not path.is_symlink():
-        return {}, 2, 60
+        return {}, limit, delay
     check = inference._check
-    check(not path.is_symlink() and root.resolve() not in path.parents and path.is_file()
+    check(path.resolve() == path and root.resolve() not in path.parents and path.is_file()
           and path.stat().st_size <= 16384, "invalid routing file")
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=inference._unique)
     except (RecursionError, ValueError):
         raise ValueError("invalid inference-routing.json") from None
-    check(isinstance(data, dict) and set(data) - {"health"} == {"version", "routes"}
-          and type(data["version"]) is int and data["version"] == 1, "expected routing version 1")
+    field = "schemaVersion" if version == 2 else "version"
+    check(isinstance(data, dict) and set(data) - {"health"} == {field, "routes"}
+          and type(data[field]) is int and data[field] == version, f"expected routing version {version}")
     routes, health = data["routes"], data.get("health", {})
-    check(isinstance(routes, dict) and set(routes) <= {"embed", "generate"}, "invalid operations")
+    check(isinstance(routes, dict) and set(routes) <= {"embed", "generate", "embed-query", "embed-refresh"}, "invalid operations")
     check(isinstance(health, dict) and set(health) <= {"failureThreshold", "cooldownSeconds"},
           "invalid routing health settings")
-    limit, delay = health.get("failureThreshold", 2), health.get("cooldownSeconds", 60)
+    limit, delay = health.get("failureThreshold", limit), health.get("cooldownSeconds", delay)
     check(type(limit) is int and 1 <= limit <= 20 and type(delay) is int and 1 <= delay <= 3600,
           "invalid routing threshold or cooldown")
     for route in routes.values():
@@ -43,6 +54,8 @@ def settings(root):
 
 def _identity(op, name, provider):
     raw = [op, name, provider["url"], provider["models"][op]]
+    if "localRuntime" in provider:
+        raw.append(json.dumps(provider["localRuntime"], sort_keys=True))
     return hashlib.sha256(json.dumps(raw).encode()).hexdigest()
 
 
@@ -91,26 +104,39 @@ def _compatible(op, primary, candidate):
             and primary["models"]["embed"] == candidate["models"]["embed"])
 
 
+def _route_key(routes, op, data):
+    if op == "embed":
+        key = "embed-query" if data == "task-query" else "embed-refresh"
+        if key in routes:
+            return key
+    return op
+
+
 def execute(root, op, name, primary, call, *, data="knowledge", automatic=True, deadline=None):
     """Call only for normal MAIDEN jobs, cache refreshes and task queries."""
     routes, limit, delay = settings(root)
-    names = routes.get(op, [])
-    if not names or names[0] != name:
+    route_key = _route_key(routes, op, data) if automatic else op
+    names = routes.get(route_key, [])
+    if name not in names or (route_key == op and names[0] != name):
         return call(primary)
     failure = None
     for index, target in enumerate(names):
         candidate = primary
-        if index:
+        if target != name or index:
             if deadline is not None and time.monotonic() >= deadline:
                 break
-            if settings(root)[0].get(op) != names or _resolve(root, op, name, data, automatic) != primary:
+            current = settings(root)[0]
+            current_key = _route_key(current, op, data) if automatic else op
+            if (current_key != route_key or current.get(route_key) != names
+                    or _resolve(root, op, name, data, automatic) != primary):
                 raise ValueError("provider changed during failover")
-            try:
-                candidate = _resolve(root, op, target, data, automatic)
-            except (ValueError, OSError):
-                continue
-            if not _compatible(op, primary, candidate):
-                continue
+            if target != name:
+                try:
+                    candidate = _resolve(root, op, target, data, automatic)
+                except (ValueError, OSError):
+                    continue
+                if not _compatible(op, primary, candidate):
+                    continue
         key = _identity(op, target, candidate)
         if _health(key)[1]["until"] > time.time():
             continue
@@ -118,11 +144,14 @@ def execute(root, op, name, primary, call, *, data="knowledge", automatic=True, 
             break
         try:
             result = call(candidate)
-        except Unavailable as exc:
-            _record(key, limit, delay, False, index)
+        except Starting as exc:
             failure = exc
             continue
-        _record(key, limit, delay, True, index)
+        except Unavailable as exc:
+            _record(key, limit, delay, False, index > 0)
+            failure = exc
+            continue
+        _record(key, limit, delay, True, index > 0)
         return result
     if failure:
         raise failure
@@ -132,7 +161,9 @@ def execute(root, op, name, primary, call, *, data="knowledge", automatic=True, 
 def describe(root):
     routes, limit, delay = settings(root)
     rows = []
-    for op, names in routes.items():
+    for op in ("embed", "generate"):
+        if not any(k.split("-")[0] == op for k in routes):
+            continue
         if op == "generate":
             from ..maiden import selection
             selected = selection(root)
@@ -140,9 +171,18 @@ def describe(root):
             conf = inference._retrieval_settings(root, inference.read_config(root))
             selected = conf.get("provider") if conf else None
         for data in (("knowledge", "task-query") if op == "embed" else ("knowledge",)):
-            primary = None
+            key = _route_key(routes, op, data)
+            names = routes.get(key, [])
+            if not names:
+                continue
+            active = selected in names if key != op else names[0] == selected
+            anchor = selected if active else names[0]
+            try:
+                primary = _resolve(root, op, anchor, data, True)
+            except (ValueError, OSError):
+                primary = None
             for index, name in enumerate(names):
-                row = dict(operation=op, data=data, provider=name, selected=names[0] == selected,
+                row = dict(operation=op, data=data, provider=name, selected=active, route=key,
                            role="reserve" if index else "primary")
                 rows.append(row)
                 try:
@@ -150,14 +190,12 @@ def describe(root):
                 except (ValueError, OSError):
                     row.update(status="blocked")
                     continue
-                if not index:
-                    primary = candidate
                 _, state = _health(_identity(op, name, candidate))
                 wait = max(0, math.ceil(state["until"] - time.time()))
                 status = "cooldown" if wait else "eligible"
                 if not primary:
                     status = "primary-blocked"
-                elif index and not _compatible(op, primary, candidate):
+                elif name != anchor and not _compatible(op, primary, candidate):
                     status = "incompatible"
                 row.update(status=status, cooldownSeconds=wait, failures=state["failures"],
                            failovers=state["failovers"], lastSuccess=state["lastSuccess"])

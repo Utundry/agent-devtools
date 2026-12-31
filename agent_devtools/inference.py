@@ -69,7 +69,7 @@ def _unique(pairs):
 
 
 def _provider(provider):
-    _check(isinstance(provider, dict) and set(provider) <= {"zone", "url", "models", "apiKeyEnv", "apiKeyFile", "httpSyntheticIP", "thinking", "autoTrustLan", "reasoning_effort", "embeddingSpace"},
+    _check(isinstance(provider, dict) and set(provider) <= {"zone", "url", "models", "apiKeyEnv", "apiKeyFile", "httpSyntheticIP", "thinking", "autoTrustLan", "reasoning_effort", "embeddingSpace", "localRuntime"},
            "invalid provider fields, use apiKeyEnv or apiKeyFile for credentials")
     zone = provider.get("zone")
     _check(zone in ZONES, "invalid provider zone")
@@ -113,6 +113,9 @@ def _provider(provider):
     _check(isinstance(models, dict) and models and set(models) <= set(OPERATIONS)
            and all(isinstance(m, str) and re.fullmatch(r"[a-zA-Z0-9._:/+-]{1,160}", m) for m in models.values()),
            "invalid models mapping")
+    if "localRuntime" in provider:
+        from .core.local_embeddings import validate
+        validate(provider)
 
 
 def _load(path):
@@ -244,6 +247,15 @@ def _routes(root, operation, data, *, automatic=False):
     path = projects.home() / "inference.json"
     _check(not path.is_symlink() and checkout not in path.parents, "expected user inference.json outside checkout")
     providers, grants = _load(path)
+    if operation == "embed":
+        extension = path.parent / "extensions" / "local-runtime.v1.json"
+        if extension.exists() or extension.is_symlink():
+            _check(extension.resolve() == extension and extension.is_file(), "invalid local runtime extension")
+            extra, permissions = _load(extension)
+            _check(not providers.keys() & extra.keys() and all("localRuntime" in row for row in extra.values()),
+                   "local runtime extension requires new managed provider IDs")
+            providers.update(extra)
+            grants.extend(permissions)
     for name, route in maiden_routes.items():
         if route.get("useRegistry"):
             registered = providers.get(name, {})

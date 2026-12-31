@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 import sys
 
@@ -28,12 +29,48 @@ def _registry(path):
     return data["roots"]
 
 
+def _state(home):
+    path = home / "runtime-v1.json"
+    if path.is_symlink():
+        raise ValueError("linked runtime registry refused")
+    if not path.exists():
+        return dict(version=1, current=None, previous=None, roots={})
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if (not isinstance(data, dict) or set(data) != {"version", "current", "previous", "roots"}
+            or data["version"] != 1 or not isinstance(data["roots"], dict)):
+        raise ValueError("invalid runtime registry")
+    for value in (data["current"], data["previous"], *data["roots"].values()):
+        if value is not None and (not isinstance(value, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-[a-f0-9]{64}", value)):
+            raise ValueError("invalid runtime identity")
+    return data
+
+
+def _installed(home, identity):
+    if not identity:
+        raise ValueError("no global runtime installed")
+    folder = home / "installations" / identity
+    _entry(folder, "agent.py")
+    return folder
+
+
 def _dispatch(trust_path):
     current = Path.cwd().resolve()
     root = next((p for p in (current, *current.parents)
                  if any(os.path.lexists(p / name) for name in ("agent-tools.json", ".git"))), None)
     if root is None:
         raise ValueError("no project root found")
+    home = Path(trust_path).parent
+    state = _state(home)
+    # A legacy checkout cannot know the attach command. Only run this fixed
+    # management operation from the user installation before enrollment.
+    enroll = (state["current"] and sys.argv[1:3] == ["runtime", "attach"]
+              and set(sys.argv[3:]) <= {"--pin", "--apply", "--json"})
+    if str(root) in state["roots"] or enroll:
+        runtime = _installed(home, state["roots"].get(str(root)) or state["current"])
+        os.chdir(root)
+        os.environ["AGENT_DEVTOOLS_HOME"] = str(home)
+        os.environ["AGENT_DEVTOOLS_DISABLE_RUNTIME_FRESHNESS"] = "1"
+        os.execv(sys.executable, [sys.executable, "-E", "-s", str(runtime / "agent.py"), *sys.argv[1:]])
     trusted = _registry(Path(trust_path)).get(str(root))
     if not trusted:
         raise ValueError("untrusted project or changed runtime location, use a trusted local launcher")
@@ -42,7 +79,7 @@ def _dispatch(trust_path):
     os.execv(sys.executable, [sys.executable, str(root / trusted), *sys.argv[1:]])
 
 
-def install(root, *, apply=False):
+def install(root, *, apply=False, dispatcher_only=False):
     from .. import projects
     from .io import atomic_json_write
 
@@ -56,7 +93,7 @@ def install(root, *, apply=False):
     if not ((root / "agent-tools.json").is_file() or (root / ".git").exists()):
         raise ValueError("missing project root marker")
     runtime = Path(__file__).resolve().parents[2]
-    entry = _entry(root, (runtime / "agent.py").relative_to(root).as_posix())
+    entry = None if dispatcher_only else _entry(root, (runtime / "agent.py").relative_to(root).as_posix())
     if any(c.isspace() for c in sys.executable):
         raise ValueError("interpreter path contains whitespace")
     source = Path(__file__).read_text(encoding="utf-8")
@@ -72,9 +109,11 @@ def install(root, *, apply=False):
                 with target.open("xb") as stream:
                     stream.write(content)
                 target.chmod(0o700)
-            if roots.get(str(root)) != entry:
+            if entry and roots.get(str(root)) != entry:
                 roots[str(root)] = entry
                 atomic_json_write(trust, {"version": 1, "roots": roots})
+    if dispatcher_only:
+        return str(target)
     return f"{target} -> trust {root} ({entry})"
 
 

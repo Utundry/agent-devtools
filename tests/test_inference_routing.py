@@ -43,6 +43,17 @@ class RoutingTests(unittest.TestCase):
     def call(self, func):
         return routing.execute(self.root, "embed", "a", self.providers["a"], func)
 
+    def test_third_provider_counts_one_success_per_request(self):
+        from unittest.mock import Mock
+        self.providers["c"] = dict(self.providers["a"], url="https://192.168.1.3/v1")
+        self.grants.append(dict(self.grants[0], provider="c"))
+        self.routes["routes"]["embed"]["providers"].append("c")
+        self.save()
+        call = Mock(side_effect=[client.Unavailable("down"), client.Unavailable("down"), "ok"])
+        self.assertEqual(self.call(call), "ok")
+        rows = routing.describe(self.root)["routes"][:3]
+        self.assertEqual([row["failovers"] for row in rows], [0, 0, 1])
+
     def test_cooldown_recovery_and_redaction(self):
         from unittest.mock import Mock
         fail = client.Unavailable("probe returned HTTP 503")
@@ -191,3 +202,55 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(rows[-2]["status"],"cooldown")
         self.assertEqual(rows[-1]["failovers"],1)
         self.assertEqual(len(requests),5)
+
+    def test_split_embedding_routes(self):
+        from unittest.mock import Mock
+        self.routes["routes"]["embed-query"] = dict(strategy="failover", providers=["b","a"])
+        self.routes["routes"]["embed-refresh"] = dict(strategy="failover", providers=["a","b"])
+        self.save()
+        def query(fn):
+            return routing.execute(self.root,"embed","a",self.providers["a"],fn,data="task-query")
+        self.assertEqual(query(lambda p:p), self.providers["b"])
+        self.assertEqual(self.call(lambda p:p), self.providers["a"])
+        self.assertEqual(routing.execute(self.root, "embed", "b", self.providers["b"],
+                                         lambda p:p, automatic=False), self.providers["b"])
+        self.assertEqual(query(Mock(side_effect=[routing.Starting("warmup"),"fallback"])), "fallback")
+        rows = routing.describe(self.root)["routes"]
+        self.assertEqual(rows[2]["route"], "embed-query")
+        self.assertTrue(rows[2]["selected"])
+        self.assertEqual(rows[2]["failures"],0)
+        self.assertEqual(rows[3]["failovers"],1)
+        self.providers["b"]["embeddingSpace"]="other"
+        self.save()
+        self.assertEqual(query(lambda p:p), self.providers["a"])
+        self.assertEqual(routing.describe(self.root)["routes"][2]["status"],"incompatible")
+        self.providers["b"]["embeddingSpace"]="same"
+        self.grants[-2]["automatic"]=False
+        self.save()
+        self.assertEqual(query(lambda p:p), self.providers["a"])
+
+    def test_extensions_do_not_modify_base_or_duplicate_permissions(self):
+        ext = self.home/"extensions"
+        ext.mkdir()
+        original = (self.home/"inference.json").read_bytes()
+        untouched = ext/"future.v9.json"
+        untouched.write_text("unknown schema")
+        local = dict(zone="local",url="http://localhost/v1",embeddingSpace="same",models={"embed":"e"},
+                     localRuntime={"modelFile":"tiny.gguf","build":"llama-b1"})
+        path = ext/"local-runtime.v1.json"
+        path.write_text(json.dumps(dict(version=1,providers={"c":local},
+                                        grants=[dict(self.grants[1],provider="c")])))
+        (ext/"inference-routing.v2.json").write_text(json.dumps(dict(schemaVersion=2,routes={
+            "embed-query":dict(strategy="failover",providers=["c","a"])})))
+        self.assertEqual(routing.describe(self.root)["routes"][2]["status"],"blocked")
+        self.policy["inference"]["allowZones"].append("local")
+        self.save()
+        self.assertEqual(routing.describe(self.root)["routes"][2]["status"],"eligible")
+        self.assertEqual(routing.settings(self.root)[0]["embed"],["a","b"])
+        with self.assertRaisesRegex(ValueError,"no-user-grant"):
+            inference._authorized(self.root,"c","embed","knowledge",automatic=True)
+        path.write_text(json.dumps(dict(version=1,providers={"a":local},grants=[])))
+        with self.assertRaisesRegex(ValueError,"new managed"):
+            inference._authorized(self.root,"a","embed","knowledge")
+        self.assertEqual(untouched.read_text(),"unknown schema")
+        self.assertEqual((self.home/"inference.json").read_bytes(),original)
