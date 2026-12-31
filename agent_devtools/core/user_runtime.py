@@ -109,6 +109,8 @@ def plan(root, action, *, apply=False, pin=False):
         state = launcher._state(home)
         current = state["current"]
         roots = state["roots"]
+        offer_cleanup = (action == "attach" and apply and str(root) not in roots
+                         and (root / "devtools/agent/agent.py").is_file())
         if action == "install" and current != identity:
             state.update(previous=current, current=identity)
         elif action == "rollback":
@@ -127,7 +129,7 @@ def plan(root, action, *, apply=False, pin=False):
             atomic_json_write(home / "runtime-v1.json", state)
         mode = ("pinned" if roots[str(root)] else "global") if str(root) in roots else (
             "development" if source == root else "standalone")
-        return dict(action=action, applied=apply and action != "status", project=str(root), mode=mode,
+        return dict(action=action, offerLocalRemoval=offer_cleanup, applied=apply and action != "status", project=str(root), mode=mode,
                     current=state["current"], previous=state["previous"], pinned=roots.get(str(root)),
                     attached=len(roots), launcher=str(Path.home()/".local/bin/adt"))
 
@@ -150,6 +152,9 @@ def main(root, args):
             print("  Launcher:", result["launcher"], "· attach separately with runtime attach")
         if args.action == "attach":
             print("  Use adt for the shared copy. Existing ./adt stays local.")
+            if result["offerLocalRemoval"]:
+                print("  Ask the user whether to remove devtools/agent after verifying adt --version.")
+                print("  Removing it breaks local ./adt and standalone use. No files removed.")
         if args.action == "detach":
             print("  Removes the global binding only. Keep a working local launcher for standalone use.")
     return 0

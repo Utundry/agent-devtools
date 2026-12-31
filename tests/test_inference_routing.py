@@ -254,3 +254,34 @@ class RoutingTests(unittest.TestCase):
             inference._authorized(self.root,"a","embed","knowledge")
         self.assertEqual(untouched.read_text(),"unknown schema")
         self.assertEqual((self.home/"inference.json").read_bytes(),original)
+
+    def test_managed_local_with_exact_grant_and_legacy_lan_anchor(self):
+        ext = self.home/"extensions"
+        ext.mkdir()
+        self.policy.pop("inference")
+        anchor = self.providers["a"]
+        del anchor["embeddingSpace"]
+        self.save()
+        rule = dict(provider="a", zone="lan", url=anchor["url"], automatic=True,
+                    directories=[str(self.home)], prefix="none", minScore=.6, allowData=["knowledge","task-query"])
+        (self.home/"trusted-providers.json").write_text(json.dumps(dict(version=1,rules=[rule])))
+        local = dict(zone="local",url="http://localhost/v1",embeddingSpace="same",models={"embed":"e"},
+                     localRuntime={"modelFile":"tiny.gguf","build":"llama-b1"})
+        grant = dict(self.grants[1],provider="c")
+        path = ext/"local-runtime.v1.json"
+        path.write_text(json.dumps(dict(version=1,providers={"c":local}, grants=[grant])))
+        (ext/"inference-routing.v2.json").write_text(json.dumps(dict(schemaVersion=2,routes={
+            "embed-query":dict(strategy="failover",providers=["c","a"])})))
+        def query():
+            return routing.execute(self.root,"embed","a",anchor,lambda p:p["zone"],data="task-query")
+        self.assertEqual(query(),"lan")
+        for url, expected in [("https://other/v1","lan"), (anchor["url"],"local")]:
+            pin = dict(url=url,model="e",embeddingSpace="same")
+            (ext/"embedding-spaces.v1.json").write_text(json.dumps(dict(version=1,providers={"a":pin})))
+            self.assertEqual(query(),expected)
+        self.assertNotIn("embeddingSpace", inference._authorized(self.root,"a","embed","task-query",automatic=True))
+        with self.assertRaises(ValueError):
+            inference._authorized(self.root,"c","embed","knowledge",automatic=True)
+        grant["automatic"] = False
+        path.write_text(json.dumps(dict(version=1,providers={"c":local}, grants=[grant])))
+        self.assertEqual(query(),"lan")

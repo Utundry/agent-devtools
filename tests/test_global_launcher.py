@@ -69,7 +69,9 @@ class GlobalLauncher(unittest.TestCase):
         (self.root/"agent_devtools.py").write_text("raise RuntimeError('project import')")
         self.cli(self.adt,"runtime","attach")
         self.cli(self.adt,"--version",status=2)
-        self.cli(self.adt,"runtime","attach","--pin","--apply")
+        self.assertIn(b"whether to remove", self.cli(self.adt,"runtime","attach","--pin","--apply")[0])
+        self.assertFalse(runtime("attach","--pin","--apply")["offerLocalRemoval"])
+        self.assertTrue(self.script.is_file())
         before = self.cli(self.adt, "--version")[0]
         self.assertEqual(json.loads(self.cli(self.adt,"runtime","status","--json")[0])["mode"],"pinned")
         init = self.script.parent/"agent_devtools/__init__.py"

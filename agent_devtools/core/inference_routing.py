@@ -22,16 +22,21 @@ def settings(root):
     return routes, limit, delay
 
 
-def _settings(root, path, version, limit=2, delay=60):
-    if not path.exists() and not path.is_symlink():
-        return {}, limit, delay
+def _read(root, path):
     check = inference._check
     check(path.resolve() == path and root.resolve() not in path.parents and path.is_file()
           and path.stat().st_size <= 16384, "invalid routing file")
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=inference._unique)
+        return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=inference._unique)
     except (RecursionError, ValueError):
-        raise ValueError("invalid inference-routing.json") from None
+        raise ValueError("invalid routing JSON") from None
+
+
+def _settings(root, path, version, limit=2, delay=60):
+    if not path.exists() and not path.is_symlink():
+        return {}, limit, delay
+    check = inference._check
+    data = _read(root, path)
     field = "schemaVersion" if version == 2 else "version"
     check(isinstance(data, dict) and set(data) - {"health"} == {field, "routes"}
           and type(data[field]) is int and data[field] == version, f"expected routing version {version}")
@@ -98,10 +103,24 @@ def _resolve(root, op, name, data, automatic):
     return inference._authorized(root, name, op, data, automatic=automatic)
 
 
-def _compatible(op, primary, candidate):
-    return op == "generate" or (primary.get("embeddingSpace") is not None
-            and primary["embeddingSpace"] == candidate.get("embeddingSpace")
-            and primary["models"]["embed"] == candidate["models"]["embed"])
+def _compatible(root, op, anchor, primary, candidate):
+    if op == "generate":
+        return True
+    model = primary["models"]["embed"]
+    if model != candidate["models"]["embed"] or not candidate.get("embeddingSpace"):
+        return False
+    if primary.get("embeddingSpace"):
+        return primary["embeddingSpace"] == candidate["embeddingSpace"]
+    # Pin legacy anchors without changing their identity in the embedding cache.
+    path = projects.home() / "extensions" / "embedding-spaces.v1.json"
+    if "localRuntime" not in candidate or not (path.exists() or path.is_symlink()):
+        return False
+    pins = _read(root, path)
+    inference._check(isinstance(pins, dict) and set(pins) == {"version", "providers"}
+                     and type(pins["version"]) is int and pins["version"] == 1
+                     and isinstance(pins["providers"], dict), "invalid embedding space pins")
+    return pins["providers"].get(anchor) == dict(url=primary["url"], model=model,
+                                                 embeddingSpace=candidate["embeddingSpace"])
 
 
 def _route_key(routes, op, data):
@@ -135,7 +154,7 @@ def execute(root, op, name, primary, call, *, data="knowledge", automatic=True, 
                     candidate = _resolve(root, op, target, data, automatic)
                 except (ValueError, OSError):
                     continue
-                if not _compatible(op, primary, candidate):
+                if not _compatible(root, op, name, primary, candidate):
                     continue
         key = _identity(op, target, candidate)
         if _health(key)[1]["until"] > time.time():
@@ -195,7 +214,7 @@ def describe(root):
                 status = "cooldown" if wait else "eligible"
                 if not primary:
                     status = "primary-blocked"
-                elif name != anchor and not _compatible(op, primary, candidate):
+                elif name != anchor and not _compatible(root, op, anchor, primary, candidate):
                     status = "incompatible"
                 row.update(status=status, cooldownSeconds=wait, failures=state["failures"],
                            failovers=state["failovers"], lastSuccess=state["lastSuccess"])

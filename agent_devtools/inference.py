@@ -290,11 +290,14 @@ def _routes(root, operation, data, *, automatic=False):
                               or provider["url"].startswith("https://")))
         if name in maiden_routes:
             inherited = True
-        if (rules or maiden_routes) and "inference" not in config and not inherited:
+        managed = ("inference" not in config and name in allowed and zone == "local"
+                   and "localRuntime" in provider and data in ("knowledge", "task-query")
+                   and any(r["automatic"] and r["zone"] == "lan" for r in rules.values()))
+        if not managed and (rules or maiden_routes) and "inference" not in config and not inherited:
             reasons.append("outside-default-route")
         if name not in allowed and not inherited:
             reasons.append("no-user-grant")
-        if zone not in zones:
+        if zone not in zones and not managed:
             reasons.append("project-zone-denied")
         if data not in classes:
             reasons.append("project-data-denied")
