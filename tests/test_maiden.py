@@ -213,6 +213,75 @@ class MaidenTests(unittest.TestCase):
             self.assertEqual(sum(r["expected"]==verdict for r in result["rows"]), 12 if verdict in m.VERDICTS[:3] else 4)
         self.assertEqual(sum(r["actual"]=="invalid" for r in result["rows"]),16)
 
+    def test_scoped_https_generation(self):
+        path = self.home / "maiden.json"
+        rule = dict(directories=[str(self.root.parent)], provider="pilot", model="test",
+                    url="https://192.168.10.1/v1", apiKeyEnv="TEST_TOKEN")
+        def store():
+            path.write_text(json.dumps(dict(version=1, projects={}, trustedGeneration=rule)))
+        store()
+        with self.assertRaisesRegex(ValueError, "project-zone-denied"):
+            m.provider(self.root)
+        self.policy["inference"].update(allowZones=["lan"], allowHttpKnowledge=False)
+        (self.root / "agent-tools.json").write_text(json.dumps(self.policy))
+        route = m.provider(self.root)
+        self.assertEqual(route["apiKeyEnv"], "TEST_TOKEN")
+        self.assertNotIn("autoTrustLan", route)
+        self.assertIsNone(m.selection(self.root.parent.parent / "outside"))
+        with self.assertRaises(ValueError):
+            m.route_for(self.root, "pilot", synthetic=True)
+        for key in ("invalid key", None):
+            rule["apiKeyEnv"] = key
+            store()
+            with self.assertRaises(ValueError):
+                m.provider(self.root)
+        del rule["apiKeyEnv"]
+        store()
+        with self.assertRaisesRegex(ValueError, "apiKeyEnv"):
+            m.provider(self.root)
+        rule["apiKeyFile"] = "secrets/ryzen.key"
+        store()
+        self.assertEqual(m.provider(self.root)["apiKeyFile"], "secrets/ryzen.key")
+        self.assertIn("authorized", self.cli("maiden", "doctor"))
+        del rule["apiKeyFile"]
+        rule.update(url="http://192.168.10.1:1234/v1", apiKeyEnv="TEST_TOKEN")
+        store()
+        with self.assertRaisesRegex(ValueError, "no credential"):
+            m.provider(self.root)
+
+    def test_tls_doctor_no_payload(self):
+        import ssl
+        from agent_devtools.core.inference_client import tls_report
+        route = dict(zone="lan", url="https://192.168.10.1/v1", apiKeyEnv="TEST_TOKEN")
+        with patch("http.client.HTTPSConnection") as factory, patch.dict(os.environ, TEST_TOKEN="private-value"):
+            conn = factory.return_value
+            conn.sock.getpeername.return_value = ("192.168.10.1", 443)
+            conn.sock.version.return_value = "TLSv1.3"
+            result = tls_report(route)
+            self.assertEqual(result["status"], "pass")
+            self.assertNotIn("private-value", str(result))
+            os.environ["TEST_TOKEN"] = ""
+            self.assertEqual(tls_report(route)["status"], "failed")
+            conn.sock.getpeername.return_value = ("8.8.8.8", 443)
+            with self.assertRaisesRegex(ValueError, "outside"):
+                tls_report(route)
+            error = ssl.SSLCertVerificationError()
+            error.verify_code, error.verify_message = 2, "unable to get issuer certificate"
+            conn.connect.side_effect = error
+            self.assertEqual(tls_report(route)["tls"], "certificate-error-2")
+            if hasattr(ssl, "VERIFY_X509_PARTIAL_CHAIN"):
+                context = ssl.create_default_context()
+                context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+                os.environ["TEST_TOKEN"] = "valid"
+                conn.connect.side_effect = [None, error]
+                conn.sock.getpeername.return_value = ("192.168.10.1", 443)
+                with patch("ssl.create_default_context", return_value=context):
+                    result = tls_report(route)
+                    self.assertEqual(result["status"], "warning")
+                    self.assertEqual(result["fullChain"], "certificate-error-2")
+            conn.request.assert_not_called()
+            self.assertEqual(conn.close.call_count, factory.call_count)
+
     def test_scoped_http_generation(self):
         path = self.home / "maiden.json"
         rule = dict(directories=[str(self.root.parent)], provider="pilot", model="test",

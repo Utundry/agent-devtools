@@ -757,7 +757,8 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             root = None
         if root is not None and getattr(counted.parsed, "command", None) != "mcp":
-            if exit_code == 0 and counted.parsed and counted.parsed.command != "maiden":
+            if (exit_code == 0 and counted.parsed and counted.parsed.command != "maiden"
+                    and getattr(counted.parsed, "inference_command", None) not in ("doctor", "routes", "health", "status")):
                 try:
                     from . import maiden
                     maiden.pulse(root, completed=getattr(counted.parsed, "work_command", None) == "complete")

@@ -11,6 +11,9 @@ import struct
 import subprocess
 import sys
 import threading
+import time
+
+from . import inference_routing
 
 from .configuration import read_config
 from .inference_benchmark import _excerpt, _prefixes, _vectors, active_records
@@ -18,7 +21,10 @@ from .inference_benchmark import _excerpt, _prefixes, _vectors, active_records
 
 def _inputs(root, provider, prefix, records):
     doc, _ = _prefixes(prefix)
-    namespace = json.dumps([1, str(root.resolve()), provider["url"], provider["models"]["embed"], prefix])
+    identity = [1, str(root.resolve()), provider["url"], provider["models"]["embed"], prefix]
+    if "embeddingSpace" in provider:
+        identity.append(provider["embeddingSpace"])
+    namespace = json.dumps(identity)
     inputs = {}
     for record in records:
         text = doc + _excerpt(record)
@@ -79,7 +85,9 @@ def refresh(root, provider, prefix, *, name, automatic=False):
                 if _authorized(root, name, "embed", "knowledge", automatic=automatic) != provider:
                     raise ValueError("provider changed during refresh")
                 batch = keys[start:start + 5]
-                vectors = _vectors(provider, [missing[key] for key in batch])
+                vectors = inference_routing.execute(
+                    root, "embed", name, provider, lambda target: _vectors(target, [missing[key] for key in batch]),
+                    automatic=automatic)
                 dimensions.update(map(len, vectors))
                 if len(dimensions) != 1 or max(dimensions) > 16384:
                     raise ValueError("embedding dimensions changed, rebuild the disposable cache")
@@ -105,16 +113,24 @@ class QueryFailure(ValueError):
     """Fixed diagnostic codes only, never provider messages or query text."""
 
 
-def _query(provider, text):
+def _query(provider, text, *, root, name):
     # A socket timeout alone cannot bound DNS or a slow stream.
     results = []
+    deadline = time.monotonic() + 0.95
 
     def request():
         try:
-            results.extend(_vectors(provider, [text], timeout=0.8))
+            def vector(target):
+                return _vectors(target, [text], timeout=max(0.01, min(0.8, deadline - time.monotonic())))
+            results.extend(inference_routing.execute(root, "embed", name, provider, vector,
+                                                     data="task-query", deadline=deadline))
         except (OSError, ValueError) as exc:
             if isinstance(exc, TimeoutError) or isinstance(exc.__context__, TimeoutError):
                 reason = "query-timeout"
+            elif str(exc) == "probe providers in cooldown":
+                reason = "provider-cooldown"
+            elif str(exc).startswith("TLS certificate verification failed"):
+                reason = "tls-certificate-failed"
             elif str(exc).startswith("probe returned HTTP "):
                 reason = "provider-http"
             elif isinstance(exc, OSError) or str(exc).startswith("probe connection"):
@@ -168,7 +184,7 @@ def entry_matches(root, records, query):
         if _authorized(root, name, "embed", "task-query", automatic=True) != provider:
             raise ValueError
         stage = "query-failed"
-        vector = _query(provider, query_prefix + query)
+        vector = _query(provider, query_prefix + query, root=root, name=name)
         if not vector or any(len(v) != len(vector) for v in cached.values()):
             return {}, dict(facts, status="fallback", reason="dimension-mismatch" if vector else "empty-response")
         scores = {key: math.fsum(a*b for a, b in zip(vector, v)) for key, v in cached.items()}

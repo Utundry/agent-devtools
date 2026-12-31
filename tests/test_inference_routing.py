@@ -1,0 +1,193 @@
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from agent_devtools import inference, maiden
+from agent_devtools.core import embedding_cache as cache, inference_client as client, inference_routing as routing
+
+
+class RoutingTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.root = self.home / "sample"
+        self.root.mkdir()
+        env = patch.dict(os.environ, AGENT_DEVTOOLS_HOME=str(self.home))
+        env.start()
+        self.addCleanup(env.stop)
+        self.providers = {n: dict(url=f"https://192.168.1.{i}/v1", zone="lan", apiKeyEnv="PRIVATE_KEY",
+                                  embeddingSpace="same", models=dict(embed="e", generate=n))
+                          for i, n in enumerate(("a", "b"), 1)}
+        self.providers["b"]["reasoning_effort"] = "none"
+        self.grants = [dict(provider=n, operation=op, root=str(self.root), automatic=True, data=data)
+                       for n in self.providers for op, data in
+                       [("embed", "knowledge"), ("embed", "task-query"), ("generate", "knowledge")]]
+        self.routes = dict(version=1, routes={op:dict(strategy="failover", providers=["a","b"])
+                                              for op in ("embed","generate")})
+        self.policy = dict(version=1, inference=dict(allowZones=["lan"], allowData=["knowledge","task-query"],
+                                                     retrieval=dict(provider="a", minScore=.6)))
+        self.options = dict(version=1, projects={str(self.root):"a"})
+        self.save()
+
+    def save(self):
+        for file, data in [("inference-routing",self.routes), ("maiden",self.options),
+                           ("inference", dict(version=1, providers=self.providers, grants=self.grants))]:
+            (self.home / (file+".json")).write_text(json.dumps(data))
+        (self.root / "agent-tools.json").write_text(json.dumps(self.policy))
+
+    def call(self, func):
+        return routing.execute(self.root, "embed", "a", self.providers["a"], func)
+
+    def test_cooldown_recovery_and_redaction(self):
+        from unittest.mock import Mock
+        fail = client.Unavailable("probe returned HTTP 503")
+        func = Mock(side_effect=[fail,1,fail,2,3,4])
+        self.assertEqual([self.call(func) for _ in range(3)], [1,2,3])
+        self.assertEqual([c.args[0]["models"]["generate"] for c in func.call_args_list], list("ababb"))
+        report = routing.describe(self.root)
+        self.assertEqual(report["routes"][0]["status"], "cooldown")
+        self.assertEqual(report["routes"][1]["failovers"], 3)
+        self.assertEqual(report["routes"][-2]["status"], "eligible")
+        self.assertNotIn("PRIVATE_KEY", str(report))
+        self.assertNotIn("192.168", str(report))
+        with patch("time.time",return_value=time.time()+65):
+            self.assertEqual(self.call(func),4)
+        self.assertEqual(func.call_args.args[0], self.providers["a"])
+        self.assertEqual(routing.describe(self.root)["routes"][0]["failures"],0)
+
+    def test_revocation_and_data_class(self):
+        def revoke(provider):
+            self.grants = [g for g in self.grants if g["provider"] == "a" or g["data"] != "task-query"]
+            self.save()
+            raise client.Unavailable("down")
+        with patch.object(cache, "_vectors", side_effect=lambda provider,*a,**kw: revoke(provider)) as send:
+            with self.assertRaises(cache.QueryFailure):
+                cache._query(self.providers["a"], "test", root=self.root, name="a")
+            send.assert_called_once()
+        self.assertEqual(routing.describe(self.root)["routes"][3]["status"], "blocked")
+
+    def test_no_incompatible_fallback(self):
+        for key in ("embeddingSpace","models"):
+            self.providers["b"][key] = "other" if key=="embeddingSpace" else dict(embed="different",generate="b")
+            self.save()
+            self.assertEqual(routing.describe(self.root)["routes"][1]["status"],"incompatible")
+            self.providers["b"]["embeddingSpace"]="same"
+        with patch.object(cache, "_vectors", side_effect=client.Unavailable("down")) as send:
+            with self.assertRaises(client.Unavailable):
+                self.call(send)
+            send.assert_called_once()
+
+    def test_nontransient_errors_and_disabled_routes(self):
+        from unittest.mock import Mock
+        for error in ("TLS certificate verification failed", "probe returned HTTP 401", "invalid verdict"):
+            send = Mock(side_effect=ValueError(error))
+            with self.assertRaises(ValueError):
+                self.call(send)
+            send.assert_called_once()
+        self.assertFalse((self.home/"inference-health").exists())
+        self.routes["routes"]["embed"]["providers"] = ["a","a"]
+        self.save()
+        with self.assertRaises(ValueError):
+            routing.settings(self.root)
+        (self.home/"inference-routing.json").unlink()
+        self.assertEqual(self.call(lambda p:p), self.providers["a"])
+
+    def test_registry_and_generation(self):
+        self.options = dict(version=1, projects={}, trustedGeneration=dict(
+            directories=[str(self.home)], provider="a", url=self.providers["a"]["url"], model="a", useRegistry=True))
+        self.grants = [g for g in self.grants if g["provider"]=="b"]
+        self.save()
+        self.assertEqual(maiden.selection(self.root),"a")
+        route = maiden.provider(self.root)
+        self.assertTrue(route["reserves"])
+        other = maiden.route_for(self.root, "b")
+        response = dict(model="b",choices=[dict(message=dict(content=json.dumps(dict(verdict="distinct",reason="different"))))])
+        with patch.object(client,"_post",return_value=json.dumps(response).encode()) as send:
+            self.assertEqual(maiden.review(other,["a","b"])[0],"distinct")
+            self.assertEqual(send.call_args.args[3]["reasoning_effort"],"none")
+        self.providers["a"]["url"]="https://192.168.1.3/v1"
+        self.save()
+        with self.assertRaisesRegex(ValueError,"pin mismatch"):
+            maiden.provider(self.root)
+
+    def test_transport_status(self):
+        with patch.dict(os.environ, PRIVATE_KEY="synthetic"), patch("http.client.HTTPSConnection") as factory:
+            conn = factory.return_value
+            conn.sock.getpeername.return_value=("192.168.1.1",443)
+            response = conn.getresponse.return_value.__enter__.return_value
+            for code in (401,403,400,429,503):
+                response.status=code
+                with self.assertRaises(ValueError) as raised:
+                    client.probe(self.providers["a"],"generate")
+                self.assertEqual(isinstance(raised.exception,client.Unavailable), code in (429,503))
+
+    def test_two_servers_end_to_end(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import threading
+        import subprocess
+        import sys
+
+        requests = []
+        class Server(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                requests.append((self.server.name, self.path, body))
+                if self.server.name == "a":
+                    self.send_error(503)
+                    return
+                if self.path == "/v1/embeddings":
+                    answer = dict(model="e", data=[dict(index=i, embedding=[1, 0])
+                                                   for i in range(len(body["input"]))])
+                else:
+                    content = json.dumps(dict(verdict="conflict",reason="different limits"))
+                    answer = dict(model="b",choices=[dict(message=dict(content=content))])
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(answer).encode())
+
+        for name, provider in self.providers.items():
+            server = HTTPServer(("127.0.0.1",0), Server)
+            server.name = name
+            threading.Thread(target=server.serve_forever,args=(.01,),daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            provider.update(zone="local",url=f"http://127.0.0.1:{server.server_port}/v1")
+            del provider["apiKeyEnv"]
+        self.routes["health"] = dict(failureThreshold=1,cooldownSeconds=60)
+        self.policy["inference"]["allowZones"] = ["local"]
+        self.policy["knowledgeSources"] = {"markdown":{"include":["rules.md"]}}
+        (self.root/"rules.md").write_text("".join(
+            f'# Rule {i}\n<!-- knowledge: {json.dumps(dict(id=f"D-{i}", subject=f"rule{i}", kind="decision", status="active"))} -->\n\n'
+            f'Synthetic trial apples must always remain frozen for {i+1} days.\n\n' for i in range(2)))
+        self.save()
+        primary = self.providers["a"]
+        result = cache.refresh(self.root, primary, "none", name="a", automatic=True)
+        self.assertEqual(result["embedded"],2)
+        self.assertEqual(cache._query(primary,"test",root=self.root,name="a"),[1,0])
+        self.assertEqual([r[0] for r in requests],["a","b","b"])
+        with patch.object(maiden.subprocess,"Popen"):
+            maiden.pulse(self.root)
+        with maiden.database() as db:
+            db.execute("UPDATE control SET cooldown=0")
+            for _ in range(2):
+                maiden.step(db,self.root,time.time(),0)
+        self.assertEqual([r[0] for r in requests],["a","b","b","a","b"])
+        self.assertEqual(requests[-1][2]["reasoning_effort"],"none")
+        self.assertEqual(requests[-1][2]["model"],"b")
+        self.assertNotIn("reasoning_effort",requests[-2][2])
+        self.assertEqual(maiden.unread(self.root),1)
+        result = subprocess.run([sys.executable,str(Path(inference.__file__).resolve().parents[1]/"agent.py"),
+                                 "inference","routes","--json"], cwd=self.root, capture_output=True,
+                                text=True, timeout=10, check=True)
+        rows = json.loads(result.stdout)["routes"]
+        self.assertEqual(rows[-2]["status"],"cooldown")
+        self.assertEqual(rows[-1]["failovers"],1)
+        self.assertEqual(len(requests),5)

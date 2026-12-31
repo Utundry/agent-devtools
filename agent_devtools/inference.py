@@ -20,6 +20,13 @@ ZONES = ("local", "lan", "cloud")
 
 def configure(parser):
     sub = parser.add_subparsers(dest="inference_command", required=True)
+    routes = sub.add_parser("routes", aliases=["health", "status"], help="offline automatic routes and cooldowns")
+    routes.add_argument("--json", action="store_true", dest="json_output")
+    doctor = sub.add_parser("doctor", help="check HTTPS trust without HTTP requests or model calls")
+    target = doctor.add_mutually_exclusive_group(required=True)
+    target.add_argument("--maiden", action="store_true", help="use the selected MAIDEN route")
+    target.add_argument("--provider", help="embedding provider for knowledge")
+    doctor.add_argument("--json", action="store_true", dest="json_output")
     probe = sub.add_parser("probe", help="send one fixed synthetic request to an allowed local or LAN model")
     probe.add_argument("--provider", required=True)
     probe.add_argument("--operation", choices=("generate", "embed"), required=True)
@@ -62,8 +69,8 @@ def _unique(pairs):
 
 
 def _provider(provider):
-    _check(isinstance(provider, dict) and set(provider) <= {"zone", "url", "models", "apiKeyEnv", "httpSyntheticIP", "thinking", "autoTrustLan"},
-           "invalid provider fields, use apiKeyEnv for credentials")
+    _check(isinstance(provider, dict) and set(provider) <= {"zone", "url", "models", "apiKeyEnv", "apiKeyFile", "httpSyntheticIP", "thinking", "autoTrustLan", "reasoning_effort", "embeddingSpace"},
+           "invalid provider fields, use apiKeyEnv or apiKeyFile for credentials")
     zone = provider.get("zone")
     _check(zone in ZONES, "invalid provider zone")
     url = provider.get("url")
@@ -77,6 +84,12 @@ def _provider(provider):
         raise ValueError("invalid provider URL") from None
     _check(host and port != 0 and parts.scheme in ("https", "http"), "invalid provider URL")
     _check(provider.get("thinking", "default") in ("default", "qwen-no-think"), "invalid thinking mode")
+    if "reasoning_effort" in provider:
+        _check(provider["reasoning_effort"] in ("none", "low", "medium", "high")
+               and provider.get("thinking", "default") == "default", "invalid reasoning_effort")
+    if "embeddingSpace" in provider:
+        _check(isinstance(provider["embeddingSpace"], str) and projects.ID.fullmatch(provider["embeddingSpace"]),
+               "invalid embeddingSpace")
     _check(type(provider.get("autoTrustLan", False)) is bool, "autoTrustLan must be boolean")
     if "httpSyntheticIP" in provider or provider.get("autoTrustLan"):
         from .core.inference_client import http_pin
@@ -89,7 +102,10 @@ def _provider(provider):
         _check(loopback, "local requires a loopback address")
     else:
         _check(parts.scheme == "https", "lan and cloud require HTTPS")
-    if (zone != "local" and parts.scheme == "https") or "apiKeyEnv" in provider:
+    if "apiKeyFile" in provider:
+        from .core.inference_client import key_filename
+        key_filename(provider)
+    elif (zone != "local" and parts.scheme == "https") or "apiKeyEnv" in provider:
         key = provider.get("apiKeyEnv")
         _check(isinstance(key, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key),
                "expected apiKeyEnv variable name")
@@ -228,8 +244,17 @@ def _routes(root, operation, data, *, automatic=False):
     path = projects.home() / "inference.json"
     _check(not path.is_symlink() and checkout not in path.parents, "expected user inference.json outside checkout")
     providers, grants = _load(path)
-    _check(not providers.keys() & maiden_routes.keys(), "MAIDEN provider ID already in inference.json")
-    providers.update(maiden_routes)
+    for name, route in maiden_routes.items():
+        if route.get("useRegistry"):
+            registered = providers.get(name, {})
+            _check(registered.get("zone") == "lan" and registered["url"] == route["url"]
+                   and "generate" in registered["models"]
+                   and registered["models"]["generate"] == route["models"]["generate"]
+                   and (registered["url"].startswith("https://") or registered.get("autoTrustLan") is True),
+                   "MAIDEN registry pin mismatch")
+        else:
+            _check(name not in providers, "MAIDEN provider ID already in inference.json")
+            providers[name] = route
     allowed = {g["provider"] for g in grants if g["operation"] == operation and g["data"] == data
                and Path(g["root"]) == checkout and (not automatic or g.get("automatic"))}
     rows = []
@@ -294,6 +319,31 @@ def probe(root, name, operation):
 def main(root, args):
     checking = args.inference_command == "probe"
     try:
+        if args.inference_command in ("routes", "health", "status"):
+            from .core.inference_routing import describe
+            report = describe(root)
+            if args.json_output:
+                print(json.dumps(report))
+            else:
+                print("Offline automatic routes. Eligibility does not imply availability.")
+                if not report["routes"]:
+                    print("No failover configured.")
+                for row in report["routes"]:
+                    print(" ".join(f"{key}={value}" for key, value in row.items()))
+            return 0
+        if args.inference_command == "doctor":
+            from .core.inference_client import tls_report
+            if args.maiden:
+                from . import maiden
+                name = maiden.selection(root)
+                _check(name, "MAIDEN disabled or unconfigured")
+                provider = maiden.route_for(root, name)
+            else:
+                name = args.provider
+                provider = _authorized(root, name, "embed", "knowledge")
+            report = dict(provider=name, **tls_report(provider))
+            print(json.dumps(report) if args.json_output else " ".join(f"{k}={v}" for k, v in report.items()))
+            return 0 if report["status"] == "pass" else 1
         if args.inference_command == "refresh":
             from .core.embedding_cache import refresh, launch
             provider = _authorized(root, args.provider, "embed", "knowledge", automatic=args.worker or args.background)

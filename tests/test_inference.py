@@ -164,6 +164,58 @@ class InferencePlan(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exceeds"):
             inference.probe(self.root, "desktop", "embed")
 
+    @unittest.skipUnless(os.name == "posix", "private POSIX key file")
+    def test_private_provider_key(self):
+        from agent_devtools.core.inference_client import _credential, probe
+        provider = self.settings["providers"]["laptop"]
+        del provider["apiKeyEnv"]
+        provider["apiKeyFile"] = "secrets/test.key"
+        self.write()
+        report = inference.plan(self.root, "generate", "code")
+        self.assertNotIn("test.key", json.dumps(report))
+        self.assertEqual(report["providers"][1]["status"], "candidate")
+        directory = self.home / "secrets"
+        directory.mkdir(mode=0o700)
+        key = directory / "test.key"
+        with self.assertRaises(ValueError):
+            _credential(provider)
+        key.write_bytes(b"private-test-token\r\n")
+        key.chmod(0o600)
+        with patch("http.client.HTTPSConnection") as transport:
+            conn = transport.return_value
+            conn.sock.getpeername.return_value = ("192.168.10.5", 443)
+            response = conn.getresponse.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = b'{"model":"small:3b","choices":[{"message":{"content":"OK"}}]}'
+            probe(provider, "generate")
+            self.assertEqual(conn.request.call_args.args[3]["Authorization"], "Bearer private-test-token")
+        key.chmod(0o644)
+        with self.assertRaises(ValueError):
+            _credential(provider)
+        key.chmod(0o600)
+        directory.chmod(0o755)
+        with self.assertRaises(ValueError):
+            _credential(provider)
+        directory.chmod(0o700)
+        for raw in (b"", b"two\nlines", b"x"*4097, bytes([255])):
+            key.write_bytes(raw)
+            with self.assertRaises(ValueError):
+                _credential(provider)
+        key.rename(directory / "target")
+        key.symlink_to(directory / "target")
+        with self.assertRaises(ValueError):
+            _credential(provider)
+
+    def test_key_file_scope(self):
+        provider = dict(zone="lan", url="https://192.168.10.1/v1", models={"generate":"model"},
+                        apiKeyFile="secrets/test.key")
+        inference._provider(provider)
+        for change in (dict(apiKeyEnv="TOKEN"), dict(url="http://192.168.10.1:1234/v1", autoTrustLan=True),
+                       dict(apiKeyFile="../test.key"), dict(apiKeyFile="secrets/../test.key"),
+                       dict(apiKeyFile="/tmp/test.key"), dict(apiKeyFile=None)):
+            with self.assertRaises(ValueError):
+                inference._provider(dict(provider, **change))
+
     def test_https_lan_and_timeout(self):
         from agent_devtools.core.inference_client import probe
         provider = self.settings["providers"]["laptop"]
@@ -185,6 +237,13 @@ class InferencePlan(unittest.TestCase):
                 probe(provider, "generate")
             conn.request.assert_not_called()
             self.assertEqual(conn.close.call_count, 3)
+            import ssl
+            error = ssl.SSLCertVerificationError("private-value")
+            error.verify_code = 20
+            conn.connect.side_effect = error
+            with self.assertRaisesRegex(ValueError, r"^TLS certificate verification failed \(20\); run inference doctor$"):
+                probe(provider, "generate")
+            conn.request.assert_not_called()
 
     def test_project_local_grants_refused(self):
         with patch.dict(os.environ, AGENT_DEVTOOLS_HOME=str(self.root / ".user")):
