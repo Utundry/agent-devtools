@@ -48,6 +48,7 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     prepare.add_argument("--delta-from", type=Path, default=None,
                          help="explicit baseline projection JSON; requires --json")
     prepare.add_argument("--since", help="explicit retained Agent View handle")
+    prepare.add_argument("--brief", action="store_true", help="knowledge references only, expand before use")
     prepare.add_argument("--details", action="store_true", help="show retrieval diagnostics instead of Agent View")
     sanitize = sub.add_parser("sanitize", help="opt-in shadow analysis or explicit sanitized working-set preview")
     sanitize.add_argument("--budget", type=int, default=1400, help="ordinary knowledge budget")
@@ -351,6 +352,9 @@ def main(root: Path, args: argparse.Namespace) -> int:
             delta_from = getattr(args, "delta_from", None)
             since = getattr(args, "since", None)
             details = bool(getattr(args, "details", False))
+            brief = getattr(args, "brief", False)
+            if brief and (details or since is not None or delta_from is not None):
+                raise ContextProjectionError("--brief cannot be combined with --details, --since or --delta-from")
             if since is not None and (args.json_output or delta_from is not None or details):
                 raise ContextProjectionError("--since is for Agent View, not --json, --delta-from or --details")
             if details and args.json_output:
@@ -376,7 +380,10 @@ def main(root: Path, args: argparse.Namespace) -> int:
                 dedup_threshold=args.dedup_threshold,
                 include_historical=bool(args.include_historical),
             )
-            if delta_from is not None:
+            if brief:
+                from agent_devtools.work.agent_context_view import render_brief
+                print(render_brief(payload, args.json_output))
+            elif delta_from is not None:
                 from agent_devtools.work.projection_delta import build_delta
                 print(json.dumps(build_delta(baseline, payload), ensure_ascii=False, separators=(",", ":")))
             elif args.json_output:

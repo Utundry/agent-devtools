@@ -141,6 +141,7 @@ def database():
             PRIMARY KEY(root,key));
         CREATE TABLE IF NOT EXISTS maintenance(root TEXT PRIMARY KEY,until REAL);
         CREATE TABLE IF NOT EXISTS events(root TEXT, stamp REAL, outcome TEXT, duration REAL);
+        CREATE TABLE IF NOT EXISTS last_worker(root TEXT PRIMARY KEY, stamp REAL, build TEXT);
         CREATE INDEX IF NOT EXISTS events_time ON events(root,stamp);
         CREATE TABLE IF NOT EXISTS control(id INTEGER PRIMARY KEY, paused INTEGER DEFAULT 0,
             cooldown REAL DEFAULT 0, epoch INTEGER DEFAULT 0, launch REAL DEFAULT 0);
@@ -309,12 +310,16 @@ def review(route, excerpts):
     generation_options(route, body)
     if "ttlSeconds" in profile:
         body["ttl"] = profile["ttlSeconds"]
-    raw = _post(route, model, "/chat/completions", body, timeout=60, background=True)
+    transport = {k: v for k, v in route.items() if k not in ("generation", "reserves")}
+    raw = _post(transport, model, "/chat/completions", body, timeout=60, background=True)
     _validate(raw, model, "generate")
     choice = json.loads(raw)["choices"][0]
     if choice.get("finish_reason", "stop") != "stop":
         raise ValueError("incomplete response")
-    result = json.loads(choice["message"]["content"], object_pairs_hook=inference._unique)
+    try:
+        result = json.loads(choice["message"]["content"], object_pairs_hook=inference._unique)
+    except (ValueError, RecursionError):
+        raise ValueError("invalid verdict JSON") from None
     if (not isinstance(result, dict) or set(result) != {"verdict", "reason"} or result["verdict"] not in VERDICTS
             or not isinstance(result["reason"], str) or not result["reason"].isprintable()
             or not 1 <= len(result["reason"].strip()) <= 240):
@@ -362,10 +367,21 @@ def step(db, root, pulse_time, epoch):
                (pulse_time, len(todo), "working" if todo else "done", path))
 
 
+def worker_build():
+    from . import __version__
+    runtime = Path(__file__).resolve().parents[1]
+    if runtime.parent == projects.home() / "installations" and re.fullmatch(r"[0-9.]+-[0-9a-f]{64}", runtime.name):
+        version, digest = runtime.name.split("-")
+        return f"global/{version}-{digest[:12]}"
+    kind = "local" if runtime.parts[-2:] == ("devtools", "agent") else "source"
+    return kind + "/" + __version__
+
+
 def record_event(db, root, outcome, duration=None):
     now = time.time()
     db.execute("DELETE FROM events WHERE root=? AND stamp<?", (root, now-7*86400))
     db.execute("INSERT INTO events VALUES(?,?,?,?)", (root,now,outcome,duration))
+    db.execute("INSERT OR REPLACE INTO last_worker VALUES(?,?,?)", (root, now, worker_build()))
 
 
 def worker(epoch):
@@ -393,9 +409,11 @@ def worker(epoch):
                 except Exception as exc:
                     cause = "analysis-error"
                     if isinstance(exc, ValueError):
-                        if str(exc).startswith("probe "):
+                        if str(exc).startswith(("invalid SSH", "MAIDEN registry", "invalid trustedGeneration")):
+                            cause = "profile-error"
+                        elif str(exc).startswith("probe "):
                             cause = "provider-error"
-                        elif str(exc).startswith(("invalid verdict", "incomplete response", "invalid probe")):
+                        elif isinstance(exc, json.JSONDecodeError) or str(exc).startswith(("invalid verdict", "incomplete response", "invalid probe")):
                             cause = "response-error"
                         elif str(exc).startswith(("request blocked", "project disabled", "unknown provider")):
                             cause = "authorization-error"
@@ -443,11 +461,27 @@ def main(root, args):
             raise ValueError("--reason is for a review decision")
         if getattr(args, "insights_json", False) and action != "insights":
             raise ValueError("--json is for insights only")
+        stability = getattr(args, "stability", False)
+        infra = getattr(args, "infra", False)
+        if infra and action != "benchmark":
+            raise ValueError("--infra is for benchmark only")
+        if stability and action != "benchmark":
+            raise ValueError("--stability is for benchmark only")
         if action == "benchmark":
-            from .core.maiden_benchmark import run
+            from .core.maiden_benchmark import compare_runs, run
             if not args.provider:
                 raise ValueError("benchmark requires --provider")
-            print(json.dumps(run(route_for(root, args.provider, synthetic=True))))
+            if infra:
+                from .core.inference_fixtures import generation
+                print(json.dumps(generation(root, args.provider, stability)))
+                return 0
+            route = route_for(root, args.provider, synthetic=True)
+            result = run(route)
+            if stability:
+                if route_for(root, args.provider, synthetic=True) != route:
+                    raise ValueError("benchmark provider changed between runs")
+                result["stability"] = compare_runs(result, run(route))
+            print(json.dumps(result))
             return 0
         if args.provider:
             raise ValueError("--provider is for benchmark only")

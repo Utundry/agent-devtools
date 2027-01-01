@@ -85,6 +85,20 @@ class MaidenTests(unittest.TestCase):
         self.rules.write_text(self.rules.read_text().replace("frozen", "chilled"))
         self.assertNotIn("conflict", self.cli("maiden","suggestions"))
 
+    def test_generation_options_stay_out_of_ssh_profile(self):
+        from agent_devtools.core.inference_ssh import validate
+        profile = dict(zone="lan", url="ssh://192.168.10.2:22/v1", models=dict(generate="test"),
+                       ssh=dict(user="adt", identity="id", knownHosts="hosts", apiPort=1234))
+        route = dict(profile, generation=dict(maxTokens=384, ttlSeconds=60))
+        def post(transport, model, path, body, **kwargs):
+            validate(transport)
+            self.assertEqual(transport, profile)
+            self.assertEqual((body["max_tokens"], body["ttl"]), (384, 60))
+            content = json.dumps(dict(verdict="distinct", reason="different scope"))
+            return json.dumps(dict(model=model, choices=[dict(message=dict(content=content))])).encode()
+        with patch("agent_devtools.core.inference_client._post", side_effect=post):
+            self.assertEqual(m.review(route, ["a", "b"])[0], "distinct")
+
     def test_response_is_closed(self):
         for value in ("duplicate", "delete D-2", "distinct", "conflict"):
             raw = json.dumps(dict(model="test", choices=[dict(message=dict(content=json.dumps({"verdict":value,"reason":"same subject"})))])).encode()
@@ -206,12 +220,29 @@ class MaidenTests(unittest.TestCase):
         self.enable()
         with self.assertRaisesRegex(ValueError, "no-user-grant"):
             m.route_for(self.root, "test", synthetic=True)
-        with patch.object(m, "review", side_effect=[("duplicate","same"),("distinct","different"),ValueError("invalid")]*16):
+        with patch.object(m, "review", side_effect=[("duplicate","same"),("distinct","different"),ValueError("invalid verdict")]*16):
             result = run(self.route)
         self.assertEqual(result["cases"], 48)
+        self.assertEqual(result["invalidReasons"], {"schema":16})
+        with patch.object(m, "review", side_effect=ValueError("SSH channel failed")) as model:
+            with self.assertRaisesRegex(ValueError, "SSH channel failed"):
+                run(self.route)
+            model.assert_called_once()
         for verdict in m.VERDICTS:
             self.assertEqual(sum(r["expected"]==verdict for r in result["rows"]), 12 if verdict in m.VERDICTS[:3] else 4)
         self.assertEqual(sum(r["actual"]=="invalid" for r in result["rows"]),16)
+
+    def test_stability_excludes_invalid_pairs(self):
+        from agent_devtools.core.maiden_benchmark import compare_runs, run
+        with patch.object(m, "review", return_value=("distinct", "same")):
+            first = run(self.route)
+        with patch.object(m, "review", side_effect=[ValueError("invalid verdict"), ("conflict", "diff")]
+                          + [("distinct", "same")]*46):
+            second = run(self.route)
+        result = compare_runs(first, second)
+        self.assertEqual((result["agreed"], result["comparable"]), (46,47))
+        self.assertEqual(result["invalidCases"], [1])
+        self.assertEqual(result["changed"], [dict(case=2, first="distinct", second="conflict")])
 
     def test_scoped_https_generation(self):
         path = self.home / "maiden.json"
@@ -453,6 +484,20 @@ class MaidenTests(unittest.TestCase):
             model.assert_not_called()
         self.assertEqual(data["evaluations7d"],1)
         self.assertEqual(data["errors7d"],{"provider-error":1})
+        self.assertEqual(data["lastOutcome7d"], "provider-error")
+        self.assertEqual(data["lastWorker"], m.worker_build())
+        with m.database() as db:
+            db.execute("UPDATE projects SET state='blocked'")
+            db.execute("INSERT INTO events VALUES(?,?,?,?)", (str(self.root),time.time(),"analysis-error",None))
+        legacy = snapshot(self.root)
+        self.assertNotIn("lastWorker", legacy)
+        self.assertIn("current-pairs-already-evaluated", legacy["diagnostics"])
+        with m.database() as db:
+            db.execute("DROP TABLE last_worker")
+        self.assertEqual(snapshot(self.root)["evaluations7d"], 1)
+        with m.database() as db:
+            m.record_event(db,str(self.root),"profile-error")
+        self.assertEqual(snapshot(self.root)["lastWorker"], m.worker_build())
         self.assertIn("all-distinct", data["diagnostics"])
         self.assertNotIn("no common scope",str(data))
 

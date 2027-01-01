@@ -993,6 +993,19 @@ def _select_related(candidates: list[dict[str, Any]], outcomes: dict | None = No
              if reason.startswith("related:source-task-goal:")),
         0 if (item["record"].get("compactKnowledge") or {}).get("summary") else 1,
         -float(item["score"]), str(item["record"]["id"])))
+    # When two leading vector hits compete for one slot, offer both as
+    # references only. Never truncate a rule or strip authored qualifiers.
+    leads = {}
+    if len(ordered) >= 2 and all("embeddingScore" in row and not _declares_qualifiers(row["record"])
+                                 for row in ordered[:2]):
+        pair = [_related_cue(row) for row in ordered[:2]]
+        if sum(map(_estimate_tokens, pair)) > 240:
+            refs = [{**{k: row[k] for k in ("id", "kind", "subject", "expandRef")},
+                     "mode": "related-ref", "reason": [r for r in row["reason"]
+                                                        if r.startswith("related:embedding:")]}
+                    for row in pair]
+            if sum(map(_estimate_tokens, refs)) <= 240:
+                leads = {row["id"]: row for row in refs}
     selected: list[dict[str, Any]] = []
     estimated = 0
     for item in ordered:
@@ -1000,7 +1013,7 @@ def _select_related(candidates: list[dict[str, Any]], outcomes: dict | None = No
             if outcomes is not None:
                 outcomes[item["record"]["id"]] = "related-limit"
             continue
-        projected = _related_cue(item)
+        projected = leads.get(item["record"]["id"]) or _related_cue(item)
         cost = _estimate_tokens(projected)
         if estimated + cost <= 240:
             selected.append(projected)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import statistics
 import time
@@ -93,11 +94,19 @@ def snapshot(root):
                         feedback = {k:a for k,a,t in db.execute("SELECT key,action,stamp FROM feedback WHERE root=?", (path,))
                                     if k in results and (a in ("dismiss","accept") or a=="defer" and t+86400>now)}
                 if "events" in tables:
-                    history = db.execute("SELECT outcome,duration FROM events WHERE root=? AND stamp>=?",
+                    history = db.execute("SELECT outcome,duration,stamp FROM events WHERE root=? AND stamp>=? ORDER BY stamp DESC,rowid DESC",
                                          (path, now-7*86400)).fetchall()
-                    durations = [d for v,d in history if v in m.VERDICTS and d is not None]
-                    errors = Counter(v for v,_ in history if v in ("provider-error","response-error",
-                                                                  "analysis-error","authorization-error"))
+                    durations = [d for v,d,_ in history if v in m.VERDICTS and d is not None]
+                    errors = Counter(v for v,_,_ in history if v in ("provider-error","response-error",
+                                                                  "analysis-error","authorization-error","profile-error"))
+                    if history and (history[0][0] in m.VERDICTS or history[0][0] in errors):
+                        facts["lastOutcome7d"] = history[0][0]
+                        if "last_worker" in tables:
+                            worker = db.execute("SELECT build FROM last_worker WHERE root=? AND stamp=?",
+                                                (path, history[0][2])).fetchone()
+                            if worker and isinstance(worker[0], str) and re.fullmatch(
+                                    r"(?:source|local|global)/[0-9]{1,6}(?:[.][0-9]{1,6}){2}(?:-[a-f0-9]{12})?", worker[0]):
+                                facts["lastWorker"] = worker[0]
                     facts.update(eventsAvailable=True, evaluations7d=len(durations), errors7d=dict(errors),
                                  medianSeconds7d=round(statistics.median(durations),3) if durations else None)
         except (sqlite3.Error, OSError, TypeError):
@@ -107,6 +116,8 @@ def snapshot(root):
     facts.update(evaluated=len(results), pending=pending, findings=len(findings),
                  open=len(findings-feedback.keys()), unread=len(findings-feedback.keys()-seen),
                  feedback=dict(Counter(feedback.values())), verdicts=dict(Counter(results.values())))
+    if keys and route and not pending and facts["lastScan"] == "blocked" and "queue-unavailable" not in issues:
+        issues.append("current-pairs-already-evaluated")
     if not keys:
         issues.append("no-candidates")
     elif not route or "queue-unavailable" in issues:
@@ -131,6 +142,8 @@ def show(root, as_json):
     if data["verdicts"]:
         print("  verdicts:", data["verdicts"], "· feedback:", data["feedback"])
     if data["eventsAvailable"]:
+        if data.get("lastOutcome7d"):
+            print("  latest event (7d):", data["lastOutcome7d"], "· worker:", data.get("lastWorker", "unknown"))
         print("  7d recorded: {evaluations7d} evaluations · median seconds={medianSeconds7d} · errors={errors7d}".format(**data))
     else:
         print("  7d history unavailable")

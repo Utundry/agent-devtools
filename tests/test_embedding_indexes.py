@@ -136,6 +136,34 @@ class IndexTests(unittest.TestCase):
             ix.schedule(self.root)
             start.assert_not_called()
 
+    def test_directory_ssh_requires_explicit_pins(self):
+        from agent_devtools import maiden
+        url = "ssh://192.168.10.2:22/v1"
+        profile = dict(zone="lan", url=url, models=dict(embed="small", generate="chat"),
+                       ssh=dict(user="adt", identity="id", knownHosts="hosts", apiPort=1234))
+        (self.home/"extensions/inference-ssh.v1.json").write_text(json.dumps(
+            dict(version=1, providers=dict(remote=profile), grants=[])))
+        rule = dict(directories=[str(self.home)], provider="remote", url=url)
+        trust = self.home/"trusted-providers.json"
+        def write_rules():
+            trust.write_text(json.dumps(dict(version=1, rules=[dict(rule, zone="lan", automatic=True,
+                prefix="none", minScore=.5, allowData=["knowledge", "task-query"])])))
+            (self.home/"maiden.json").write_text(json.dumps(dict(version=1, projects={},
+                trustedGeneration=dict(rule, model="chat", useRegistry=True))))
+        write_rules()
+        with self.assertRaisesRegex(ValueError, "project-zone-denied"):
+            maiden.route_for(self.root, "remote")
+        del self.config["inference"]
+        self.save()
+        self.assertEqual(profile, maiden.route_for(self.root, "remote"))
+        self.assertEqual(profile, inference._authorized(self.root, "remote", "embed", "knowledge", automatic=True))
+        rule["url"] = "http://192.168.10.2:1234/v1"
+        write_rules()
+        with self.assertRaisesRegex(ValueError, "pin mismatch"):
+            maiden.route_for(self.root, "remote")
+        with self.assertRaisesRegex(ValueError, "no-user-grant"):
+            inference._authorized(self.root, "remote", "embed", "knowledge", automatic=True)
+
     def test_ssh_permission_boundary(self):
         profile = dict(zone="lan",url="ssh://192.168.10.2:22/v1",models=dict(embed="small"),
                        ssh=dict(user="adt",identity="id",knownHosts="hosts",apiPort=1234))

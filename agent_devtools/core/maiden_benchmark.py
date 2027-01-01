@@ -1,4 +1,5 @@
 """Fixed synthetic fixtures. One paraphrase, contradiction and related fact per rule."""
+from collections import Counter
 import statistics
 import time
 
@@ -54,24 +55,48 @@ def fixtures():
     yield from EXTRA
 
 
-def run(route):
+def run(route, *, before_request=None):
     from ..maiden import VERDICTS, review
     timings, rows = [], []
+    invalid_reasons = Counter()
     for expected, first, second in fixtures():
+        if before_request:
+            before_request()
         started = time.monotonic()
         try:
             actual, _ = review(route, [first, second])
         except ValueError as exc:
-            if str(exc).startswith("probe "):
-                raise
+            reason = {"invalid verdict": "schema", "invalid verdict JSON": "json",
+                      "incomplete response": "incomplete",
+                      "invalid probe response or unexpected model": "response-or-model"}.get(str(exc))
+            if not reason:
+                raise  # Do not retry transport, configuration or credential failures as bad answers.
+            invalid_reasons[reason] += 1
             actual = "invalid"
         timings.append(time.monotonic()-started)
         rows.append(dict(case=len(rows)+1, expected=expected, actual=actual))
     return dict(model=route["models"]["generate"], cases=len(rows),
                 correct=sum(r["actual"] == r["expected"] for r in rows),
-                invalid=sum(r["actual"] == "invalid" for r in rows),
+                invalid=sum(invalid_reasons.values()), invalidReasons=dict(invalid_reasons),
                 confusion={expected: {actual: sum(r["expected"] == expected and r["actual"] == actual
                                                    for r in rows) for actual in (*VERDICTS, "invalid")}
                            for expected in VERDICTS},
                 firstSeconds=round(timings[0], 3), medianWarmSeconds=round(statistics.median(timings[1:]), 3),
                 totalSeconds=round(sum(timings), 3), rows=rows)
+
+
+def compare_runs(first, second):
+    """Report label stability independently of benchmark accuracy."""
+    changed, invalid = [], []
+    for left, right in zip(first["rows"], second["rows"], strict=True):
+        if (left["case"], left["expected"]) != (right["case"], right["expected"]):
+            raise ValueError("benchmark fixtures changed")
+        if "invalid" in (left["actual"], right["actual"]):
+            invalid.append(left["case"])
+        elif left["actual"] != right["actual"]:
+            changed.append(dict(case=left["case"], first=left["actual"], second=right["actual"]))
+    comparable = first["cases"] - len(invalid)
+    return dict(comparable=comparable, agreed=comparable-len(changed), changed=changed,
+                invalidCases=invalid, secondCorrect=second["correct"], secondInvalid=second["invalid"],
+                secondInvalidReasons=second["invalidReasons"],
+                secondSeconds=second["totalSeconds"])

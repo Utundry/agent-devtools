@@ -92,6 +92,8 @@ def _field(key: str, value: Any) -> str:
 def render_item(item: dict[str, Any], *, concise_source: bool = False) -> str:
     mode = str(item.get("mode") or "cue")
     lines = [f"{item.get('shortRef') or item['id']} · {item.get('kind', '')} · {item.get('subject', '')} [{mode}]"]
+    if mode == "related-ref":
+        lines.append("Expand before use: knowledge:" + item["id"])
     if "statement" in item:
         lines.append(str(item["statement"]))
     elif "summary" in item:
@@ -271,3 +273,22 @@ def render_context(root: Path, cache_path: Path, projection: dict[str, Any], sin
     delta = render_delta(base, view, handle, since)
     full = render_full(view, handle)
     return delta if len(delta.encode("utf-8")) < len(full.encode("utf-8")) else full
+
+
+def render_brief(payload, as_json=False):
+    """Reference inventory only. Never turn excerpts into assertions."""
+    view = agent_view(payload)
+    result = {"format": "context-refs-v1", "taskId": view["taskId"], "expandBeforeUse": True}
+    lines = ["Knowledge references · expand before use"]
+    for section in _SECTIONS:
+        result[section] = []
+        for row in view[section]:
+            ref = "knowledge:" + row["id"]
+            result[section].append(dict(ref=ref, subject=row["subject"], kind=row["kind"]))
+            lines.append(f"{section} {ref} · {row['kind']} · {row['subject']}")
+    for key in ("blockers", "requiredBeforeNextStage", "runtimeWarnings", "knowledgeDiagnostics", "omitted"):
+        value = view["operational"].get(key) or view["task"].get(key) or view["context"].get(key)
+        if value:
+            result[key] = value
+            lines.append(_field(key, value))
+    return _json(result) if as_json else "\n".join(lines)

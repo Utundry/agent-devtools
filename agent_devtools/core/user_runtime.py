@@ -115,6 +115,28 @@ def _stage(home, source, identity):
     _verify(home, identity)
 
 
+def _wrapper(root, action, apply):
+    """Only switch an exact POSIX wrapper. Never execute a PATH lookup."""
+    path = root / "adt"
+    prefix = b'#!/bin/sh\nCDPATH= cd -P -- "$(dirname "$0")" || exit 1\n'
+    local = prefix + b'exec python3 "devtools/agent/agent.py" "$@"\n'
+    shared = prefix + b'exec "${HOME:?}/.local/bin/adt" "$@"\n'
+    if action not in ("attach", "detach"):
+        return "unchanged"
+    old, new = (local, shared) if action == "attach" else (shared, local)
+    if path.is_symlink() or not path.is_file() or path.stat().st_size != len(old) or path.read_bytes() != old:
+        return "unchanged"
+    if apply:
+        with tempfile.TemporaryDirectory(dir=root) as folder:
+            temp = Path(folder) / "adt"
+            temp.write_bytes(new)
+            temp.chmod(0o755)
+            if path.is_symlink() or path.read_bytes() != old:
+                raise ValueError("project launcher changed during update")
+            temp.replace(path)
+    return "global" if action == "attach" else "local"
+
+
 def plan(root, action, *, apply=False, pin=False):
     from ..bootstrap import _tree_fingerprint, _runtime_version
     home = projects.home()
@@ -156,8 +178,14 @@ def plan(root, action, *, apply=False, pin=False):
             roots[str(root)] = current if pin else None
         elif action == "detach":
             roots.pop(str(root), None)
+        wrapper = _wrapper(root, action, apply)
         if apply and action != "status":
-            atomic_json_write(home / "runtime-v1.json", state)
+            try:
+                atomic_json_write(home / "runtime-v1.json", state)
+            except OSError:
+                if wrapper != "unchanged":
+                    _wrapper(root, "detach" if action == "attach" else "attach", True)
+                raise
         if offer_cleanup:
             try:
                 _cleanup_marker(home, root).touch(mode=0o600, exist_ok=False)
@@ -165,7 +193,7 @@ def plan(root, action, *, apply=False, pin=False):
                 pass
         mode = ("pinned" if roots[str(root)] else "global") if str(root) in roots else (
             "development" if source == root else "standalone")
-        return dict(action=action, offerLocalRemoval=offer_cleanup, applied=apply and action != "status", project=str(root), mode=mode,
+        return dict(action=action, wrapper=wrapper, offerLocalRemoval=offer_cleanup, applied=apply and action != "status", project=str(root), mode=mode,
                     current=state["current"], previous=state["previous"], pinned=roots.get(str(root)),
                     attached=len(roots), launcher=str(Path.home()/".local/bin/adt"))
 
@@ -186,11 +214,12 @@ def main(root, args):
         if args.action == "install":
             print("  Copies this trusted runtime to user storage. Following projects switch together.")
             print("  Launcher:", result["launcher"], "· attach separately with runtime attach")
+        if args.action in ("attach", "detach"):
+            print("  Project ./adt:", result["wrapper"])
         if args.action == "attach":
-            print("  Use adt for the shared copy. Existing ./adt stays local.")
             if result["offerLocalRemoval"]:
                 print("  Ask the user whether to remove devtools/agent after verifying adt --version.")
-                print("  Removing it breaks local ./adt and standalone use. No files removed.")
+                print("  Removing it disables standalone use. No files removed.")
         if args.action == "detach":
-            print("  Removes the global binding only. Keep a working local launcher for standalone use.")
+            print("  Removes the global binding. Keep a working local launcher for standalone use.")
     return 0

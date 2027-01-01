@@ -49,10 +49,12 @@ def _lexical(queries):
         return selected
 
 
-def _vectors(provider, texts, **options):
+def _vectors(provider, texts, *, before_request=None, **options):
     model = provider["models"]["embed"]
     vectors = []
     for offset in range(0, len(texts), 5):
+        if before_request:
+            before_request()
         batch = texts[offset:offset + 5]
         raw = _post(provider, model, "/embeddings", {"input": batch}, **options)
         try:
@@ -83,11 +85,12 @@ def _prefixes(prefix):
     }[prefix]
 
 
-def benchmark(provider, prefix):
+def benchmark(provider, prefix, *, before_request=None):
     queries = [row[i] for i in (1, 2) for row in CASES] + list(CONTROLS)
     lexical = _lexical(queries)
     doc, query = _prefixes(prefix)
-    vectors = _vectors(provider, [doc + row[0] for row in CASES] + [query + text for text in queries])
+    options = dict(before_request=before_request, background=True) if before_request else {}
+    vectors = _vectors(provider, [doc + row[0] for row in CASES] + [query + text for text in queries], **options)
     n = len(CASES)
     hits = {lang: {"lexical": 0, "vector": 0} for lang in ("ru", "en")}
     results = []

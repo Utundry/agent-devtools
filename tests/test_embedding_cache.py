@@ -44,6 +44,17 @@ class EmbeddingCacheTests(unittest.TestCase):
         self.file.write_text(json.dumps(dict(version=1, providers={"lm": self.provider}, grants=self.grants)))
         (self.root / "agent-tools.json").write_text(json.dumps(self.config))
 
+    def test_two_large_vector_leads_fit_as_references(self):
+        from agent_devtools.work.agent_context_view import render_brief, render_item
+        self.rules.write_text(self.rules.read_text().replace("Lamp.", "Lamp."*50).replace("Book.", "Book."*50))
+        result = self.entry(preview=True, preview_embeddings=({"D-ONE": .91, "D-TWO": .90}, "supplemental"))
+        leads = result["possiblyRelated"]
+        self.assertEqual([x["id"] for x in leads], ["D-ONE", "D-TWO"])
+        self.assertLessEqual(result["relatedEstimatedTokens"], 240)
+        self.assertIn("Expand before use", render_item(leads[0]))
+        self.assertNotIn("Lamp.", render_brief(result))
+        self.assertEqual(json.loads(render_brief(result, True))["possiblyRelated"][1]["ref"], "knowledge:D-TWO")
+
     def refresh(self):
         return cache.refresh(self.root, self.provider, "qwen3", name="lm")
 

@@ -79,7 +79,25 @@ def _health(key):
     return path, dict(failures=0, until=0, failovers=0, lastSuccess=0)
 
 
-def _record(key, limit, delay, success, backup):
+def _observation(root, route, data, names, anchor):
+    # Provider health is shared. Evidence of returning to a primary is not.
+    scope = [str(root.resolve()), route, data, names, anchor]
+    key = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+    path = projects.home() / "inference-health" / ("route-" + key + ".json")
+    try:
+        if (not path.parent.is_symlink() and not path.is_symlink() and path.is_file()
+                and path.stat().st_size <= 1024):
+            row = json.loads(path.read_text(encoding="utf-8"))
+            if (isinstance(row, dict) and set(row) == {"index", "at", "returnedAt"}
+                    and all(type(v) is int and 0 <= v < 10**13 for v in row.values())
+                    and row["index"] < len(names)):
+                return path, row
+    except (OSError, ValueError, RecursionError):
+        pass
+    return path, {}
+
+
+def _record(key, limit, delay, success, backup, observation=None):
     try:
         with projects.locked():
             path, row = _health(key)
@@ -93,6 +111,14 @@ def _record(key, limit, delay, success, backup):
                 if row["failures"] >= limit:
                     row["until"] = time.time() + delay
             atomic_json_write(path, row)
+            if success and observation:
+                scope, index = observation
+                target, previous = _observation(*scope)
+                if target.is_symlink() or target.with_suffix(".json.tmp").is_symlink():
+                    return
+                returned = not index and previous.get("index", 0) > 0
+                atomic_json_write(target, dict(index=index, at=row["lastSuccess"],
+                    returnedAt=row["lastSuccess"] if returned else previous.get("returnedAt", 0)))
     except OSError:
         pass  # Disposable state must not turn a successful call into a retry.
 
@@ -102,6 +128,11 @@ def _resolve(root, op, name, data, automatic):
         from ..maiden import route_for
         return route_for(root, name)
     return inference._authorized(root, name, op, data, automatic=automatic)
+
+
+def _downgrade(primary, candidate):
+    return (("ssh" in primary or primary["url"].startswith("https://"))
+            and candidate["zone"] == "lan" and candidate["url"].startswith("http://"))
 
 
 def _compatible(root, op, anchor, primary, candidate):
@@ -179,8 +210,7 @@ def execute(root, op, name, primary, call, *, data="knowledge", automatic=True, 
                     candidate = _resolve(root, op, target, data, automatic)
                 except (ValueError, OSError):
                     continue
-                if ("ssh" in primary or primary["url"].startswith("https://")) and (
-                        candidate["zone"] == "lan" and candidate["url"].startswith("http://")):
+                if _downgrade(primary, candidate):
                     continue
                 if not _compatible(root, op, name, primary, candidate):
                     continue
@@ -198,7 +228,8 @@ def execute(root, op, name, primary, call, *, data="knowledge", automatic=True, 
             _record(key, limit, delay, False, index > 0)
             failure = exc
             continue
-        _record(key, limit, delay, True, index > 0)
+        scope = (root, route_key, data, names, _identity(op, name, primary))
+        _record(key, limit, delay, True, index > 0, (scope, index) if automatic else None)
         return result
     if failure:
         raise failure
@@ -228,6 +259,8 @@ def describe(root):
                 primary = _resolve(root, op, anchor, data, True)
             except (ValueError, OSError):
                 primary = None
+            observed = (_observation(root, key, data, names, _identity(op, anchor, primary))[1]
+                        if primary and active else {})
             for index, name in enumerate(names):
                 row = dict(operation=op, data=data, provider=name, selected=active, route=key,
                            role="reserve" if index else "primary")
@@ -242,8 +275,14 @@ def describe(root):
                 status = "cooldown" if wait else "eligible"
                 if not primary:
                     status = "primary-blocked"
+                elif name != anchor and _downgrade(primary, candidate):
+                    status = "blocked"
                 elif name != anchor and not _compatible(root, op, anchor, primary, candidate):
                     status = "incompatible"
+                if observed.get("index") == index:
+                    row["lastRouteSuccess"] = observed["at"]
+                if not index and observed.get("returnedAt"):
+                    row["returnedToPrimaryAt"] = observed["returnedAt"]
                 row.update(status=status, cooldownSeconds=wait, failures=state["failures"],
                            failovers=state["failovers"], lastSuccess=state["lastSuccess"])
     return dict(offline=True, failureThreshold=limit, cooldownSeconds=delay, routes=rows)

@@ -59,6 +59,9 @@ class GlobalLauncher(unittest.TestCase):
         def runtime(*args):
             out, _ = self.cli(sys.executable, self.script, "runtime", *args, "--json")
             return json.loads(out)
+        wrapper = self.root / "adt"
+        local = b'#!/bin/sh\nCDPATH= cd -P -- "$(dirname "$0")" || exit 1\nexec python3 "devtools/agent/agent.py" "$@"\n'
+        wrapper.write_bytes(local)
         plan = runtime("install")
         self.assertFalse(self.adt.exists())
         self.assertFalse(plan["applied"])
@@ -68,6 +71,7 @@ class GlobalLauncher(unittest.TestCase):
         self.cli(self.adt, "--version",status=2)
         (self.root/"agent_devtools.py").write_text("raise RuntimeError('project import')")
         self.cli(self.adt,"runtime","attach")
+        self.assertEqual(wrapper.read_bytes(), local)
         self.cli(self.adt,"--version",status=2)
         self.assertIn(b"whether to remove", self.cli(self.adt,"runtime","attach","--pin","--apply")[0])
         self.assertFalse(runtime("attach","--pin","--apply")["offerLocalRemoval"])
@@ -86,8 +90,10 @@ class GlobalLauncher(unittest.TestCase):
         self.assertEqual(self.cli(sys.executable,self.script,"--version")[0].strip(),b"91.23.1")
         self.script.rename(self.script.with_suffix(".old"))
         self.assertEqual(self.cli(self.adt, "--version")[0],before)
+        self.assertEqual(self.cli(wrapper, "--version")[0], before)
         self.script.with_suffix(".old").rename(self.script)
         runtime("detach","--apply")
+        self.assertEqual(wrapper.read_bytes(), local)
         self.cli(self.adt, "--version",status=2)
         self.assertTrue(self.script.is_file())
 

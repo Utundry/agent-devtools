@@ -224,6 +224,16 @@ class RoutingTests(unittest.TestCase):
         self.assertTrue(rows[2]["selected"])
         self.assertEqual(rows[2]["failures"],0)
         self.assertEqual(rows[3]["failovers"],1)
+        self.assertIn("lastRouteSuccess", rows[3])
+        self.assertNotIn("returnedToPrimaryAt", rows[2])
+        self.assertEqual(self.call(lambda p:p), self.providers["a"])
+        self.assertNotIn("returnedToPrimaryAt", routing.describe(self.root)["routes"][2])
+        self.assertEqual(query(lambda p:p), self.providers["b"])
+        rows = routing.describe(self.root)["routes"]
+        self.assertIn("returnedToPrimaryAt", rows[2])
+        self.assertIn("lastRouteSuccess", rows[2])
+        self.assertNotIn("lastRouteSuccess", rows[3])
+        self.assertNotIn("returnedToPrimaryAt", rows[0])
         self.providers["b"]["embeddingSpace"]="other"
         self.save()
         self.assertEqual(query(lambda p:p), self.providers["a"])

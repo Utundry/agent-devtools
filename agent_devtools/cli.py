@@ -353,6 +353,9 @@ def parser() -> argparse.ArgumentParser:
     maintenance.add_argument("--mark-read", action="store_true", help="mark displayed suggestions as read")
     maintenance.add_argument("--json", dest="insights_json", action="store_true", help="machine-readable insights")
     maintenance.add_argument("--provider", help="synthetic benchmark only")
+    maintenance.add_argument("--infra", action="store_true", help="use user-authorized synthetic benchmark only")
+    maintenance.add_argument("--stability", action="store_true",
+                             help="benchmark twice and compare verdicts (96 synthetic requests)")
     shared.configure(sub.add_parser("shared", help="local preferences, practices and configuration advice"))
     bbs.configure(sub.add_parser("bbs", help="local cross-project notices and replies"))
     inference.configure(sub.add_parser("inference", help="plan model routes or probe a local/LAN provider"))
@@ -778,7 +781,8 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             root = None
         if root is not None and getattr(counted.parsed, "command", None) != "mcp":
-            if (exit_code == 0 and counted.parsed and counted.parsed.command not in ("maiden", "runtime")
+            if (exit_code == 0 and counted.parsed and not getattr(counted.parsed, "infra", False)
+                    and counted.parsed.command not in ("maiden", "runtime")
                     and getattr(counted.parsed, "inference_command", None) not in ("doctor", "routes", "health", "status", "index")):
                 try:
                     from . import maiden

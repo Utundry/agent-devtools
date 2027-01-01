@@ -110,7 +110,7 @@ def http_pin(provider):
     return pin
 
 
-def probe(provider, operation):
+def probe(provider, operation, *, background=False):
     model = provider["models"][operation]
     if operation == "generate":
         path = "/chat/completions"
@@ -124,7 +124,7 @@ def probe(provider, operation):
         body = {"input": "Synthetic connectivity test."}
     else:
         raise ValueError("unsupported probe operation")
-    return _validate(_post(provider, model, path, body), model, operation)
+    return _validate(_post(provider, model, path, body, background=background), model, operation)
 
 
 def _post(provider, model, path, body, *, timeout=15, background=False):

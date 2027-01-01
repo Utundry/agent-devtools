@@ -62,6 +62,8 @@ def configure(parser):
     plan.add_argument("--operation", choices=OPERATIONS, required=True)
     plan.add_argument("--data", choices=DATA, required=True)
     plan.add_argument("--json", action="store_true", dest="json_output")
+    for command in (plan, probe, bench):
+        command.add_argument("--infra", action="store_true", help="use user-authorized built-in fixtures only")
 
 
 def _check(condition, message):
@@ -277,7 +279,8 @@ def _routes(root, operation, data, *, automatic=False):
         except (OSError, ValueError):
             # A malformed optional extension cannot disable standalone providers.
             extra, permissions = {}, []
-        _check(not providers.keys() & extra.keys() and not maiden_routes.keys() & extra.keys(),
+        _check(not providers.keys() & extra.keys() and all(maiden_routes[n].get("useRegistry")
+               for n in maiden_routes.keys() & extra.keys()),
                "SSH requires dedicated provider IDs")
         providers.update(extra)
         grants.extend(permissions)
@@ -287,7 +290,7 @@ def _routes(root, operation, data, *, automatic=False):
             _check(registered.get("zone") == "lan" and registered["url"] == route["url"]
                    and "generate" in registered["models"]
                    and registered["models"]["generate"] == route["models"]["generate"]
-                   and (registered["url"].startswith("https://") or registered.get("autoTrustLan") is True),
+                   and (registered["url"].startswith(("https://", "ssh://")) or registered.get("autoTrustLan") is True),
                    "MAIDEN registry pin mismatch")
         else:
             _check(name not in providers, "MAIDEN provider ID already in inference.json")
@@ -312,7 +315,7 @@ def _routes(root, operation, data, *, automatic=False):
                          and (not automatic or (rule["automatic"] and data != "comparison-query"))
                          and provider["url"] == rule["url"] and model
                          and (zone == "local" or provider.get("autoTrustLan") is True
-                              or provider["url"].startswith("https://")))
+                              or provider["url"].startswith(("https://", "ssh://"))))
         if name in maiden_routes:
             inherited = True
         managed = ("inference" not in config and name in allowed and zone == "local"
@@ -401,6 +404,14 @@ def main(root, args):
                 _check(provider == _authorized(root, args.provider, "embed", "knowledge"),
                        "provider changed during authorization")
             report = compare_knowledge(root, provider, args.query, args.prefix, preview=args.preview, cached=args.cached)
+        elif getattr(args, "infra", False):
+            from .core import inference_fixtures
+            if args.inference_command == "benchmark":
+                report = inference_fixtures.embeddings(root, args.provider, args.prefix)
+            elif checking:
+                report = inference_fixtures.probe(root, args.provider, args.operation)
+            else:
+                report = inference_fixtures.plan(root, args.operation, args.data)
         elif args.inference_command == "benchmark":
             from .core.inference_benchmark import benchmark
             report = benchmark(_authorized(root, args.provider, "embed"), args.prefix)
@@ -432,7 +443,8 @@ def main(root, args):
     else:
         print("Offline plan only. Availability, credentials and costs unchecked. Execution disabled.")
         if not report["providers"]:
-            print("No providers configured. Optional user file: AGENT_DEVTOOLS_HOME/inference.json")
+            filename = "extensions/inference-fixtures.v1.json" if report.get("infrastructure") else "inference.json"
+            print("No providers configured. Optional user file: AGENT_DEVTOOLS_HOME/" + filename)
         for row in report["providers"]:
             print(row["provider"], row["zone"], row["model"] or "-", row["status"], *row["reasons"], *(["trusted-directory"] if row.get("trustedDirectory") else []))
     return 0
