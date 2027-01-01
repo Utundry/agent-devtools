@@ -9,7 +9,7 @@ import threading
 from urllib.parse import urlsplit
 
 from .. import projects
-from .inference_client import _peer_ok
+from .inference_client import _peer_ok, Unavailable
 
 
 def validate(provider):
@@ -60,6 +60,8 @@ class Tunnel(http.client.HTTPConnection):
         self.args = arguments(provider)
         self.process = self.timer = None
         self.expired = False
+        self.diagnostic = bytearray()
+        self.reader = None
         self.auto_open = False
 
     def connect(self):
@@ -68,11 +70,34 @@ class Tunnel(http.client.HTTPConnection):
         client.settimeout(self.timeout)
         with channel:
             self.process = subprocess.Popen(
-                self.args, stdin=channel, stdout=channel, stderr=subprocess.DEVNULL,
+                self.args, stdin=channel, stdout=channel, stderr=subprocess.PIPE,
                 env={"LC_ALL":"C","PATH":"/usr/bin:/bin"}, cwd="/", close_fds=True)
+        self.reader = threading.Thread(target=self._drain, daemon=True)
+        self.reader.start()
         self.timer = threading.Timer(self.timeout, self._expire)
         self.timer.daemon = True
         self.timer.start()
+
+    def _drain(self):
+        while True:
+            chunk = self.process.stderr.read(1024)
+            if not chunk:
+                break
+            self.diagnostic.extend(chunk[:max(0, 8192-len(self.diagnostic))])
+
+    def failure(self):
+        if self.reader:
+            self.reader.join(timeout=.2)
+        text = self.diagnostic.decode("ascii", errors="replace")
+        # Only known OpenSSH transport failures may select another provider.
+        network = re.search(
+            r"(?m)^(?:ssh: connect to host [^\r\n]+ port [0-9]+: "
+            r"(?:Connection refused|Connection timed out|No route to host|Network is unreachable)"
+            r"|channel [0-9]+: open failed: connect failed: "
+            r"(?:Connection refused|Connection timed out|No route to host|Network is unreachable))\r?$", text)
+        if network or (self.expired and not text.strip()):
+            return Unavailable("SSH transport unavailable")
+        return ValueError("SSH channel failed")
 
     def _expire(self):
         self.expired = True
@@ -87,3 +112,7 @@ class Tunnel(http.client.HTTPConnection):
             if self.process.poll() is None:
                 self.process.kill()
             self.process.wait()
+            if self.reader:
+                self.reader.join()
+            if self.process.stderr:
+                self.process.stderr.close()

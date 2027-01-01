@@ -17,6 +17,7 @@ _NAME = re.compile(r"[0-9]{20}-[0-9a-f]{12}\.json")
 _REASONS = {
     "embedding cache busy, invalid or knowledge unavailable": "cache-unavailable",
     "incomplete embedding batch": "incomplete",
+    "SSH transport unavailable": "ssh-unavailable",
     "SSH channel failed": "ssh-channel",
     "invalid SSH inference profile": "ssh-profile",
     "invalid SSH credential path": "ssh-credential",

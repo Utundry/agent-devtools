@@ -204,6 +204,51 @@ class IndexTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 client._request(profile,"small","/embeddings",{},timeout=.1)
 
+    def test_ssh_transport_failover_and_security_stop(self):
+        from agent_devtools.core import inference_ssh, inference_routing as routing
+        from unittest.mock import Mock
+        profile = dict(zone="lan", url="ssh://192.168.10.2:22/v1", models=dict(embed="small"),
+                       ssh=dict(user="adt", identity="id", knownHosts="hosts", apiPort=1234))
+        folder = self.home/"secrets"
+        folder.mkdir(mode=0o700)
+        for name in ("id", "hosts"):
+            (folder/name).touch(mode=0o600)
+        fallback = dict(zone="local", url="http://127.0.0.1:1234/v1", models=dict(embed="small"))
+        real = subprocess.Popen
+        messages = [
+            ("", True),
+            ("ssh: connect to host 192.168.10.2 port 22: No route to host", True),
+            ("ssh: connect to host 192.168.10.2 port 22: Connection refused", True),
+            ("channel 0: open failed: connect failed: Connection refused", True),
+            ("Host key verification failed.", False),
+            ("adt@192.168.10.2: Permission denied (publickey).", False),
+            ("channel 0: open failed: administratively prohibited: open failed", False),
+            ("unrecognized SSH failure", False)]
+        for message, retry in messages:
+            with self.subTest(message=message):
+                backup = Mock(return_value=b"backup")
+                def launch(argv, **kwargs):
+                    return real([sys.executable, "-c",
+                                 ("import sys; sys.stderr.write("+repr(message+"\n")+"); sys.exit(255)"
+                                  if message else "import time; time.sleep(10)")], **kwargs)
+                def call(provider):
+                    if provider is fallback:
+                        return backup()
+                    return client._request(profile, "small", "/embeddings", {}, timeout=1)
+                with patch.object(inference_ssh.subprocess, "Popen", side_effect=launch), \
+                     patch.object(routing, "settings", return_value=({"embed":["a","b"]}, 2, 10)), \
+                     patch.object(routing, "_resolve", side_effect=lambda r,o,n,d,a: profile if n=="a" else fallback), \
+                     patch.object(routing, "_compatible", return_value=True), \
+                     patch.object(routing, "_health", return_value=(None, {"until":0})), \
+                     patch.object(routing, "_record"):
+                    if retry:
+                        self.assertEqual(b"backup", routing.execute(self.root, "embed", "a", profile, call))
+                        backup.assert_called_once()
+                    else:
+                        with self.assertRaises(ValueError):
+                            routing.execute(self.root, "embed", "a", profile, call)
+                        backup.assert_not_called()
+
     def test_cli_build_evaluate_activate_begin(self):
         from http.server import BaseHTTPRequestHandler, HTTPServer
         from threading import Thread

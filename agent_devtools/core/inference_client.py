@@ -183,9 +183,11 @@ def _request(provider, model, path, body, *, timeout):
         raise ValueError("probe connection denied") from None
     except OSError:
         if ssh:
-            raise ValueError("SSH channel failed") from None
+            raise conn.failure() from None
         raise Unavailable("probe connection, TLS or HTTP failure") from None
     except (http.client.HTTPException, UnicodeError):
+        if ssh:
+            raise conn.failure() from None
         raise ValueError("probe connection, TLS or HTTP failure") from None
     finally:
         if ssh:
