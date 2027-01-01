@@ -19,14 +19,18 @@ from .configuration import read_config
 from .inference_benchmark import _excerpt, _prefixes, _vectors, active_records
 
 
-def _inputs(root, provider, prefix, records):
-    doc, _ = _prefixes(prefix)
+def _namespace(root, provider, prefix):
     identity = [1, str(root.resolve()), provider["url"], provider["models"]["embed"], prefix]
     if "localRuntime" in provider:
         identity.append(provider["localRuntime"]["modelFile"])
     if "embeddingSpace" in provider:
         identity.append(provider["embeddingSpace"])
-    namespace = json.dumps(identity)
+    return json.dumps(identity)
+
+
+def _inputs(root, provider, prefix, records):
+    doc, _ = _prefixes(prefix)
+    namespace = _namespace(root, provider, prefix)
     inputs = {}
     for record in records:
         text = doc + _excerpt(record)
@@ -42,9 +46,19 @@ def _db(root):
     return path
 
 
-def _read(conn, inputs):
+def _scoped_rows(conn, scope):
+    # Pre-migration digests cannot be attributed without matching the original text.
+    return conn.execute("SELECT digest, vector FROM scoped_embeddings WHERE scope=? OR scope IS NULL", (scope,))
+
+
+def _read(conn, inputs, scope=None):
     found = {}
-    for key, blob in conn.execute("SELECT digest, vector FROM embeddings"):
+    rows = (_scoped_rows(conn, scope) if scope is not None
+            else conn.execute("SELECT digest, vector FROM embeddings"))
+    wanted = {key for key, _ in inputs.values()}
+    for key, blob in rows:
+        if key not in wanted:
+            continue
         if not isinstance(blob, bytes) or not blob or len(blob) > 65536 or len(blob) % 4:
             continue
         vector = struct.unpack(f"<{len(blob)//4}f", blob)
@@ -58,10 +72,17 @@ def lookup(root, provider, prefix, records):
     if not path.is_file():
         return {}
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.05)) as conn:
+        inputs = _inputs(root, provider, prefix, records)
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scoped_embeddings'").fetchone():
+            return _read(conn, inputs, _scope(root, provider, prefix))
         # A first refresh can roll back all DDL after a provider failure.
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='embeddings'").fetchone():
             return {}
-        return _read(conn, _inputs(root, provider, prefix, records))
+        return _read(conn, inputs)
+
+
+def _scope(root, provider, prefix):
+    return hashlib.sha256(_namespace(root, provider, prefix).encode()).hexdigest()
 
 
 def refresh(root, provider, prefix, *, name, automatic=False):
@@ -74,10 +95,15 @@ def refresh(root, provider, prefix, *, name, automatic=False):
         with closing(sqlite3.connect(path, timeout=0.1)) as conn, conn:
             conn.execute("PRAGMA trusted_schema=OFF")
             conn.execute("BEGIN IMMEDIATE")
-            conn.execute("CREATE TABLE IF NOT EXISTS embeddings(digest TEXT PRIMARY KEY, vector BLOB NOT NULL)")
+            scope = _scope(root, provider, prefix)
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scoped_embeddings'").fetchone():
+                conn.execute("CREATE TABLE scoped_embeddings(digest TEXT PRIMARY KEY, vector BLOB NOT NULL, scope TEXT)")
+                conn.execute("CREATE INDEX embedding_scope ON scoped_embeddings(scope)")
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='embeddings'").fetchone():
+                    conn.execute("INSERT INTO scoped_embeddings(digest, vector) SELECT digest, vector FROM embeddings")
             records = active_records(project_records(root))
             inputs = _inputs(root, provider, prefix, records.values())
-            cached = _read(conn, inputs)
+            cached = _read(conn, inputs, scope)
             missing = {key: text for ident, (key, text) in inputs.items() if ident not in cached}
             keys = list(missing)
             dimensions = {len(v) for v in cached.values()}
@@ -90,14 +116,19 @@ def refresh(root, provider, prefix, *, name, automatic=False):
                 vectors = inference_routing.execute(
                     root, "embed", name, provider, lambda target: _vectors(target, [missing[key] for key in batch]),
                     automatic=automatic)
+                if len(vectors) != len(batch):
+                    raise ValueError("incomplete embedding batch")
                 dimensions.update(map(len, vectors))
                 if len(dimensions) != 1 or max(dimensions) > 16384:
                     raise ValueError("embedding dimensions changed, rebuild the disposable cache")
-                conn.executemany("INSERT OR REPLACE INTO embeddings VALUES (?,?)",
-                                 [(k, struct.pack(f"<{len(v)}f", *v)) for k, v in zip(batch, vectors)])
+                conn.executemany("INSERT OR REPLACE INTO scoped_embeddings VALUES (?,?,?)",
+                                 [(k, struct.pack(f"<{len(v)}f", *v), scope) for k, v in zip(batch, vectors)])
             keep = {key for key, _ in inputs.values()}
-            obsolete = [(key,) for key, in conn.execute("SELECT digest FROM embeddings") if key not in keep]
-            conn.executemany("DELETE FROM embeddings WHERE digest=?", obsolete)
+            conn.executemany("UPDATE scoped_embeddings SET scope=? WHERE digest=? AND scope IS NULL",
+                             ((scope, inputs[ident][0]) for ident in cached))
+            owned = conn.execute("SELECT digest FROM scoped_embeddings WHERE scope=?", (scope,))
+            obsolete = [(key,) for key, in owned if key not in keep]
+            conn.executemany("DELETE FROM scoped_embeddings WHERE digest=?", obsolete)
             return dict(status="ready", records=len(inputs), reused=len(cached), embedded=len(keys), removed=len(obsolete))
     except (sqlite3.Error, KnowledgeError) as exc:
         raise ValueError("embedding cache busy, invalid or knowledge unavailable") from exc

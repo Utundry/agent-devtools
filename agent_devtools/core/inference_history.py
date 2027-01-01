@@ -15,6 +15,8 @@ _LIMIT = 128
 _manual = ContextVar("manual_model_call", default=None)
 _NAME = re.compile(r"[0-9]{20}-[0-9a-f]{12}\.json")
 _REASONS = {
+    "embedding cache busy, invalid or knowledge unavailable": "cache-unavailable",
+    "incomplete embedding batch": "incomplete",
     "SSH channel failed": "ssh-channel",
     "invalid SSH inference profile": "ssh-profile",
     "invalid SSH credential path": "ssh-credential",
@@ -40,6 +42,8 @@ def reason(exc):
         if getattr(err, "errno", None) == errno.EROFS:
             return "read-only"
     text = str(exc)
+    if text.startswith("request blocked:"):
+        return "policy-denied"
     if text in _REASONS:
         return _REASONS[text]
     if re.fullmatch(r"probe returned HTTP [0-9]{3}", text):
@@ -100,6 +104,25 @@ def observe(root, provider, config, operation, data, switch=None):
     except Exception as exc:
         row.update(status="failed", reason=reason(exc))
         raise
+    finally:
+        row["elapsedMs"] = round((time.monotonic()-started)*1000)
+        _save(root, row)
+
+
+@contextmanager
+def refresh_worker(root, name):
+    """Distinguish worker completion from the individual routed model requests."""
+    started = time.monotonic()
+    row = dict(at=int(time.time()), operation="refresh", data="knowledge", provider=name,
+               model="unknown", transport="worker", status="failed", reason="worker-error")
+    try:
+        yield row
+    except Exception as exc:
+        row["reason"] = reason(exc)
+        raise
+    else:
+        row.pop("reason")
+        row["status"] = "ok"
     finally:
         row["elapsedMs"] = round((time.monotonic()-started)*1000)
         _save(root, row)

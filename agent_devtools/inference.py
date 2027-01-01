@@ -409,11 +409,17 @@ def main(root, args):
             return 0 if report["status"] == "pass" else 1
         if args.inference_command == "refresh":
             from .core.embedding_cache import refresh, launch
-            provider = _authorized(root, args.provider, "embed", "knowledge", automatic=args.worker or args.background)
-            if args.background:
-                report = launch(root, args.provider, args.prefix)
-            else:
-                report = refresh(root, provider, args.prefix, name=args.provider, automatic=args.worker)
+            from contextlib import nullcontext
+            from .core.inference_history import refresh_worker
+            _check(not (args.worker and args.background), "worker cannot launch another worker")
+            with refresh_worker(root, args.provider) if args.worker else nullcontext() as worker:
+                provider = _authorized(root, args.provider, "embed", "knowledge", automatic=args.worker or args.background)
+                if worker is not None:
+                    worker["model"] = provider["models"]["embed"]
+                if args.background:
+                    report = launch(root, args.provider, args.prefix)
+                else:
+                    report = refresh(root, provider, args.prefix, name=args.provider, automatic=args.worker)
         elif args.inference_command == "compare":
             from .core.inference_benchmark import compare_knowledge
             provider = _authorized(root, args.provider, "embed", "comparison-query")

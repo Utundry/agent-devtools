@@ -187,6 +187,61 @@ class EmbeddingCacheTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             _authorized(self.root, "lm", "embed", "knowledge")
 
+    def test_refresh_isolated_across_endpoints_and_prefixes(self):
+        first = self.provider
+        records = project_records(self.root)
+        with patch.object(cache, "_vectors", return_value=[[1., 0.], [0., 1.]]) as embed:
+            self.refresh()
+            self.provider = dict(first, url="http://127.0.0.1:2345/v1")
+            self.save()
+            embed.return_value = [[0., 1.], [1., 0.]]
+            self.assertEqual(0, self.refresh()["removed"])
+            cache.refresh(self.root, self.provider, "none", name="lm")
+            self.assertEqual(2, self.refresh()["reused"])
+            self.rules.write_text(self.rules.read_text().split("# Two")[0])
+            self.assertEqual(1, self.refresh()["removed"])
+            self.assertEqual(2, len(cache.lookup(self.root, self.provider, "none", records)))
+            self.assertEqual((1., 0.), cache.lookup(self.root, first, "qwen3", records)["D-ONE"])
+            self.assertEqual(2, len(cache.lookup(self.root, first, "qwen3", records)))
+
+    def test_legacy_cache_survives_other_provider_and_incomplete_batch(self):
+        import struct
+        from contextlib import closing
+        first = self.provider
+        records = project_records(self.root)
+        inputs = cache._inputs(self.root, first, "qwen3", records)
+        db = cache._db(self.root)
+        db.parent.mkdir(exist_ok=True)
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute("CREATE TABLE embeddings(digest TEXT PRIMARY KEY, vector BLOB NOT NULL)")
+            conn.executemany("INSERT INTO embeddings VALUES (?,?)",
+                             [(key, struct.pack("<2f", 1., 0.)) for key, _ in inputs.values()])
+        self.assertEqual(2, len(cache.lookup(self.root, first, "qwen3", records)))
+        self.provider = dict(first, models={"embed":"other"})
+        self.save()
+        with patch.object(cache, "_vectors", return_value=[[1., 0.]]) as embed:
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                self.refresh()
+            self.assertEqual(2, len(cache.lookup(self.root, first, "qwen3", records)))
+            embed.return_value = [[1., 0.], [0., 1.]]
+            self.refresh()
+            self.provider = first
+            self.save()
+            self.assertEqual(2, self.refresh()["reused"])
+            self.assertEqual(2, embed.call_count)
+
+    def test_worker_outcome_even_without_model_request(self):
+        from agent_devtools.core.inference_history import history
+        cmd = [sys.executable, str(SCRIPT), "inference", "refresh", "--provider", "lm", "--worker"]
+        self.rules.write_text("")
+        subprocess.run(cmd, cwd=self.root, capture_output=True, check=True)
+        self.assertEqual("ok", history(self.root, 1)[0]["status"])
+        self.grants.clear()
+        self.save()
+        self.assertNotEqual(0, subprocess.run(cmd, cwd=self.root, capture_output=True).returncode)
+        row = history(self.root, 1)[0]
+        self.assertEqual(("refresh", "failed", "policy-denied"), (row["operation"], row["status"], row["reason"]))
+
     def test_hash_reuse_scope_pruning_and_atomicity(self):
         with patch.object(cache, "_vectors", return_value=[[1., 0.], [0., 1.]]) as embed:
             self.assertEqual(self.refresh()["embedded"], 2)
