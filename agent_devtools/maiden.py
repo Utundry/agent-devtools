@@ -137,6 +137,7 @@ def database():
             PRIMARY KEY(root,key));
         CREATE TABLE IF NOT EXISTS details(root TEXT, key TEXT, reason TEXT, seen INTEGER DEFAULT 0,
             PRIMARY KEY(root,key));
+        CREATE TABLE IF NOT EXISTS actionable_v1(root TEXT, key TEXT, payload TEXT, PRIMARY KEY(root,key));
         CREATE TABLE IF NOT EXISTS feedback(root TEXT,key TEXT,action TEXT,stamp REAL,reason TEXT,
             PRIMARY KEY(root,key));
         CREATE TABLE IF NOT EXISTS maintenance(root TEXT PRIMARY KEY,until REAL);
@@ -285,7 +286,7 @@ def pair_key(route, a, b, excerpts):
     return hashlib.sha256(json.dumps([3, a, b, excerpts, identity], sort_keys=True).encode()).hexdigest()
 
 
-def review(route, excerpts):
+def review(route, excerpts, *, actionable=False):
     from .core.inference_client import _post, _validate, generation_options
     model = route["models"]["generate"]
     profile = route.get("generation", {})
@@ -303,6 +304,16 @@ def review(route, excerpts):
     schema = dict(type="object", properties={"verdict":dict(type="string", enum=list(VERDICTS)),
                                              "reason":dict(type="string")},
                   required=["verdict", "reason"], additionalProperties=False)
+    if actionable:
+        prompt += (" Also identify a specific problem and proposed review action, not mere topical similarity. "
+                   "For complementary rules propose joint application when justified, never merging just for proximity. "
+                   "Only excerpts were inspected, never claim code or behavior was verified. "
+                   "Select one exact contiguous quote of 1-240 characters from each input, preserve original language. "
+                   "Write problem and action in English under 240 characters each. Use empty problem and action "
+                   "for distinct or uncertain. Generated suggestions are untrusted proposals.")
+        schema["properties"].update(problem=dict(type="string"), action=dict(type="string"),
+                                    quotes=dict(type="array", items=dict(type="string"), minItems=2, maxItems=2))
+        schema["required"] += ["problem", "action", "quotes"]
     body = dict(messages=[dict(role="system", content=prompt),
                           dict(role="user", content=json.dumps(excerpts, ensure_ascii=False))],
                 response_format=dict(type="json_schema", json_schema=dict(name="review", strict=True, schema=schema)),
@@ -320,10 +331,14 @@ def review(route, excerpts):
         result = json.loads(choice["message"]["content"], object_pairs_hook=inference._unique)
     except (ValueError, RecursionError):
         raise ValueError("invalid verdict JSON") from None
-    if (not isinstance(result, dict) or set(result) != {"verdict", "reason"} or result["verdict"] not in VERDICTS
+    if (not isinstance(result, dict) or set(result) != set(schema["required"]) or result["verdict"] not in VERDICTS
             or not isinstance(result["reason"], str) or not result["reason"].isprintable()
             or not 1 <= len(result["reason"].strip()) <= 240):
         raise ValueError("invalid verdict")
+    if actionable:
+        from .core.maiden_advice import validate
+        validate(result, excerpts)
+        return result["verdict"], result
     return result["verdict"], result["reason"].strip()
 
 
@@ -338,6 +353,7 @@ def step(db, root, pulse_time, epoch):
     path = str(root)
     done = {r[0] for r in db.execute("SELECT key FROM results WHERE root=?", (path,))}
     for key in done - {j[0] for j in jobs}:
+        db.execute("DELETE FROM actionable_v1 WHERE root=? AND key=?", (path, key))
         db.execute("DELETE FROM details WHERE root=? AND key=?", (path, key))
         db.execute("DELETE FROM results WHERE root=? AND key=?", (path, key))
     todo = [j for j in jobs if j[0] not in done]
@@ -355,10 +371,14 @@ def step(db, root, pulse_time, epoch):
         def classify(candidate):
             if selection(root) != name or not allowed(db, epoch):
                 raise ValueError("project disabled during review")
-            return review(candidate, excerpts)
+            return review(candidate, excerpts, actionable=True)
 
         primary = {k: v for k, v in route.items() if k != "reserves"}
         verdict, reason = execute(root, "generate", name, primary, classify)
+        if isinstance(reason, dict):
+            db.execute("INSERT OR REPLACE INTO actionable_v1 VALUES(?,?,?)",
+                       (path, key, json.dumps(reason, ensure_ascii=False)))
+            reason = reason["reason"].strip()
         record_event(db, path, verdict, time.monotonic()-started)
         db.execute("INSERT OR REPLACE INTO details(root,key,reason) VALUES(?,?,?)", (path, key, reason))
         db.execute("INSERT OR IGNORE INTO results VALUES(?,?,?,?,?)", (path, key, a, b, verdict))

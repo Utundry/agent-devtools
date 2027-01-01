@@ -10,6 +10,7 @@ ACTIONS = ("read", "accept", "dismiss", "defer")
 
 def current(root, *, ids=(), symbols=(), scoped=False, include_reviewed=False):
     from .. import maiden
+    from .maiden_advice import projection
     from ..context.reading import implementation_ids
     from ..work.knowledge_inventory import project_records
     from .inference_benchmark import _excerpt, active_records
@@ -22,6 +23,9 @@ def current(root, *, ids=(), symbols=(), scoped=False, include_reviewed=False):
                            ORDER BY r.a,r.b""", (path,)).fetchall()
         if not rows:
             return []
+        advice = {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='actionable_v1'").fetchone():
+            advice = dict(db.execute("SELECT key,payload FROM actionable_v1 WHERE root=?", (path,)))
         reviewed = {}
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='feedback'").fetchone():
             reviewed = {key:(action, stamp, reason) for key, action, stamp, reason in db.execute(
@@ -47,7 +51,9 @@ def current(root, *, ids=(), symbols=(), scoped=False, include_reviewed=False):
             continue
         results.append(dict(id="M-"+key[:16], records=[a,b], suggestion=verdict,
                             key=key, seen=bool(seen), disposition=action,
-                            reviewNote=note, untrustedReason=reason))
+                            reviewNote=note, untrustedReason=reason,
+                            advice=projection(
+                                advice.get(key), [a,b], [_excerpt(records[a]), _excerpt(records[b])])))
     return sorted(results, key=lambda x: (x["seen"], x["suggestion"] != "conflict", x["id"]))
 
 

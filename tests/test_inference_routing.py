@@ -177,7 +177,10 @@ class RoutingTests(unittest.TestCase):
                     answer = dict(model="e", data=[dict(index=i, embedding=[1, 0])
                                                    for i in range(len(body["input"]))])
                 else:
-                    content = json.dumps(dict(verdict="conflict",reason="different limits"))
+                    excerpts = json.loads(body["messages"][1]["content"])
+                    content = json.dumps(dict(verdict="conflict",reason="different limits",
+                        problem="Different limits for one scope", action="Check full rules before changing limits",
+                        quotes=[text[:30] for text in excerpts]))
                     answer = dict(model="b",choices=[dict(message=dict(content=content))])
                 self.send_response(200)
                 self.end_headers()
@@ -214,6 +217,11 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(requests[-1][2]["model"],"b")
         self.assertNotIn("reasoning_effort",requests[-2][2])
         self.assertEqual(maiden.unread(self.root),1)
+        from agent_devtools.core.maiden_findings import current
+        advice = current(self.root)[0]["advice"]
+        self.assertEqual(advice["format"], "actionable-v1")
+        self.assertEqual(len(advice["evidence"]), 2)
+        self.assertFalse(advice["verification"]["codeVerified"])
         result = subprocess.run([sys.executable,str(Path(inference.__file__).resolve().parents[1]/"agent.py"),
                                  "inference","routes","--json"], cwd=self.root, capture_output=True,
                                 text=True, timeout=10, check=True)

@@ -55,7 +55,7 @@ def fixtures():
     yield from EXTRA
 
 
-def run(route, *, before_request=None):
+def run(route, *, before_request=None, actionable=False):
     from ..maiden import VERDICTS, review
     from .inference_history import manual_attempt
     timings, rows = [], []
@@ -66,7 +66,8 @@ def run(route, *, before_request=None):
         started = time.monotonic()
         try:
             with manual_attempt(route, "generate"):
-                actual, _ = review(route, [first, second])
+                actual, _ = (review(route, [first, second], actionable=True) if actionable
+                             else review(route, [first, second]))
         except ValueError as exc:
             reason = {"invalid verdict": "schema", "invalid verdict JSON": "json",
                       "incomplete response": "incomplete",

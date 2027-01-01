@@ -131,7 +131,10 @@ class MaidenTests(unittest.TestCase):
                 requests.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
                 self.send_response(200)
                 self.end_headers()
-                content = json.dumps({"verdict":"duplicate","reason":"same scope"})
+                inputs = json.loads(requests[-1][1]["messages"][1]["content"])
+                content = json.dumps({"verdict":"duplicate","reason":"same scope",
+                                      "problem":"Duplicated obligation", "action":"Compare scope before merging",
+                                      "quotes":[text[:30] for text in inputs]})
                 self.wfile.write(json.dumps(dict(model="test", choices=[dict(message=dict(content=content))])).encode())
 
             def log_message(self, *args):
