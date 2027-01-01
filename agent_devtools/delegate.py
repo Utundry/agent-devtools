@@ -12,6 +12,7 @@ import sys
 import time
 import uuid
 
+from .core.delegate_activity import heartbeat, stats, track
 from .core.configuration import read_config, require_locks
 from .core.workspace import default_work_root
 from .work.state import load_task_state, TaskStateError
@@ -27,6 +28,7 @@ def configure(parser):
     run.add_argument("scenario")
     status = commands.add_parser("status", help="inspect current task job and revalidate PASS")
     status.add_argument("job", nargs="?")
+    metrics = commands.add_parser("stats", help="local historical delegate counters, without task or diagnostic text")
     bench = commands.add_parser("benchmark", help="compare triage against 24 fixed synthetic diagnostics")
     bench.add_argument("--provider", required=True, help="provider authorized for synthetic generation")
     bench.add_argument("--native", action="store_true", help="omit JSON Schema for comparison")
@@ -34,7 +36,7 @@ def configure(parser):
     release.add_argument("version")
     release.add_argument("--publish", action="store_true")
     release.add_argument("--approved-head", help="exact source commit approved for publication")
-    for command in (check, run, status, bench, release):
+    for command in (check, run, status, metrics, bench, release):
         command.add_argument("--json", action="store_true", dest="json_output")
 
 
@@ -154,9 +156,10 @@ def _run(root, task):
     result = dict(report=str(Path(report["runDirectory"]) / "report.json"), checks=len(checks),
                   reused=len(checks) if reused else sum(bool(r.get("taskReuse") or r.get("crossTaskReuse")
                          or r.get("nestedReuse") or r.get("cache", {}).get("status") == "hit") for r in checks.values()))
+    result.update(_stages=checks, _reusedReport=reused)
     if report["status"] != "pass":
         failed = [name for name, row in checks.items() if row.get("status") != "pass"]
-        result["failed"] = failed[:3]
+        result["failed"] = failed
         if failed:
             diagnostics = checks[failed[0]].get("diagnostics") or []
             if diagnostics:
@@ -184,12 +187,15 @@ def worker(root, job):
             if time.time() - row["created"] >= 30:
                 db.execute("UPDATE jobs SET status='interrupted' WHERE id=?", (job,))
                 return
-            db.execute("UPDATE jobs SET status='running' WHERE id=?", (job,))
+            db.execute("UPDATE jobs SET status='running',result=? WHERE id=?",
+                       (json.dumps({"heartbeat": time.time()}), job))
         try:
-            status, result = _run(root, row["task"])
+            with heartbeat(_store, root, job):
+                status, result = _run(root, row["task"])
         except Exception as exc:
             status, result = "blocked", {"reason": type(exc).__name__}
         with _store(root) as db:
+            track(db, row["task"], status, result)
             db.execute("UPDATE jobs SET status=?, result=? WHERE id=?", (status, json.dumps(result), job))
 
 
@@ -244,6 +250,11 @@ def _result(root, job=None, *, consume=False, pending_only=False):
             db.execute("UPDATE jobs SET delivered=1 WHERE id=?", (row["id"],))
             return None
     result = dict(job=row["id"], status=row["status"], **json.loads(row["result"]))
+    result.pop("_pending", None)
+    if "heartbeat" in result:
+        age = max(0, int(time.time() - result.pop("heartbeat")))
+        if result["status"] == "running":
+            result["heartbeatAgeSeconds"] = age
     if result["status"] == "pass":
         try:
             require_locks(root)
@@ -263,12 +274,22 @@ def _result(root, job=None, *, consume=False, pending_only=False):
     return result
 
 
-def summary(result):
+def summary(result, *, notification=False):
     fields = [result["status"].upper(), "check " + result["job"]]
     if "checks" in result:
         fields.append(f"{result['checks']} checks, {result['reused']} reused")
+    if "heartbeatAgeSeconds" in result:
+        age = result["heartbeatAgeSeconds"]
+        fields.append(f"heartbeat {age}s" + (" (delayed)" if age >= 15 else ""))
+    if result.get("timeouts"):
+        attempts = max(result["timeouts"].values())
+        fields.append(f"timeout ×{attempts}" + (" · stop retries" if attempts >= 2 else ""))
+    if result.get("recovered") and result["status"] == "pass":
+        fields.append(f"timeout recovered ×{len(result['recovered'])}")
     if result.get("failed"):
-        fields.append("failed " + ", ".join(result["failed"])[:120])
+        failed = result["failed"]
+        extra = f" (+{len(failed)-3})" if len(failed) > 3 else ""
+        fields.append("failed " + ", ".join(failed[:3])[:120] + extra)
     if result.get("test"):
         fields.append(result["test"])
     if result.get("advice"):
@@ -276,7 +297,7 @@ def summary(result):
     if result.get("reason"):
         fields.append(result["reason"])
     if result.get("report") and result["status"] != "pass":
-        fields.append(result["report"])
+        fields.append("delegate status " + result["job"] if notification else result["report"])
     return " · ".join(fields)
 
 
@@ -284,11 +305,21 @@ def notify(root):
     if (_directory(root) / "jobs.sqlite").is_file():
         result = _result(root, consume=True, pending_only=True)
         if result:
-            print("Background:", summary(result), file=sys.stderr)
+            print("Background:", summary(result, notification=True), file=sys.stderr)
 
 
 def main(root, args):
     try:
+        if args.action == "stats":
+            path = _directory(root) / "jobs.sqlite"
+            if path.resolve() != path:
+                raise ValueError("linked job store")
+            counts = stats(None)
+            if path.is_file():
+                with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+                    counts = stats(db)
+            print(json.dumps(counts) if args.json_output else " · ".join(f"{k} {v}" for k, v in counts.items()))
+            return 0
         if args.action == "benchmark":
             from .core.delegate_benchmark import benchmark
             result = benchmark(root, args.provider, schema=not args.native)

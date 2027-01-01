@@ -127,3 +127,76 @@ class DelegateTests(unittest.TestCase):
             git["ls-remote"]+="\n"+"b"*40+"\trefs/tags/v0.35.0^{}"
             self.assertEqual("pass",publishing.release(self.root,args)["status"])
             self.assertEqual(2,run.call_count)
+
+
+class ActivityTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+
+    @unittest.skipUnless(os.name == "posix", "POSIX advisory locks")
+    def test_invisible_worker_preserves_active_run(self):
+        from agent_devtools.core import workspace
+        from agent_devtools.work.brief import _latest_run
+        run = workspace.RunWorkspace(self.root, "check-affected")
+        try:
+            with patch.object(workspace, "pid_alive", return_value=False):
+                self.assertEqual(os.getpid(), workspace.active_status(self.root)["pid"])
+                self.assertFalse(_latest_run(self.root)["interrupted"])
+                with self.assertRaises(workspace.WorkspaceError):
+                    workspace.RunWorkspace(self.root, "check-affected")
+                self.assertFalse(workspace.cancel_active(self.root))
+                self.assertTrue(run.lock_path.exists())
+        finally:
+            run.finalize("pass")
+        self.assertIsNone(workspace.active_status(self.root))
+
+    def test_heartbeat_does_not_replace_worker_lease(self):
+        import time
+        with delegate._store(self.root) as db:
+            db.execute("INSERT INTO jobs(id,task,status) VALUES('a','task','running')")
+        with delegate._lease(self.root), delegate.heartbeat(delegate._store, self.root, "a", .01):
+            for _ in range(100):
+                with delegate._store(self.root) as db:
+                    raw = db.execute("SELECT result FROM jobs").fetchone()[0]
+                if "heartbeat" in raw:
+                    break
+                time.sleep(.01)
+            self.assertIn("heartbeat", raw)
+            self.assertTrue(delegate.busy(self.root))
+        self.assertFalse(delegate.busy(self.root))
+        with delegate._store(self.root) as db:
+            self.assertEqual(1, delegate.stats(db)["interrupted"])
+
+    def test_timeout_receipts_require_fresh_same_input_success(self):
+        with delegate._store(self.root) as db:
+            def record(i, status, task="private", key="abc", **extra):
+                stage = dict(status="timeout" if status == "fail" else "pass",
+                             exitCode=0, resumeKey=key, **extra)
+                result = dict(_stages={"unit": stage}, report="/private/path")
+                delegate.track(db, task, status, result)
+                db.execute("INSERT INTO jobs(id,task,created,status,result) VALUES(?,?,?,?,?)",
+                           (str(i), task, i, status, json.dumps(result)))
+                return result
+            self.assertEqual({"unit": 1}, record(1, "fail")["timeouts"])
+            self.assertEqual({"unit": 2}, record(2, "fail")["timeouts"])
+            self.assertNotIn("recovered", record(3, "pass", task="other"))
+            self.assertNotIn("recovered", record(4, "pass", key="changed"))
+            self.assertNotIn("recovered", record(5, "pass", cache={"status": "hit"}))
+            self.assertNotIn("recovered", record(6, "pass", taskReuse={"origin": "a"}))
+            self.assertEqual(["unit"], record(7, "pass")["recovered"])
+            self.assertNotIn("recovered", record(8, "pass"))
+            counts = delegate.stats(db)
+            self.assertEqual((2, 1), (counts["timeouts"], counts["recovered"]))
+            self.assertNotIn("private", json.dumps(counts))
+
+    def test_short_notice_keeps_evidence_addressable(self):
+        result = dict(status="fail", job="abc", report="/private/report.json",
+                      failed=["a","b","c","d"], timeouts={"a": 2})
+        notice = delegate.summary(result, notification=True)
+        self.assertIn("delegate status abc", notice)
+        self.assertIn("stop retries", notice)
+        self.assertIn("(+1)", notice)
+        self.assertNotIn("private", notice)
+        self.assertIn(result["report"], delegate.summary(result))

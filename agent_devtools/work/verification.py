@@ -591,7 +591,7 @@ def latest_verification(root: Path) -> dict[str, Any] | None:
 def task_verification_status(root: Path, task_id: str) -> dict[str, Any]:
     """Only show receipts journalled for this task. Never recover/delete workspace state here."""
     from .journal import events_for_task
-    from ..core.workspace import WORKSPACE_FORMAT, pid_alive
+    from ..core.workspace import WORKSPACE_FORMAT, lock_held, pid_alive
     ids = {(event.get("metadata") or {}).get("recordId") for event in events_for_task(root, task_id)
            if event.get("kind") == "verification"}
     records = [row for row in _load(root)["records"] if row["id"] in ids
@@ -605,7 +605,7 @@ def task_verification_status(root: Path, task_id: str) -> dict[str, Any]:
                     and active.get("status") == "running" and type(active.get("pid")) is int
                     and active["pid"] > 0):
                 # An invisible PID can mean sandbox isolation or a stale marker.
-                running = True if pid_alive(active["pid"]) else None
+                running = True if pid_alive(active["pid"]) or lock_held(path.with_name("run.lock")) else None
     except (OSError, ValueError, OverflowError, RecursionError):
         pass
     return dict(count=len(records), running=running,

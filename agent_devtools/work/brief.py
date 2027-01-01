@@ -15,7 +15,7 @@ from agent_devtools.context.semantic_diff import compare_semantic_states
 from agent_devtools.context.search import query_context
 from agent_devtools.profiles import ProfileError, load_profile
 from agent_devtools.core.hashing import stable_fingerprint
-from agent_devtools.core.workspace import active_status, default_work_root, pid_alive
+from agent_devtools.core.workspace import active_status, default_work_root
 
 from .state import TaskStateError, load_task_state
 from .verification import VerificationError, latest_verification
@@ -107,9 +107,6 @@ def _latest_run(root: Path) -> dict[str, Any] | None:
     if str(report.get("status") or "") == "running":
         same_active = bool(active and str(active.get("runDirectory") or "") == str(candidates[0]))
         interrupted = not same_active
-        if same_active:
-            pid = int(report.get("pid") or 0)
-            interrupted = not pid_alive(pid)
     checks = []
     for name, value in (report.get("checks") or {}).items():
         if not isinstance(value, dict):

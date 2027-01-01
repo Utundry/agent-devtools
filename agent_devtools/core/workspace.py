@@ -83,6 +83,21 @@ def _lock_owner(path: Path) -> int:
         return 0
 
 
+def lock_held(path: Path) -> bool:
+    """A sandbox may share the work tree but have a private PID namespace."""
+    if os.name != "posix":
+        return False
+    import fcntl
+    try:
+        with path.open("rb") as handle:
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+    return False
+
+
 def recover_stale_run_state(root: Path) -> dict[str, Any]:
     work_root = default_work_root(root)
     lock_path = work_root / "run.lock"
@@ -98,14 +113,14 @@ def recover_stale_run_state(root: Path) -> dict[str, Any]:
             active_pid = int(payload.get("pid") or 0) if isinstance(payload, dict) else 0
         except Exception:
             active_pid = 0
-        active_live = bool(active_pid and pid_alive(active_pid))
+        active_live = bool(active_pid and (pid_alive(active_pid) or lock_held(lock_path)))
         if not active_live:
             active_path.unlink(missing_ok=True)
             active_removed = True
 
     if lock_path.is_file():
         owner = _lock_owner(lock_path)
-        if not active_live and (owner <= 0 or not pid_alive(owner)):
+        if not active_live and (owner <= 0 or not pid_alive(owner)) and not lock_held(lock_path):
             lock_path.unlink(missing_ok=True)
             lock_removed = True
 
@@ -156,12 +171,18 @@ class RunWorkspace:
         for _ in range(2):
             try:
                 fd = os.open(self.lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    handle.write(str(os.getpid()) + "\n")
+                self._handle = os.fdopen(fd, "w", encoding="utf-8")
+                if os.name == "posix":
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self._handle.write(str(os.getpid()) + "\n")
+                self._handle.flush()
+                if os.name != "posix":
+                    self._handle.close()
                 return
             except FileExistsError:
                 owner = _lock_owner(self.lock_path)
-                if owner and pid_alive(owner):
+                if (owner and pid_alive(owner)) or lock_held(self.lock_path):
                     raise WorkspaceError(f"another Agent DevTools run is active (pid {owner})")
                 self.lock_path.unlink(missing_ok=True)
         raise WorkspaceError("could not acquire Agent DevTools run lock")
@@ -239,6 +260,8 @@ class RunWorkspace:
                 self.lock_path.unlink(missing_ok=True)
         except Exception:
             pass
+        finally:
+            self._handle.close()
 
 
 def active_status(root: Path) -> dict[str, Any] | None:
@@ -252,16 +275,12 @@ def active_status(root: Path) -> dict[str, Any] | None:
         return None
     if not isinstance(payload, dict):
         return None
-    pid = int(payload.get("pid") or 0)
-    if not pid_alive(pid):
-        path.unlink(missing_ok=True)
-        return None
     return payload
 
 
 def cancel_active(root: Path) -> bool:
     active = active_status(root)
-    if not active:
+    if not active or not pid_alive(int(active.get("pid") or 0)):
         return False
     proc_info = active.get("activeProcess") if isinstance(active.get("activeProcess"), dict) else {}
     target_pid = int((proc_info or {}).get("pid") or active.get("pid") or 0)

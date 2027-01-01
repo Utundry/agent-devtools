@@ -105,7 +105,8 @@ _RULES = {
     ),
     "failure": (
         "Bind failure evidence and check retry limits before retrying.",
-        "Expected misses are results. Record each unexpected tool, environment or permission failure once via "
+        "Expected misses are results. Native delegate timeouts with a timeouts receipt are already recorded. "
+        "Do not duplicate these via cognition. Stop at two matching timeouts. Record other unexpected tool, environment or permission failures once via "
         "cognition tool-failure --kind, do not manually count equivalent attempts. ADT stops retries after two "
         "unresolved observations per journal fingerprint. A materially different error or failed precondition is a "
         "distinct failure. Bind failed verify run via --verification-id latest or exact ID. Recover via verify run "

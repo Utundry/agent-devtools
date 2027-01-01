@@ -441,18 +441,16 @@ def _iter_vendor_files(source_root: Path):
     consumer-specific examples are source-kit concerns and must never leak into a
     consumer project.
     """
-    for path in sorted(source_root.rglob("*")):
+    # Do not enumerate unrelated project data, release clones or Git history.
+    candidates = [source_root / name for name in _RUNTIME_TOP_LEVEL_FILES]
+    for name in _RUNTIME_TOP_LEVEL_DIRS:
+        directory = source_root / name
+        if not directory.is_symlink() and directory.is_dir():
+            candidates.extend(directory.rglob("*"))
+    for path in sorted(candidates):
         if not path.is_file():
             continue
         rel = path.relative_to(source_root)
-        if not rel.parts:
-            continue
-        top = rel.parts[0]
-        if len(rel.parts) == 1:
-            if rel.as_posix() not in _RUNTIME_TOP_LEVEL_FILES:
-                continue
-        elif top not in _RUNTIME_TOP_LEVEL_DIRS:
-            continue
         if any(part in _DYNAMIC_DIRS for part in rel.parts):
             continue
         if path.name in _DYNAMIC_FILES or path.suffix == ".pyc":

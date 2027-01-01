@@ -17,6 +17,24 @@ BOOTSTRAP_SOURCE = PROJECT_ROOT / "bootstrap" / "BOOTSTRAP_AGENT_DEVTOOLS.py"
 
 
 class ProfileAndStageContractTests(unittest.TestCase):
+    def test_vendor_only_walks_runtime_directories(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            expected = ["agent.py", "agent_devtools/core/a.py", "presets/a.json"]
+            for name in expected + [".agent-updates/repo/agent.py", "agent_devtools/a.pyc"]:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            walk = Path.rglob
+
+            def limited(directory, pattern):
+                self.assertIn(directory, (root / "agent_devtools", root / "presets"))
+                return walk(directory, pattern)
+
+            with patch.object(Path, "rglob", limited):
+                self.assertEqual(expected, [rel.as_posix() for rel, _ in _iter_vendor_files(root)])
+
     def make_kit(self, temp_root: Path) -> Path:
         kit = temp_root / "kit"
         payload = kit / "payload"
