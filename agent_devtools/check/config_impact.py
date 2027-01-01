@@ -49,7 +49,7 @@ def _delta(root):
 
 def scoped_plan(root, policy, profile, changed):
     plan = policy.plan(profile, changed)
-    if (profile != "affected" or not policy.related_projects_impact
+    if (profile != "affected" or not (policy.related_projects_impact or policy.navigation_only)
             or plan.source_classification.get("agent-tools.json") != ("global",)):
         return plan
     info = _delta(root)
@@ -62,9 +62,14 @@ def scoped_plan(root, policy, profile, changed):
     except (OSError, ValueError, RecursionError):
         return plan
     scoped = policy.plan(profile, changed, inherited_links=True)
-    links_only = policy.plan(profile, ["agent-tools.json"], inherited_links=True)
-    if not any(item.get("hit") for item in links_only.selected):
-        return plan
+    if policy.navigation_only:
+        # Never turn the only global trigger into a zero-suite PASS.
+        if not scoped.selected:
+            return plan
+    else:
+        links_only = policy.plan(profile, ["agent-tools.json"], inherited_links=True)
+        if not any(item.get("hit") for item in links_only.selected):
+            return plan
     scoped.inherited_links = True
     return scoped
 
@@ -82,9 +87,13 @@ def explain(root, plan, args):
     info = _delta(root)
     if info and scoped:
         info["policy"] = "relatedProjectsImpact"
+    elif info and info["sections"] == ["relatedProjects"] and info["timing"] == "unchanged-since-begin":
+        info["advice"] = "Review relatedProjectsImpact with the user if links only serve navigation."
     return info
 
 
 def render(info):
+    if info.get("advice"):
+        print("  " + info["advice"])
     print("  agent-tools.json · " + info["timing"] + " · HEAD delta: " +
           (", ".join(info["sections"]) or "no field changes") + (" · global policy retained" if info["policy"] == "global" else " · relatedProjectsImpact"))

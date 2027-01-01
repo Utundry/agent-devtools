@@ -97,6 +97,27 @@ class GlobalLauncher(unittest.TestCase):
         self.cli(self.adt, "--version",status=2)
         self.assertTrue(self.script.is_file())
 
+    def test_begin_global_update_and_alignment_from_cached_release(self):
+        import json, time
+        self.cli(sys.executable,self.script,"runtime","install","--apply")
+        user = Path(self.env["AGENT_DEVTOOLS_HOME"])
+        registry = user/"runtime-v1.json"
+        state = json.loads(registry.read_text())
+        state["roots"][str(self.root)] = None
+        registry.write_text(json.dumps(state))
+        (self.root/"agent-tools.json").write_text('{"version":1,"runtimeUpdate":{"mode":"notify"}}')
+        (user/"runtime-release-v1.json").write_text(json.dumps(dict(checked=time.time(),targetVersion="99.0.0")))
+        local = self.root/"adt"
+        local.write_bytes(b'#!/bin/sh\nCDPATH= cd -P -- "$(dirname "$0")" || exit 1\nexec python3 "devtools/agent/agent.py" "$@"\n')
+        output = json.loads(self.cli(self.adt,"begin","--goal","Test upgrade","--json")[0])
+        decision = output["userDecision"]
+        self.assertEqual(decision["actions"],["update-global","align-launcher"])
+        self.assertIn(b"No runtime changes",self.cli(self.adt,"runtime","answer","--id",decision["id"],
+                                                    "--response","declined")[0])
+        self.assertNotIn(b"ASK USER NOW",self.cli(self.adt,"begin")[0])
+        self.assertIn(b"devtools/agent/agent.py",local.read_bytes())
+        self.assertEqual(json.loads(registry.read_text()),state)
+
     def test_existing_global_project_gets_one_cleanup_offer_at_begin(self):
         import json
         self.cli(sys.executable,self.script,"runtime","install","--apply")

@@ -56,24 +56,34 @@ def _vectors(provider, texts, *, before_request=None, **options):
         if before_request:
             before_request()
         batch = texts[offset:offset + 5]
-        raw = _post(provider, model, "/embeddings", {"input": batch}, **options)
-        try:
-            result = json.loads(raw.decode("utf-8"))
-            rows = sorted(result["data"], key=lambda item: item["index"])
-            if (result.get("model") != model or "error" in result
-                    or [r["index"] for r in rows] != list(range(len(batch)))):
-                raise ValueError
-            for row in rows:
-                v = row["embedding"]
-                if (not isinstance(v, list) or not v or (vectors and len(v) != len(vectors[0]))
-                        or not all(type(x) in (float, int) and math.isfinite(x) for x in v)):
+        from .inference_history import manual_attempt
+        with manual_attempt(provider, "embed"):
+            raw = _post(provider, model, "/embeddings", {"input": batch}, **options)
+            reason = "json"
+            try:
+                result = json.loads(raw.decode("utf-8"))
+                reason = "model"
+                if result.get("model") != model or "error" in result:
                     raise ValueError
-                norm = math.hypot(*v)
-                if not norm or not math.isfinite(norm):
+                reason = "indices"
+                rows = sorted(result["data"], key=lambda item: item["index"])
+                if [r["index"] for r in rows] != list(range(len(batch))):
                     raise ValueError
-                vectors.append([x / norm for x in v])
-        except (ValueError, KeyError, TypeError, RecursionError, OverflowError, AttributeError):
-            raise ValueError("invalid batch embeddings or unexpected model") from None
+                for row in rows:
+                    reason = "shape"
+                    v = row["embedding"]
+                    if not isinstance(v, list) or not v or (vectors and len(v) != len(vectors[0])):
+                        raise ValueError
+                    reason = "values"
+                    if not all(type(x) in (float, int) and math.isfinite(x) for x in v):
+                        raise ValueError
+                    reason = "norm"
+                    norm = math.hypot(*v)
+                    if not norm or not math.isfinite(norm):
+                        raise ValueError
+                    vectors.append([x / norm for x in v])
+            except (ValueError, KeyError, TypeError, RecursionError, OverflowError, AttributeError):
+                raise ValueError("invalid batch embeddings: " + reason) from None
     return vectors
 
 

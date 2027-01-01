@@ -124,7 +124,9 @@ def probe(provider, operation, *, background=False):
         body = {"input": "Synthetic connectivity test."}
     else:
         raise ValueError("unsupported probe operation")
-    return _validate(_post(provider, model, path, body, background=background), model, operation)
+    from .inference_history import manual_attempt
+    with manual_attempt(provider, operation):
+        return _validate(_post(provider, model, path, body, background=background), model, operation)
 
 
 def _post(provider, model, path, body, *, timeout=15, background=False):

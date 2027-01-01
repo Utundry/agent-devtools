@@ -1443,6 +1443,10 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
             suggestion = offer(root, advice or {})
             if suggestion:
                 payload["runtimeOffer"] = suggestion
+        from ..core.runtime_decisions import decision
+        question = decision(root, getattr(args, "runtime_target", None))
+        if question:
+            payload["userDecision"] = question
         if linked - set(related):
             payload["undeclaredProjects"] = sorted(linked - set(related))
         if project:
@@ -1483,6 +1487,8 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
             f"alignment={'ready' if entry['alignmentReady'] else 'pending'} · "
             f"knowledge={payload['knowledge']['records']} · context={context_summary}"
         )
+        if question:
+            print("  " + question["instruction"])
         if projection is not None:
             _render_begin_knowledge(projection, brief=brief)
         if payload["recovery"]["mode"] == "active-task-resume":
@@ -1498,6 +1504,8 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
             f"alignment={'ready' if entry['alignmentReady'] else 'pending'} · "
             f"knowledge={payload['knowledge']['records']}"
         )
+        if question:
+            print("  " + question["instruction"])
         if projection is not None:
             _render_begin_knowledge(projection)
         if payload["recovery"]["mode"] == "active-task-resume":

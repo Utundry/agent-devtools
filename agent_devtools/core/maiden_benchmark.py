@@ -57,6 +57,7 @@ def fixtures():
 
 def run(route, *, before_request=None):
     from ..maiden import VERDICTS, review
+    from .inference_history import manual_attempt
     timings, rows = [], []
     invalid_reasons = Counter()
     for expected, first, second in fixtures():
@@ -64,7 +65,8 @@ def run(route, *, before_request=None):
             before_request()
         started = time.monotonic()
         try:
-            actual, _ = review(route, [first, second])
+            with manual_attempt(route, "generate"):
+                actual, _ = review(route, [first, second])
         except ValueError as exc:
             reason = {"invalid verdict": "schema", "invalid verdict JSON": "json",
                       "incomplete response": "incomplete",

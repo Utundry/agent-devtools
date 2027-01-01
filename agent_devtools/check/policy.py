@@ -127,6 +127,7 @@ class CheckPolicy:
         source_format_version: int,
         knowledge_relevance: Any = None,
         related_projects_impact: tuple[str, ...] = (),
+        navigation_only: bool = False,
     ) -> None:
         self.path = path
         self.features = features
@@ -141,6 +142,7 @@ class CheckPolicy:
         # Keep its raw value so a broken experiment cannot narrow verification.
         self.knowledge_relevance = knowledge_relevance
         self.related_projects_impact = related_projects_impact
+        self.navigation_only = navigation_only
         names = sorted(set(features) | RESERVED_FEATURES)
         self.feature_bits = {name: 1 << index for index, name in enumerate(names)}
         self.all_feature_mask = 0
@@ -219,7 +221,7 @@ class CheckPolicy:
         profile = self.profiles[profile_id]
         changed = tuple(sorted({str(item) for item in changed_files if str(item).strip()}))
         initial_mask, by_file = self.classify(changed)
-        if (inherited_links and self.related_projects_impact and profile_id == "affected"
+        if (inherited_links and (self.related_projects_impact or self.navigation_only) and profile_id == "affected"
                 and by_file.get("agent-tools.json") == (RESERVED_GLOBAL,)):
             by_file["agent-tools.json"] = self.related_projects_impact
             initial_mask = self.mask_for(name for names in by_file.values() for name in names)
@@ -443,11 +445,12 @@ def load_policy(path: Path) -> CheckPolicy:
             raise PolicyError(f"profiles.{profile_id}.always must be a subset of suites")
         profiles[profile_id] = ProfilePolicy(profile_id=profile_id, selection=selection, suites=profile_suites, always=always)
 
-    links = _string_list(raw.get("relatedProjectsImpact", []), field="relatedProjectsImpact")
+    navigation_only = raw.get("relatedProjectsImpact") == "navigation-only"
+    links = () if navigation_only else _string_list(raw.get("relatedProjectsImpact", []), field="relatedProjectsImpact")
     if set(links) - features.keys():
         raise PolicyError("relatedProjectsImpact requires declared features")
     return CheckPolicy(
-        related_projects_impact=links,
+        related_projects_impact=links, navigation_only=navigation_only,
         path=policy_path,
         features=features,
         sources=tuple(sources),

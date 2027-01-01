@@ -104,6 +104,35 @@ class RoutineCompletionTests(unittest.TestCase):
         delegate.worker(self.root,job)
         self.assertEqual(0,self.calls("src"))
 
+    def test_navigation_only_keeps_application_checks_and_other_global_changes(self):
+        from agent_devtools.check.cli import _selection
+        path = self.root/"agent-tools.json"
+        config = json.loads(path.read_text())
+        config["projectId"] = "sample"
+        path.write_text(json.dumps(config))
+        policy = self.root/"agent-check.policy.json"
+        rules = json.loads(policy.read_text())
+        rules["sources"].append(dict(patterns=["agent-tools.json"],impact=["global"]))
+        rules["relatedProjectsImpact"] = "navigation-only"
+        policy.write_text(json.dumps(rules))
+        self.commit()
+        config["relatedProjects"] = [{"id":"other","relation":"test"}]
+        path.write_text(json.dumps(config))
+        self.new_task()
+        def plan():
+            return _selection(self.root,argparse.Namespace(profile="affected",base=None,config=None,changed=[]))[1]
+        self.assertTrue(plan().selected)
+        (self.root/"src/item.txt").write_text("new code")
+        self.assertFalse(plan().fallback_full)
+        self.assertEqual(["src"], [x["id"] for x in plan().selected])
+        config["relatedProjects"][0]["relation"]="changed"
+        path.write_text(json.dumps(config))
+        self.assertTrue(plan().fallback_full)
+        config["languageProfile"]={"primary":"en"}
+        path.write_text(json.dumps(config))
+        self.new_task()
+        self.assertTrue(plan().fallback_full)
+
     def test_inherited_links_explicit_policy_and_freshness(self):
         from agent_devtools.check.cli import _selection
         from agent_devtools.check.freshness import validated_check_report

@@ -127,7 +127,8 @@ def _query(provider, text, *, root, name, trace=None, direct=False):
             if direct:
                 if provider["zone"] != "local":
                     raise ValueError("expected local provider")
-                results.extend(inference_routing.invoke(name, provider, vector, trace))
+                with inference_routing.observe(root, name, provider, "embed", "task-query"):
+                    results.extend(inference_routing.invoke(name, provider, vector, trace))
                 return
             results.extend(inference_routing.execute(root, "embed", name, provider, vector,
                                                      data="task-query", deadline=deadline, trace=trace))
@@ -147,7 +148,7 @@ def _query(provider, text, *, root, name, trace=None, direct=False):
             elif isinstance(exc, OSError) or str(exc).startswith("probe connection"):
                 reason = "connection-failed"
             else:
-                reason = "invalid-response"
+                reason = inference_routing.reason(exc)
             results.append(QueryFailure(reason))
 
     worker = threading.Thread(target=request, daemon=True)

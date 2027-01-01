@@ -29,6 +29,9 @@ def configure(parser):
     index.add_argument("--maintenance", action="store_true", help=argparse.SUPPRESS)
     index.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     index.add_argument("--json", action="store_true", dest="json_output")
+    history = sub.add_parser("history", help="recent model attempts in this project, no prompt or response text")
+    history.add_argument("--limit", type=int, default=10)
+    history.add_argument("--json", dest="json_output", action="store_true")
     routes = sub.add_parser("routes", aliases=["health", "status"], help="offline automatic routes and cooldowns")
     routes.add_argument("--json", action="store_true", dest="json_output")
     doctor = sub.add_parser("doctor", help="check HTTPS trust without HTTP requests or model calls")
@@ -365,6 +368,20 @@ def main(root, args):
         return command(root, args)
     checking = args.inference_command == "probe"
     try:
+        if args.inference_command == "history":
+            from .core.inference_history import history
+            _check(1 <= args.limit <= 128, "expected --limit 1..128")
+            rows = history(root, args.limit)
+            if args.json_output:
+                print(json.dumps(dict(attempts=rows)))
+            elif not rows:
+                print("No recorded model attempts.")
+            else:
+                for row in rows:
+                    print(row["at"], row["operation"], row["data"], row["provider"], row["model"],
+                          str(row["elapsedMs"])+"ms", row.get("reason",row["status"]),
+                          *([f"after={row['switchReason']}"] if "switchReason" in row else []))
+            return 0
         if args.inference_command in ("routes", "health", "status"):
             from .core.inference_routing import describe
             report = describe(root)

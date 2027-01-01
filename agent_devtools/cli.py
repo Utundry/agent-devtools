@@ -655,10 +655,20 @@ def dispatch(args: argparse.Namespace, raw_argv: list[str], cli_parser: argparse
         return cues.main(discover_project_root(), args)
     if args.command == "inference":
         from . import inference
-        return inference.main(discover_project_root(), args)
+        root = discover_project_root()
+        if args.inference_command in ("probe","benchmark","compare"):
+            from .core.inference_history import manual
+            with manual(root, args.provider, "comparison" if args.inference_command=="compare" else "synthetic"):
+                return inference.main(root, args)
+        return inference.main(root, args)
     if args.command == "maiden":
         from . import maiden
-        return maiden.main(discover_project_root(), args)
+        root = discover_project_root()
+        if args.action == "benchmark":
+            from .core.inference_history import manual
+            with manual(root, args.provider, "synthetic"):
+                return maiden.main(root, args)
+        return maiden.main(root, args)
     if args.command == "shared":
         from . import shared
         return shared.main(discover_project_root(), args)
@@ -671,9 +681,14 @@ def dispatch(args: argparse.Namespace, raw_argv: list[str], cli_parser: argparse
     if args.command == "begin":
         root = discover_project_root()
         # A long-lived host must never redispatch itself into another runtime.
-        if hasattr(args, "operation_sink"):
+        from .core.runtime_decisions import shared_freshness
+        offline = hasattr(args, "operation_sink")
+        shared = shared_freshness(root, offline=offline)
+        if shared is not None or offline:
+            args.runtime_target = (shared or {}).get("targetVersion")
             return work_cli.main_begin(root, args)
         freshness = periodic_runtime_freshness(root)
+        args.runtime_target = freshness.get("targetVersion")
         if freshness.get("status") == "update-available":
             print(
                 f"runtime update available: {freshness.get('currentVersion')} -> {freshness.get('targetVersion')}",
@@ -783,7 +798,7 @@ def main(argv: list[str] | None = None) -> int:
         if root is not None and getattr(counted.parsed, "command", None) != "mcp":
             if (exit_code == 0 and counted.parsed and not getattr(counted.parsed, "infra", False)
                     and counted.parsed.command not in ("maiden", "runtime")
-                    and getattr(counted.parsed, "inference_command", None) not in ("doctor", "routes", "health", "status", "index")):
+                    and getattr(counted.parsed, "inference_command", None) not in ("doctor", "routes", "health", "status", "index", "history")):
                 try:
                     from . import maiden
                     maiden.pulse(root, completed=getattr(counted.parsed, "work_command", None) == "complete")

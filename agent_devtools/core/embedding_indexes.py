@@ -148,8 +148,11 @@ def build(root, name, *, worker=False, maintenance=False):
                 batch = missing[offset:offset+5]
                 def fetch(target):
                     return _vectors(target, [keys[k] for k in batch])
-                vectors = fetch(provider) if spec.get("localOnly") else inference_routing.execute(
-                    root, "embed", row["provider"], provider, fetch, automatic=worker)
+                if spec.get("localOnly"):
+                    with inference_routing.observe(root, row["provider"], provider, "embed", "knowledge"):
+                        vectors = fetch(provider)
+                else:
+                    vectors = inference_routing.execute(root, "embed", row["provider"], provider, fetch, automatic=worker)
                 dimensions.update(map(len, vectors))
                 if len(vectors) != len(batch) or len(dimensions) != 1 or not 1 <= max(dimensions) <= 16384:
                     raise ValueError("index dimension changed; use a new revision")

@@ -1,8 +1,6 @@
 """User-owned shared runtime installations. Never use a project path as the registry."""
 from __future__ import annotations
 
-import errno
-import hashlib
 import json
 import os
 import re
@@ -16,7 +14,10 @@ from .io import atomic_json_write
 
 
 def configure(parser):
-    parser.add_argument("action", choices=("status", "install", "attach", "detach", "rollback"))
+    parser.add_argument("action", choices=("status", "install", "attach", "align", "detach", "rollback", "answer"))
+    from .runtime_decisions import ANSWERS
+    parser.add_argument("--id", help="maintenance question ID from begin")
+    parser.add_argument("--response", choices=ANSWERS, help="record reply only, never apply changes")
     parser.add_argument("--apply", action="store_true", help="apply the displayed plan")
     parser.add_argument("--pin", action="store_true", help="attach to the current build without following updates")
     parser.add_argument("--json", action="store_true", dest="json_output")
@@ -45,48 +46,25 @@ def _configured(home):
     return False
 
 
-def _cleanup_marker(home, root):
-    key = hashlib.sha256(os.fsencode(root.resolve())).hexdigest()
-    return home / ("local-removal-offer.v1-" + key)
-
-
 def _local_copy(root):
     path = root / "devtools/agent/agent.py"
     return path.is_file() and path.resolve() == path
 
 
 def offer(root, advice):
-    """Offer installation once per home, local removal once per attached checkout."""
+    """Offer initial installation once per home."""
     if os.name != "posix":
         return None
     try:
         home = projects.home()
         state = launcher._state(home)
-        key = str(root.resolve())
-        if key in state["roots"] and _local_copy(root):
-            identity = state["roots"][key] or state["current"]
-            if launcher._installed(home, identity) != Path(__file__).resolve().parents[2]:
-                return None
-            marker = _cleanup_marker(home, root)
-            from .workspace import default_work_root
-            if marker.exists() or (default_work_root(root) / marker.name).exists():
-                return None
-            try:
-                marker.touch(mode=0o600, exist_ok=False)
-            except OSError as exc:
-                if exc.errno not in (errno.EROFS, errno.EACCES, errno.EPERM):
-                    raise
-                (default_work_root(root) / marker.name).touch(mode=0o600, exist_ok=False)
-            return ("Shared ADT active. Check adt --version and local script dependencies. "
-                    "Ask the user whether to remove devtools/agent. This disables ./adt and standalone use. "
-                    "Keep it unless explicitly approved.")
         marker = home / "runtime-offer.v1"
         if root.resolve() in (home, *home.parents) or marker.exists() or state["current"]:
             return None
         if not any(r.get("kind") == "configuration" for r in advice.get("items", [])) and not _configured(home):
             return None
         marker.touch(mode=0o600, exist_ok=False)
-        return ("Shared settings detected. Offer the user an optional global ADT copy for multiple projects. "
+        return ("Shared settings detected. Ask the user explicitly whether to install a global ADT copy. "
                 "Preview: runtime install. Keep standalone unless explicitly approved.")
     except (OSError, ValueError, RuntimeError):
         return None
@@ -115,12 +93,31 @@ def _stage(home, source, identity):
     _verify(home, identity)
 
 
-def _wrapper(root, action, apply):
-    """Only switch an exact POSIX wrapper. Never execute a PATH lookup."""
-    path = root / "adt"
+def _scripts():
     prefix = b'#!/bin/sh\nCDPATH= cd -P -- "$(dirname "$0")" || exit 1\n'
     local = prefix + b'exec python3 "devtools/agent/agent.py" "$@"\n'
     shared = prefix + b'exec "${HOME:?}/.local/bin/adt" "$@"\n'
+    return local, shared
+
+
+def wrapper_mode(root):
+    path = root / "adt"
+    if path.is_symlink():
+        return "custom"
+    if not path.exists():
+        return "missing"
+    if not path.is_file() or path.stat().st_size > 512:
+        return "custom"
+    content = path.read_bytes()
+    if content == _scripts()[0].replace(b"devtools/agent/agent.py", b"agent.py"):
+        return "development"
+    return dict(zip(_scripts(), ("local", "global"))).get(content, "custom")
+
+
+def _wrapper(root, action, apply):
+    """Only switch an exact POSIX wrapper. Never execute a PATH lookup."""
+    path = root / "adt"
+    local, shared = _scripts()
     if action not in ("attach", "detach"):
         return "unchanged"
     old, new = (local, shared) if action == "attach" else (shared, local)
@@ -176,24 +173,25 @@ def plan(root, action, *, apply=False, pin=False):
                 raise ValueError("missing project root marker")
             _verify(home, current)
             roots[str(root)] = current if pin else None
+        elif action == "align":
+            if str(root) not in roots:
+                raise ValueError("attach this project first")
+            _verify(home, roots[str(root)] or current)
+            if wrapper_mode(root) not in ("local", "global"):
+                raise ValueError("expected an existing managed ./adt")
         elif action == "detach":
             roots.pop(str(root), None)
-        wrapper = _wrapper(root, action, apply)
-        if apply and action != "status":
+        wrapper = _wrapper(root, "attach" if action == "align" else action, apply)
+        if apply and action not in ("status", "align"):
             try:
                 atomic_json_write(home / "runtime-v1.json", state)
             except OSError:
                 if wrapper != "unchanged":
                     _wrapper(root, "detach" if action == "attach" else "attach", True)
                 raise
-        if offer_cleanup:
-            try:
-                _cleanup_marker(home, root).touch(mode=0o600, exist_ok=False)
-            except OSError:
-                pass
         mode = ("pinned" if roots[str(root)] else "global") if str(root) in roots else (
             "development" if source == root else "standalone")
-        return dict(action=action, wrapper=wrapper, offerLocalRemoval=offer_cleanup, applied=apply and action != "status", project=str(root), mode=mode,
+        return dict(action=action, launcherMode=wrapper_mode(root), wrapper=wrapper, offerLocalRemoval=offer_cleanup, applied=apply and action != "status", project=str(root), mode=mode,
                     current=state["current"], previous=state["previous"], pinned=roots.get(str(root)),
                     attached=len(roots), launcher=str(Path.home()/".local/bin/adt"))
 
@@ -201,7 +199,23 @@ def plan(root, action, *, apply=False, pin=False):
 def main(root, args):
     import sys
     try:
+        if args.action == "answer":
+            from .runtime_decisions import respond
+            if args.apply or args.pin:
+                raise ValueError("answer only records a response")
+            respond(root, args.id, args.response)
+            print(json.dumps(dict(recorded=args.response, applied=False)) if args.json_output
+                  else "Response recorded. No runtime changes applied.")
+            return 0
+        if args.id or args.response:
+            raise ValueError("--id and --response require runtime answer")
         result = plan(root, args.action, apply=args.apply, pin=args.pin)
+        if result["offerLocalRemoval"]:
+            from .runtime_decisions import decision
+            question = decision(root)
+            if question:
+                result["userDecision"] = question
+            result["offerLocalRemoval"] = bool(question and "review-local-copy" in question["actions"])
     except (OSError, ValueError, RuntimeError) as exc:
         print("agent runtime:", exc, file=sys.stderr)
         return 2
@@ -214,12 +228,12 @@ def main(root, args):
         if args.action == "install":
             print("  Copies this trusted runtime to user storage. Following projects switch together.")
             print("  Launcher:", result["launcher"], "· attach separately with runtime attach")
-        if args.action in ("attach", "detach"):
+        if args.action == "status":
+            print("  ./adt:", result["launcherMode"])
+        if args.action in ("attach", "align", "detach"):
             print("  Project ./adt:", result["wrapper"])
-        if args.action == "attach":
-            if result["offerLocalRemoval"]:
-                print("  Ask the user whether to remove devtools/agent after verifying adt --version.")
-                print("  Removing it disables standalone use. No files removed.")
+        if result.get("userDecision"):
+            print("  " + result["userDecision"]["instruction"])
         if args.action == "detach":
             print("  Removes the global binding. Keep a working local launcher for standalone use.")
     return 0

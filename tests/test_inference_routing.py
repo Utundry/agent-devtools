@@ -54,6 +54,25 @@ class RoutingTests(unittest.TestCase):
         rows = routing.describe(self.root)["routes"][:3]
         self.assertEqual([row["failovers"] for row in rows], [0, 0, 1])
 
+    def test_attempt_history_is_bounded_and_redacted(self):
+        from agent_devtools.core.inference_history import history
+        from unittest.mock import Mock
+        call = Mock(side_effect=[client.Unavailable("sensitive"), "secret-output"])
+        self.assertEqual(self.call(call), "secret-output")
+        rows = history(self.root, 10)
+        self.assertEqual([r["provider"] for r in rows], ["b","a"])
+        self.assertEqual(rows[0]["switchReason"], "unavailable")
+        self.assertEqual(rows[1]["reason"], "unavailable")
+        self.assertEqual(rows[0]["model"], "e")
+        self.assertIn("elapsedMs", rows[1])
+        for value in ("sensitive","secret-output","192.168","PRIVATE_KEY"):
+            self.assertNotIn(value, str(rows))
+        with patch("agent_devtools.core.inference_history._LIMIT", 2):
+            with self.assertRaises(ValueError):
+                self.call(Mock(side_effect=ValueError("SSH channel failed")))
+        self.assertEqual(len(history(self.root, 10)), 2)
+        self.assertEqual(history(self.root, 1)[0]["reason"], "ssh-channel")
+
     def test_cooldown_recovery_and_redaction(self):
         from unittest.mock import Mock
         fail = client.Unavailable("probe returned HTTP 503")

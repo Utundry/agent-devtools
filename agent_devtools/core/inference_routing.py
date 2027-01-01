@@ -9,6 +9,7 @@ import time
 
 from .. import inference, projects
 from .inference_client import Unavailable
+from .inference_history import observe, reason
 from .io import atomic_json_write
 from .local_embeddings import Starting
 
@@ -193,8 +194,10 @@ def execute(root, op, name, primary, call, *, data="knowledge", automatic=True, 
     route_key = _route_key(routes, op, data) if automatic else op
     names = routes.get(route_key, [])
     if name not in names or (route_key == op and names[0] != name):
-        return invoke(name, primary, call, trace)
+        with observe(root, name, primary, op, data):
+            return invoke(name, primary, call, trace)
     failure = None
+    switch = None
     for index, target in enumerate(names):
         candidate = primary
         if target != name or index:
@@ -209,24 +212,31 @@ def execute(root, op, name, primary, call, *, data="knowledge", automatic=True, 
                 try:
                     candidate = _resolve(root, op, target, data, automatic)
                 except (ValueError, OSError):
+                    switch = "blocked"
                     continue
                 if _downgrade(primary, candidate):
+                    switch = "downgrade-blocked"
                     continue
                 if not _compatible(root, op, name, primary, candidate):
+                    switch = "incompatible"
                     continue
         key = _identity(op, target, candidate)
         if _health(key)[1]["until"] > time.time():
+            switch = "cooldown"
             continue
         if deadline is not None and time.monotonic() >= deadline:
             break
         try:
-            result = invoke(target, candidate, call, trace)
+            with observe(root, target, candidate, op, data, switch):
+                result = invoke(target, candidate, call, trace)
         except Starting as exc:
             failure = exc
+            switch = reason(exc)
             continue
         except Unavailable as exc:
             _record(key, limit, delay, False, index > 0)
             failure = exc
+            switch = reason(exc)
             continue
         scope = (root, route_key, data, names, _identity(op, name, primary))
         _record(key, limit, delay, True, index > 0, (scope, index) if automatic else None)
