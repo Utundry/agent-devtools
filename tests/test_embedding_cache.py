@@ -354,6 +354,16 @@ class EmbeddingCacheTests(unittest.TestCase):
                 compare_knowledge(*args, cached=True)
             self.assertEqual(1, embed.call_count)
 
+    def test_query_route_includes_actual_backend_without_url_or_text(self):
+        import errno
+        with patch.object(cache, "_vectors", return_value=[[1.,0.],[0.,1.]]):
+            self.refresh()
+        for result, status in [([[1.,0.]], "ok"), (OSError(errno.EROFS,"private"),"read-only"),
+                               (PermissionError("private"),"permission-denied")]:
+            with patch.object(cache, "_vectors", side_effect=[result]):
+                facts = self.entry()["retrievalDiagnostics"]["embeddings"]
+                self.assertEqual(facts["queryRoute"],[dict(provider="lm", backend="local", status=status)])
+
     def test_fallback_reason_without_sensitive_text(self):
         with patch.object(cache, "_vectors", return_value=[[1.,0.],[0.,1.]]):
             self.refresh()

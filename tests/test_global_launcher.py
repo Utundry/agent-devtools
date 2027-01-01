@@ -91,6 +91,19 @@ class GlobalLauncher(unittest.TestCase):
         self.cli(self.adt, "--version",status=2)
         self.assertTrue(self.script.is_file())
 
+    def test_existing_global_project_gets_one_cleanup_offer_at_begin(self):
+        import json
+        self.cli(sys.executable,self.script,"runtime","install","--apply")
+        user = Path(self.env["AGENT_DEVTOOLS_HOME"])
+        registry = user/"runtime-v1.json"
+        state = json.loads(registry.read_text())
+        state["roots"][str(self.root)] = None  # pre-offer installation
+        registry.write_text(json.dumps(state))
+        out = self.cli(self.adt,"begin","--goal","Review project")[0]
+        self.assertIn(b"whether to remove",out)
+        self.assertNotIn(b"whether to remove",self.cli(self.adt,"begin")[0])
+        self.assertTrue(self.script.exists())
+
     def test_offer_once_only_after_configuration(self):
         import json
         from unittest.mock import patch

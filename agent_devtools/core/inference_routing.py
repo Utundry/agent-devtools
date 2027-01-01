@@ -1,6 +1,7 @@
 """Opt-in ordered failover. A route never grants access to a provider."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import math
@@ -131,13 +132,34 @@ def _route_key(routes, op, data):
     return op
 
 
-def execute(root, op, name, primary, call, *, data="knowledge", automatic=True, deadline=None):
+def execute(root, op, name, primary, call, *, data="knowledge", automatic=True, deadline=None, trace=None):
     """Call only for normal MAIDEN jobs, cache refreshes and task queries."""
+    def invoke(target, candidate):
+        if trace is None:
+            return call(candidate)
+        backend = candidate.get("localRuntime", {}).get("backend", "cpu") if "localRuntime" in candidate else candidate["zone"]
+        attempt = dict(provider=target, backend=backend, status="attempted")
+        trace.append(attempt)
+        try:
+            result = call(candidate)
+        except (ValueError, OSError) as exc:
+            if isinstance(exc, Starting):
+                attempt["status"] = "starting"
+            elif errno.EROFS in (getattr(exc, "errno", None), getattr(exc.__context__, "errno", None)):
+                attempt["status"] = "read-only"
+            elif isinstance(exc, PermissionError) or isinstance(exc.__context__, PermissionError):
+                attempt["status"] = "permission-denied"
+            else:
+                attempt["status"] = "failed"
+            raise
+        attempt["status"] = "ok"
+        return result
+
     routes, limit, delay = settings(root)
     route_key = _route_key(routes, op, data) if automatic else op
     names = routes.get(route_key, [])
     if name not in names or (route_key == op and names[0] != name):
-        return call(primary)
+        return invoke(name, primary)
     failure = None
     for index, target in enumerate(names):
         candidate = primary
@@ -162,7 +184,7 @@ def execute(root, op, name, primary, call, *, data="knowledge", automatic=True, 
         if deadline is not None and time.monotonic() >= deadline:
             break
         try:
-            result = call(candidate)
+            result = invoke(target, candidate)
         except Starting as exc:
             failure = exc
             continue

@@ -87,10 +87,12 @@ class SelectionPlan:
     fallback_reasons: tuple[str, ...]
     feature_bits: dict[str, int]
     source_classification: dict[str, tuple[str, ...]] | None = None
+    inherited_links: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "profile": self.profile,
+            **({"inheritedRelatedProjects": True} if self.inherited_links else {}),
             "changedFiles": list(self.changed_files),
             "initialImpact": list(self.initial_impact),
             "effectiveImpact": list(self.effective_impact),
@@ -124,6 +126,7 @@ class CheckPolicy:
         source_format: str,
         source_format_version: int,
         knowledge_relevance: Any = None,
+        related_projects_impact: tuple[str, ...] = (),
     ) -> None:
         self.path = path
         self.features = features
@@ -137,6 +140,7 @@ class CheckPolicy:
         # Optional shadow configuration is validated independently of check selection.
         # Keep its raw value so a broken experiment cannot narrow verification.
         self.knowledge_relevance = knowledge_relevance
+        self.related_projects_impact = related_projects_impact
         names = sorted(set(features) | RESERVED_FEATURES)
         self.feature_bits = {name: 1 << index for index, name in enumerate(names)}
         self.all_feature_mask = 0
@@ -209,12 +213,16 @@ class CheckPolicy:
                     changed = True
         return effective, tuple(propagated)
 
-    def plan(self, profile_id: str, changed_files: Iterable[str]) -> SelectionPlan:
+    def plan(self, profile_id: str, changed_files: Iterable[str], *, inherited_links=False) -> SelectionPlan:
         if profile_id not in self.profiles:
             raise PolicyError(f"Unknown policy profile: {profile_id}")
         profile = self.profiles[profile_id]
         changed = tuple(sorted({str(item) for item in changed_files if str(item).strip()}))
         initial_mask, by_file = self.classify(changed)
+        if (inherited_links and self.related_projects_impact and profile_id == "affected"
+                and by_file.get("agent-tools.json") == (RESERVED_GLOBAL,)):
+            by_file["agent-tools.json"] = self.related_projects_impact
+            initial_mask = self.mask_for(name for names in by_file.values() for name in names)
         changed = tuple(sorted(by_file))
         effective_mask, propagated = self.expand(initial_mask)
         fallback_reasons: list[str] = []
@@ -435,7 +443,11 @@ def load_policy(path: Path) -> CheckPolicy:
             raise PolicyError(f"profiles.{profile_id}.always must be a subset of suites")
         profiles[profile_id] = ProfilePolicy(profile_id=profile_id, selection=selection, suites=profile_suites, always=always)
 
+    links = _string_list(raw.get("relatedProjectsImpact", []), field="relatedProjectsImpact")
+    if set(links) - features.keys():
+        raise PolicyError("relatedProjectsImpact requires declared features")
     return CheckPolicy(
+        related_projects_impact=links,
         path=policy_path,
         features=features,
         sources=tuple(sources),

@@ -37,6 +37,59 @@ class RoutineCompletionTests(unittest.TestCase):
         args.base="HEAD~1"
         self.assertIsNone(explain(self.root,plan,args))
 
+    def test_inherited_links_explicit_policy_and_freshness(self):
+        from agent_devtools.check.cli import _selection
+        from agent_devtools.check.freshness import validated_check_report
+        path = self.root / "agent-tools.json"
+        config = json.loads(path.read_text())
+        config["projectId"] = "sample"
+        path.write_text(json.dumps(config))
+        policy = self.root / "agent-check.policy.json"
+        rules = json.loads(policy.read_text())
+        rules["sources"].append(dict(patterns=["agent-tools.json"], impact=["global"]))
+        rules["relatedProjectsImpact"] = ["docs"]
+        policy.write_text(json.dumps(rules))
+        self.commit()
+        config["relatedProjects"] = [{"id":"other","relation":"test"}]
+        path.write_text(json.dumps(config))
+        args = argparse.Namespace(profile="affected",base=None,config=None,changed=[])
+        def plan():
+            return _selection(self.root,args)[1]
+        self.assertTrue(plan().fallback_full)
+        self.new_task()
+        self.assertEqual(["docs"], [r["id"] for r in plan().selected])
+        args.changed = ["agent-tools.json"]
+        self.assertTrue(plan().fallback_full)
+        args.changed = []
+        self.assertEqual("executed", complete_work(self.root)["verificationAction"])
+        self.assertEqual(0, self.calls("src"))
+        self.assertEqual(1, self.calls("docs"))
+        config["ignore"].append("extra/**")
+        path.write_text(json.dumps(config))
+        self.new_task()
+        self.assertTrue(plan().fallback_full)
+        with self.assertRaises(TaskStateError):
+            validated_check_report(self.root, load_task_state(self.root), allow_previous=True)
+
+    def test_report_task_scope_and_live_check(self):
+        import os
+        from agent_devtools.work.cli import _work_report
+        from agent_devtools.core.workspace import WORKSPACE_FORMAT
+        complete_work(self.root)
+        def status():
+            return _work_report(self.root)["verification"]
+        self.assertEqual("pass",status()["latest"]["status"])
+        self.new_task()
+        self.assertIsNone(status()["latest"])
+        path = self.root/".agent-work/active.json"
+        path.write_text(json.dumps(dict(format=WORKSPACE_FORMAT,status="running",pid=os.getpid())))
+        with patch("agent_devtools.core.workspace.pid_alive",return_value=False):
+            self.assertIsNone(status()["running"])
+            self.assertIsNone(status()["latest"])
+        self.assertTrue(status()["running"])
+        self.assertIsNone(status()["latest"])
+        self.assertTrue(path.exists())
+
     def test_external_artifact_after_native_closeout(self):
         from agent_devtools.work.verification import record_external_verification
         from agent_devtools.work.cli import _work_report

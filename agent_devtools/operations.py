@@ -36,6 +36,8 @@ def compact(name, payload):
         result["task"] = _task(entry["task"])
         context = payload.get("contextProjection") or {}
         result["context"] = _pick(context, "knowledgeDiagnostics runtimeWarnings omitted")
+        if embeddings := (context.get("retrievalDiagnostics") or {}).get("embeddings"):
+            result["context"]["embeddings"] = _pick(embeddings, "status reason queryRoute cached records refresh")
         for group in ("knowledge", "possiblyRelated", "entryCatalogue"):
             if context.get(group):
                 result["context"][group] = [render_item(item, concise_source=True) for item in context[group]]
@@ -67,6 +69,10 @@ def compact(name, payload):
     elif name == "task_report":
         result.update(_pick(payload, "goal summary blockers openQuestions completionReview retrievalReview evidenceReview"))
         result["verification"] = _pick(payload.get("completionVerification") or {}, "action reason")
+        verification = payload.get("verification") or {}
+        result["verification"].update(_pick(verification, "running count"))
+        if verification.get("latest"):
+            result["verification"]["latest"] = _pick(verification["latest"], "status label completedAtUtc")
     else:
         raise ValueError(f"Unknown operation {name}")
     return result

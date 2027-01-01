@@ -74,34 +74,27 @@ _RULES = {
     ),
     "docs": (
         "Mark reusable rules in the registered canonical source.",
-        "Write user docs in the user's language unless directed otherwise. Preserve quotes, requirements and IDs. "
-        "After alignment, update canonical Markdown. Register paths/globs in knowledgeSources.markdown.include. "
-        "Separate reusable requirements, decisions, constraints and failure modes. Mark each once directly below "
-        "its heading, e.g. `<!-- knowledge: {\"id\":\"D-001\",\"kind\":\"decision\",\"subject\":\"component/contract\",\"status\":\"active\"} -->`. "
-        "The body is the statement. Keep IDs unique and stable. Include known scope and verified anchors or "
-        "mapped components. Verify symbol:PATH::NAME with symbols PATH and store PATH#symbol:NAME. "
-        "Review edited sections for omissions. Improve links as used. Leave examples and temporary "
-        "reports unmarked. Avoid bulk marking and duplicate JSON/journal entries. Distinguish plans from shipped behavior. Prefer sourced rules "
-        "to computed counts. Qualify history by release/conditions. Optional compactKnowledge.summary states the "
-        "invariant. Include essential constraints and exceptions and bind statementSha256 to the exact statement. "
-        "Never infer missing conditions from excerpts, IDs or scores."
+        "After alignment edit canonical Markdown in the user's language unless instructed otherwise. Preserve "
+        "quotes, requirements and IDs. Register paths in knowledgeSources.markdown.include. Mark each reusable "
+        "requirement, decision, constraint or failure mode once below its heading, e.g. <!-- knowledge: "
+        "{\"id\":\"D-001\",\"kind\":\"decision\",\"subject\":\"component/contract\",\"status\":\"active\"} -->. Keep IDs unique "
+        "and stable. The body is the statement. Add known scope and verified anchors or components. Verify with "
+        "symbols PATH before storing PATH#symbol:NAME. Review omissions and improve links as used. Avoid bulk "
+        "marking and duplicate JSON/journal entries. Leave examples and temporary reports unmarked. Separate plans "
+        "from shipped behavior. Prefer sourced rules over counts. Qualify history by release/conditions. Optional "
+        "compactKnowledge.summary must retain constraints and exceptions, with statementSha256 bound to the exact "
+        "statement. Never infer missing conditions from scores, IDs or excerpts."
     ),
     "cognition": (
         "Capture semantic events without duplicating documentation.",
-        "Write agent-authored technical observations and tool requests in English. Keep original requirements, "
-        "quotes, identifiers and existing knowledge in their source language. "
-        'Use meaningful cognition for session-local reasoning or standalone reusable facts not represented in '
-        'documentation. When two or more meaningful semantic events are ready together, prefer `cognition batch` so one'
-        ' CLI invocation preserves them as separate typed events; use a single cognition command for an isolated event '
-        'rather than artificially delaying it. Use exactly one semantic-text source: positional text or `--text` is '
-        'fine for short shell-safe strings; for multiline text, Unicode, quotes, or other shell-sensitive content '
-        'prefer UTF-8 `--stdin` or `--from-file`, especially on Windows or through intermediate command layers. When '
-        'the agent already holds the text, prefer `--stdin`; use `--from-file` when the content is naturally '
-        'file-backed. Add a stable `--subject` at capture time only when the statement is intended to be '
-        'reusable/durable; subjectless cognition is deliberately session-local. Do not use `task update` for normal '
-        'findings/decisions/assumptions; use `cognition`. Do not use `work enter` instead of `begin`. Do not use `work '
-        'finish` for routine completion; use `work complete`; checkpoint only when semantic closeout needs review. Do '
-        'not call `knowledge promote` directly in routine work.'
+        "Write tool requests and technical observations in English. Capture meaningful session events or "
+        "undocumented reusable facts. Prefer cognition batch for multiple ready events, single commands otherwise. "
+        "Use one text source. Positional text or --text for short safe strings, for multiline text, Unicode, "
+        "quotes, or other shell-sensitive content prefer UTF-8 `--stdin` or `--from-file`, especially on Windows "
+        "or through intermediate command layers. When the agent already holds the text, prefer `--stdin`. Use "
+        "stable --subject only for durable statements. Subjectless events are session-local. Leave normal task "
+        "updates to the lifecycle. Use checkpoint only when semantic closeout needs review. Avoid direct knowledge "
+        "promote in routine work."
     ),
     "knowledge": (
         "Check affected facts and preserve required decisions.",
@@ -112,19 +105,14 @@ _RULES = {
     ),
     "failure": (
         "Bind failure evidence and check retry limits before retrying.",
-        'An expected negative probe (no search hits or an absent optional path) is a result. '
-        'Unexpected execution, permission and environment errors still require recording. '
-        'Tool Failure Recovery: record each observed external-tool failure once with `cognition tool-failure`; do not '
-        'manually count equivalent attempts. Agent DevTools derives the retry count from the semantic journal using the'
-        ' failure fingerprint and stops retrying when the same unresolved fingerprint reaches two observations. A '
-        'materially different error or failed precondition is a distinct failure, not another retry of the previous '
-        'one. Classify the failure with `--kind`; when it comes from `verify run`, bind the failed evidence with '
-        '`--verification-id latest` (or its exact record id). For an executable fallback, run it through `verify run '
-        '--fallback-for <fingerprint> -- <command>` so the original failure remains in history and a successful '
-        'fallback resolves the matching blocker. For an unrecorded failure already recovered by a later verify run, '
-        'use --recovered for consecutive identical commands and labels, or --verification-id FAILED_ID --recovered-by PASS_ID. Do not loop. Optional work may fallback or skip; mandatory work blocks'
-        ' completion until recovered. Always preserve already completed findings, evidence, decisions, and '
-        'verification.'
+        "Expected misses are results. Record each unexpected tool, environment or permission failure once via "
+        "cognition tool-failure --kind, do not manually count equivalent attempts. ADT stops retries after two "
+        "unresolved observations per journal fingerprint. A materially different error or failed precondition is a "
+        "distinct failure. Bind failed verify run via --verification-id latest or exact ID. Recover via verify run "
+        "--fallback-for FINGERPRINT -- COMMAND. PASS resolves the matching blocker. For prior recovery use "
+        "--recovered for consecutive identical commands and labels or --verification-id FAILED_ID --recovered-by "
+        "PASS_ID. Never loop. Optional work may fallback or skip, mandatory work blocks completion until "
+        "recovered. Always preserve already completed findings, evidence, decisions and verification."
     ),
     "verification": (
         "Check profile evidence and reuse an existing valid PASS.",
@@ -138,48 +126,40 @@ _RULES = {
     ),
     "config": (
         "Tune retrieval on misses. Respect locks and compare language changes before adoption.",
-        "You own semantic search tuning. Diagnose missing or noisy results using source coverage, lifecycle, "
-        "classification, scope, ranking and budget. On AGENT_DIAGNOSIS verify named markers and expected IDs. "
-        "Use `config compare --current --stage start --query GOAL --watch ID` before and after authorized changes. "
-        "If blocked, report the cause and missing evidence. Compare representative English and user-language queries "
-        "and an unrelated control under identical scope, paths, stage and budget. Keep changes only if relevant "
-        "constraints survive and noise stays acceptable. Preserve source text. "
-        'Best Practices are advisory. Make cheap, authorized, reversible project config or impact improvements when '
-        'evidence warrants. Use `config review` for concrete needs. Respect locks and verification/release gates. Never'
-        ' change profile to pass. Use `config lock POINTER --reason REASON` for intentional pins and obtain explicit '
-        'approval to remove user locks. Set languageProfile from known project languages, never the OS. Before language'
-        ' changes run `config compare --language-profile PROFILE.json --query GOAL`. Repeat --query for controls and '
-        '--watch ID for expected records, or use --cases FILE with [{"query":"...","expect":["ID"]}] and '
-        'an empty expect list for unrelated controls. Compare essential constraints and '
-        'noise under the same query and scope. Use lexicalAliases for ranking and knowledgeRelevance.queryAliases for '
-        'scope. Keep useful changes only.'
+        "You own semantic search tuning. Check coverage, lifecycle, classification, scope, ranking and budget. On "
+        "AGENT_DIAGNOSIS verify named markers and expected IDs. Run config compare --current --stage start --query "
+        "GOAL --watch ID before and after authorized changes. Report blockers and missing evidence. Compare "
+        "English and user-language queries plus an unrelated control under identical scope, paths, stage and "
+        "budget. Preserve source, essential constraints and acceptable noise. Best Practices are advisory. Use "
+        "config review for concrete needs. Make only justified, cheap, reversible, authorized adjustments. Respect "
+        "locks and verification/release gates. Never change profile to pass. Pin via config lock POINTER --reason "
+        "REASON. Removing user locks requires explicit approval. Derive languageProfile from project languages, "
+        "never OS. First run config compare --language-profile PROFILE.json --query GOAL. Repeat --query and "
+        "--watch ID or use --cases FILE with [{\"query\":\"...\",\"expect\":[\"ID\"]}], [] for controls. lexicalAliases "
+        "affects ranking, knowledgeRelevance.queryAliases scope."
     ),
     "release": (
         "Verify the artifact and target before reporting release success.",
-        'Use the project-native builder, verify the artifact and its identity, and preserve the original source and '
-        'rollback path. Obtain authorization before publishing or deploying. Verify the published version separately '
-        'from the deployed version. For deployment use a configured operational profile, record target smoke evidence '
-        'and report pending acceptance explicitly. Treat `devtools/agent/`, `.agent-cache/`, `.agent-work/`, and '
-        '`.agent-bootstrap-report.json` as disposable local runtime/state; keep project knowledge/configuration '
-        'tracked. Non-development profiles may create portable workspace snapshots for handoff/archival; snapshots must'
-        ' not include disposable runtime/cache trees. Agent DevTools orchestrates existing project-native '
-        'Git/build/test/release/domain tools; do not duplicate or bypass those tools with a parallel workflow. Preserve'
-        " pre-existing changes; never reset or rewrite another participant's work without permission. Contextual "
-        'guidance is advisory, may be tuned in project configuration, and cannot waive safety, alignment, verification '
-        'or release gates. Do not treat delivery counts as usefulness ratings.'
+        "Obtain authorization before publishing or deploying. Use native Git/build/test/release/domain tools "
+        "through ADT without duplicating or bypassing them. Verify artifact identity, publication and deployment "
+        "separately. Deployment requires an operational profile, target smoke evidence and explicit pending "
+        "acceptance. Preserve source, rollback path and existing changes. Never reset or rewrite others' work "
+        "without permission. Track project knowledge/configuration. Exclude disposable devtools/agent/, "
+        ".agent-cache/, .agent-work/ and .agent-bootstrap-report.json from portable non-development snapshots. "
+        "Project guidance is tunable advice. Never waive safety, alignment, verification or release gates. "
+        "Delivery counts do not measure usefulness."
     ),
     "completion": (
         "Review knowledge and acceptance before work complete.",
-        "Require ready alignment, passing technical verification and no blockers. Check user-visible outcomes "
-        "separately. For necessary untested scenarios give reproducible numbered steps, expected results and "
-        "failure-report guidance. Keep user acceptance pending. Delegation does not prove PASS. "
-        "Use `complete updated|unchanged|pending accepted|pending|not-applicable \"evidence or delegation\"` "
-        "or work complete with --knowledge-review, --acceptance-review and --review-note. Explain updated, "
-        "reviewed with no additions needed, or pending. After a checkpoint, never claim knowledge was preserved "
-        "without evidence. Optionally repeat --used-knowledge REF for applied facts, especially outside begin. "
-        "Review gaps before tuning scope, aliases or budget. For transferable practices, check shared search "
-        "and optionally use --suggest-practice SUBJECT STATEMENT EVIDENCE. Keep secrets out. "
-        "Only confirm a shared revision with explicit user approval."
+        "Require ready alignment, passing checks and no blockers. Verify user-visible outcomes separately. For "
+        "untested scenarios provide reproducible numbered steps, expected results and failure reporting. Keep "
+        "acceptance pending. Delegation cannot prove PASS. Use complete updated|unchanged|pending "
+        "accepted|pending|not-applicable \"evidence or delegation\" or work complete --knowledge-review "
+        "--acceptance-review --review-note. Explain updated, reviewed with no additions needed, or pending. After "
+        "checkpoint never claim knowledge was preserved without evidence. Optionally repeat --used-knowledge REF "
+        "for applied facts, especially beyond begin. Review gaps before tuning scope, aliases or budget. Search "
+        "shared practices before --suggest-practice SUBJECT STATEMENT EVIDENCE. Exclude secrets. Confirm shared "
+        "revisions only with explicit user approval."
     ),
     "tips": (
         "Optional workflow and diagnostic commands.",

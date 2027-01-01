@@ -1242,6 +1242,8 @@ def _render_begin_knowledge(projection: dict, *, brief=False) -> None:
     embedding = facts.get("embeddings")
     if embedding:
         parts = [embedding["status"]]
+        if embedding.get("queryRoute"):
+            parts.append(" → ".join(f"{r['provider']}/{r['backend']} {r['status']}" for r in embedding["queryRoute"]))
         if embedding.get("reason"):
             parts.append(embedding["reason"])
         if "cached" in embedding:
@@ -1683,7 +1685,7 @@ def _work_report(root: Path) -> dict:
         raise TaskStateError("no task state exists; use begin --goal to start work")
     task_id = str(state.get("taskId") or "")
     from .guidance import status as guidance_status, retrieval_status
-    from .verification import external_task_evidence, task_evidence_review
+    from .verification import external_task_evidence, task_evidence_review, task_verification_status
     return {
         "format": "agent-devtools-work-report",
         "externalEvidence": external_task_evidence(root, task_id),
@@ -1709,7 +1711,7 @@ def _work_report(root: Path) -> dict:
         "blockers": list(state.get("blockers", [])),
         "nextAction": state.get("nextStep") or "",
         "completionVerification": state.get("completionVerification"),
-        "verification": verification_status(root),
+        "verification": task_verification_status(root, task_id),
         "knowledge": knowledge_status(root),
         "semanticJournal": journal_status(root, task_id),
         "contextEfficiency": context_efficiency_status(root, task_id),
@@ -1962,8 +1964,10 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             warnings = list(latest.get("warningChecks") or [])
             if warnings:
                 print("Warning checks: " + ", ".join(warnings))
+        elif payload["verification"]["running"] is None:
+            print("Verification: UNKNOWN · active marker found, process not visible")
         else:
-            print("Verification: none")
+            print("Verification: RUNNING" if payload["verification"]["running"] else "Verification: none for this task")
         print(f"Knowledge: {payload['knowledge']['records']} record(s)")
         if latest and latest.get("criterionFreshness"):
             print(f"Criterion revisions: {latest['criterionFreshness']['status']} (semantic sufficiency not inferred)")

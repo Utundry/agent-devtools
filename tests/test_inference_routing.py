@@ -214,7 +214,11 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(self.call(lambda p:p), self.providers["a"])
         self.assertEqual(routing.execute(self.root, "embed", "b", self.providers["b"],
                                          lambda p:p, automatic=False), self.providers["b"])
-        self.assertEqual(query(Mock(side_effect=[routing.Starting("warmup"),"fallback"])), "fallback")
+        trace = []
+        fallback = Mock(side_effect=[routing.Starting("warmup"),"fallback"])
+        self.assertEqual(routing.execute(self.root,"embed","a",self.providers["a"],fallback,
+                                         data="task-query",trace=trace), "fallback")
+        self.assertEqual([(r["provider"],r["status"]) for r in trace],[("b","starting"),("a","ok")])
         rows = routing.describe(self.root)["routes"]
         self.assertEqual(rows[2]["route"], "embed-query")
         self.assertTrue(rows[2]["selected"])

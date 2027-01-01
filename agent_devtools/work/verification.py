@@ -588,6 +588,30 @@ def latest_verification(root: Path) -> dict[str, Any] | None:
     return assess_verification_record(root, records[-1]) if records else None
 
 
+def task_verification_status(root: Path, task_id: str) -> dict[str, Any]:
+    """Only show receipts journalled for this task. Never recover/delete workspace state here."""
+    from .journal import events_for_task
+    from ..core.workspace import WORKSPACE_FORMAT, pid_alive
+    ids = {(event.get("metadata") or {}).get("recordId") for event in events_for_task(root, task_id)
+           if event.get("kind") == "verification"}
+    records = [row for row in _load(root)["records"] if row["id"] in ids
+               and row.get("checkTaskId", task_id) == task_id]
+    running = False
+    path = default_work_root(root, create=False) / "active.json"
+    try:
+        if not path.is_symlink() and path.stat().st_size <= 65536:
+            active = json.loads(path.read_bytes())
+            if (isinstance(active, dict) and active.get("format") == WORKSPACE_FORMAT
+                    and active.get("status") == "running" and type(active.get("pid")) is int
+                    and active["pid"] > 0):
+                # An invisible PID can mean sandbox isolation or a stale marker.
+                running = True if pid_alive(active["pid"]) else None
+    except (OSError, ValueError, OverflowError, RecursionError):
+        pass
+    return dict(count=len(records), running=running,
+                latest=assess_verification_record(root, records[-1]) if records and running is False else None)
+
+
 def verification_status(root: Path) -> dict[str, Any]:
     log = _load(root)
     return {
@@ -689,6 +713,7 @@ def record_check_report(root: Path, report: dict[str, Any]) -> dict[str, Any] | 
         verification_kind="machine-check",
         details={
             "reportSha256": sha256_file(report_path),
+            "checkTaskId": (report.get("verificationBinding") or {}).get("taskId"),
             "checkCompletedAtUtc": report.get("completedAtUtc"),
             "suiteEvidence": [
                 {"suite": suite, "status": row.get("status"), "types": row.get("declaredEvidenceTypes", []),
@@ -718,7 +743,7 @@ def task_evidence_review(root: Path, task_id: str) -> dict:
            if event.get("kind") == "verification"}
     entries = []
     for record in _load(root)["records"]:
-        if record.get("id") not in ids:
+        if record.get("id") not in ids or record.get("checkTaskId", task_id) != task_id:
             continue
         base = dict(recordId=record["id"], kind=record.get("verificationKind", "unknown"),
                     label=record["label"], status=record["status"])

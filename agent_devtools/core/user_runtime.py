@@ -1,6 +1,8 @@
 """User-owned shared runtime installations. Never use a project path as the registry."""
 from __future__ import annotations
 
+import errno
+import hashlib
 import json
 import os
 import re
@@ -43,14 +45,43 @@ def _configured(home):
     return False
 
 
+def _cleanup_marker(home, root):
+    key = hashlib.sha256(os.fsencode(root.resolve())).hexdigest()
+    return home / ("local-removal-offer.v1-" + key)
+
+
+def _local_copy(root):
+    path = root / "devtools/agent/agent.py"
+    return path.is_file() and path.resolve() == path
+
+
 def offer(root, advice):
-    """Emit once per user home. Planning, approval and installation remain separate."""
+    """Offer installation once per home, local removal once per attached checkout."""
     if os.name != "posix":
         return None
     try:
         home = projects.home()
+        state = launcher._state(home)
+        key = str(root.resolve())
+        if key in state["roots"] and _local_copy(root):
+            identity = state["roots"][key] or state["current"]
+            if launcher._installed(home, identity) != Path(__file__).resolve().parents[2]:
+                return None
+            marker = _cleanup_marker(home, root)
+            from .workspace import default_work_root
+            if marker.exists() or (default_work_root(root) / marker.name).exists():
+                return None
+            try:
+                marker.touch(mode=0o600, exist_ok=False)
+            except OSError as exc:
+                if exc.errno not in (errno.EROFS, errno.EACCES, errno.EPERM):
+                    raise
+                (default_work_root(root) / marker.name).touch(mode=0o600, exist_ok=False)
+            return ("Shared ADT active. Check adt --version and local script dependencies. "
+                    "Ask the user whether to remove devtools/agent. This disables ./adt and standalone use. "
+                    "Keep it unless explicitly approved.")
         marker = home / "runtime-offer.v1"
-        if root.resolve() in (home, *home.parents) or marker.exists() or launcher._state(home)["current"]:
+        if root.resolve() in (home, *home.parents) or marker.exists() or state["current"]:
             return None
         if not any(r.get("kind") == "configuration" for r in advice.get("items", [])) and not _configured(home):
             return None
@@ -110,7 +141,7 @@ def plan(root, action, *, apply=False, pin=False):
         current = state["current"]
         roots = state["roots"]
         offer_cleanup = (action == "attach" and apply and str(root) not in roots
-                         and (root / "devtools/agent/agent.py").is_file())
+                         and _local_copy(root))
         if action == "install" and current != identity:
             state.update(previous=current, current=identity)
         elif action == "rollback":
@@ -127,6 +158,11 @@ def plan(root, action, *, apply=False, pin=False):
             roots.pop(str(root), None)
         if apply and action != "status":
             atomic_json_write(home / "runtime-v1.json", state)
+        if offer_cleanup:
+            try:
+                _cleanup_marker(home, root).touch(mode=0o600, exist_ok=False)
+            except OSError:
+                pass
         mode = ("pinned" if roots[str(root)] else "global") if str(root) in roots else (
             "development" if source == root else "standalone")
         return dict(action=action, offerLocalRemoval=offer_cleanup, applied=apply and action != "status", project=str(root), mode=mode,

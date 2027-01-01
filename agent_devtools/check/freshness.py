@@ -301,13 +301,15 @@ def validated_check_report(root: Path, state: dict[str, Any], *, allow_previous:
             raise TaskStateError("check engine/config is stale; run work complete")
         policy = load_policy(config.policy_path)
         selection = report["selection"]
-        plan = policy.plan(selection["profile"], selection["changedFiles"])
+        from .config_impact import scoped_plan
+        plan = policy.plan(selection["profile"], selection["changedFiles"],
+                           inherited_links=selection.get("inheritedRelatedProjects") is True)
         if selection.get("fallbackFull"):
             plan.fallback_full = True
         plan = apply_selection_safety_guards(plan, config)
         changed = git_changed_files(root)
         current_profile = "affected" if "affected" in policy.profiles else selection["profile"]
-        current_plan = apply_selection_safety_guards(policy.plan(current_profile,
+        current_plan = apply_selection_safety_guards(scoped_plan(root, policy, current_profile,
             {"__unknown_current_change__"} if changed is None else changed | set(state.get("changedFiles", []))), config)
         required = set(config.suite_order) if changed is None else {item["id"] for item in current_plan.selected}
         current_groups = {item["id"] for item in current_plan.selected_application_groups}

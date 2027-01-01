@@ -115,7 +115,7 @@ class QueryFailure(ValueError):
     """Fixed diagnostic codes only, never provider messages or query text."""
 
 
-def _query(provider, text, *, root, name):
+def _query(provider, text, *, root, name, trace=None):
     # A socket timeout alone cannot bound DNS or a slow stream.
     results = []
     deadline = time.monotonic() + 0.95
@@ -125,7 +125,7 @@ def _query(provider, text, *, root, name):
             def vector(target):
                 return _vectors(target, [text], timeout=max(0.01, min(0.8, deadline - time.monotonic())))
             results.extend(inference_routing.execute(root, "embed", name, provider, vector,
-                                                     data="task-query", deadline=deadline))
+                                                     data="task-query", deadline=deadline, trace=trace))
         except (OSError, ValueError) as exc:
             if isinstance(exc, TimeoutError) or isinstance(exc.__context__, TimeoutError):
                 reason = "query-timeout"
@@ -188,7 +188,12 @@ def entry_matches(root, records, query):
         if _authorized(root, name, "embed", "task-query", automatic=True) != provider:
             raise ValueError
         stage = "query-failed"
-        vector = _query(provider, query_prefix + query, root=root, name=name)
+        trace = []
+        try:
+            vector = _query(provider, query_prefix + query, root=root, name=name, trace=trace)
+        finally:
+            if trace:
+                facts["queryRoute"] = [step.copy() for step in trace]
         if not vector or any(len(v) != len(vector) for v in cached.values()):
             return {}, dict(facts, status="fallback", reason="dimension-mismatch" if vector else "empty-response")
         scores = {key: math.fsum(a*b for a, b in zip(vector, v)) for key, v in cached.items()}

@@ -107,7 +107,10 @@ def _selection(root: Path, args: argparse.Namespace) -> tuple[CheckConfig, Selec
         )
     try:
         policy = load_policy(config.policy_path)
-        return config, apply_selection_safety_guards(policy.plan(args.profile, changed), config), None
+        from .config_impact import default_comparison, scoped_plan
+        plan = (scoped_plan(root, policy, args.profile, changed) if default_comparison(args)
+                else policy.plan(args.profile, changed))
+        return config, apply_selection_safety_guards(plan, config), None
     except PolicyError as exc:
         return config, None, _fail_safe_payload(
             config,
