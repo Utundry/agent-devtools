@@ -37,6 +37,73 @@ class RoutineCompletionTests(unittest.TestCase):
         args.base="HEAD~1"
         self.assertIsNone(explain(self.root,plan,args))
 
+    def test_delegated_check_end_to_end(self):
+        import sys
+        import time
+        script = Path(__file__).resolve().parents[1] / "agent.py"
+        def invoke(*args):
+            return subprocess.run([sys.executable, str(script), *args], cwd=self.root, timeout=15,
+                                  capture_output=True, text=True, check=True)
+        start = invoke("delegate", "check", "--background", "--json")
+        job = json.loads(start.stdout)["job"]
+        for _ in range(50):
+            from agent_devtools import delegate
+            status = delegate._result(self.root,job)
+            if status["status"] == "pass":
+                break
+            time.sleep(.05)
+        self.assertEqual("pass", status["status"])
+        self.assertEqual(2, status["checks"])
+        self.assertTrue(Path(status["report"]).is_file())
+        self.assertNotIn("Background:",invoke("work","report","--json").stderr)
+        self.assertIn("Background: PASS",invoke("work","status").stderr)
+        self.assertNotIn("Background:",invoke("work","status").stderr)
+        self.assertEqual("pass",json.loads(invoke("delegate","status",job,"--json").stdout)["status"])
+        self.assertEqual("reused",complete_work(self.root)["verificationAction"])
+        self.assertEqual(1,self.calls("src"))
+
+    def test_delegation_freshness_and_failure(self):
+        from agent_devtools import delegate
+        args = argparse.Namespace(background=False, notify=None)
+        result = delegate._start(self.root,args)
+        self.assertEqual(result["status"],"pass")
+        self.assertEqual(delegate._start(self.root,args)["reused"],2)
+        (self.root/"src/item.txt").write_text("FAIL")
+        self.assertEqual(delegate._result(self.root,result["job"])["status"],"stale")
+        failed = delegate._start(self.root,args)
+        self.assertEqual(failed["status"],"fail")
+        self.assertEqual(failed["failed"],["src"])
+        self.new_task()
+        self.assertIsNone(delegate._result(self.root,failed["job"]))
+
+    def test_delegation_delivery_policy(self):
+        from agent_devtools import delegate
+        args = argparse.Namespace(background=True, notify="escalate")
+        for mode, text, expected in (("silent","FAIL",False), ("escalate","ok",False),
+                                     ("escalate","FAIL",True), ("summary","ok",True)):
+            (self.root/"src/item.txt").write_text(text)
+            args.notify = mode
+            with patch.object(delegate.subprocess, "Popen"):
+                job = delegate._start(self.root,args)["job"]
+            delegate.worker(self.root,job)
+            notice = delegate._result(self.root,consume=True,pending_only=True)
+            self.assertEqual(expected, bool(notice))
+            self.assertIsNone(delegate._result(self.root,consume=True,pending_only=True))
+
+    def test_delegation_reservation_and_crash(self):
+        from agent_devtools import delegate
+        args = argparse.Namespace(background=True, notify="escalate")
+        with patch.object(delegate.subprocess, "Popen"):
+            job = delegate._start(self.root,args)["job"]
+        with self.assertRaisesRegex(TaskStateError,"in progress"):
+            complete_work(self.root)
+        with self.assertRaisesRegex(TaskStateError,"in progress"):
+            delegate._start(self.root,args)
+        with patch.object(delegate.time,"time",return_value=1e12):
+            self.assertEqual(delegate._result(self.root,job)["status"],"interrupted")
+        delegate.worker(self.root,job)
+        self.assertEqual(0,self.calls("src"))
+
     def test_inherited_links_explicit_policy_and_freshness(self):
         from agent_devtools.check.cli import _selection
         from agent_devtools.check.freshness import validated_check_report

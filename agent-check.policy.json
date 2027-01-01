@@ -173,6 +173,7 @@
         "bootstrap/BOOTSTRAP_AGENT_DEVTOOLS.py",
         "agent_devtools/components.py",
         "agent_devtools/discovery.py",
+        "agent_devtools/delegate.py",
         "agent_devtools/changes.py",
         "agent_devtools/changes_cli.py",
         "agent_devtools/handoff.py",

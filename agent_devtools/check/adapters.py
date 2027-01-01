@@ -47,11 +47,27 @@ def _evaluate_exit_code(result: ProcessResult, _root: Path, _options: Mapping[st
     return SuiteEvaluation(accepted, {"exitCode": result.returncode}, diagnostics)
 
 
+def _unittest_diagnostics(result: ProcessResult) -> tuple[str, ...]:
+    # The tail can contain hundreds of passing tests named e.g. test_exception.
+    details = []
+    for line in _iter_lines(result):
+        if line.startswith(("FAIL: ", "ERROR: ")):
+            details.append(line[:500])
+        elif details and re.match(r"^[A-Za-z_][.\w]*(?:Error|Exception):", line):
+            details.append(line[:500])
+        if len(details) == 5:
+            break
+    if details:
+        return tuple(dict.fromkeys(details))
+    tail = "\n".join(line for line in result.output_tail.splitlines() if not line.endswith(" ... ok"))
+    return tuple(unique_diagnostics(tail))
+
+
 def _evaluate_unittest(result: ProcessResult, _root: Path, options: Mapping[str, Any]) -> SuiteEvaluation:
     tests = _scan_last_int(result, r"Ran\s+(\d+)\s+tests?")
     accepted = result.returncode == 0 and (tests is not None or not bool(options.get("requireCount", False)))
     payload: dict[str, Any] = {"exitCode": result.returncode, "tests": tests}
-    diagnostics = () if accepted else tuple(unique_diagnostics(result.output_tail))
+    diagnostics = () if accepted else _unittest_diagnostics(result)
     return SuiteEvaluation(accepted, payload, diagnostics)
 
 

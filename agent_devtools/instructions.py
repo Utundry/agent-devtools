@@ -116,7 +116,7 @@ _RULES = {
     ),
     "verification": (
         "Check profile evidence and reuse an existing valid PASS.",
-        "Development: use `check run --profile affected` for interim checks. Reuse current bound PASS even without Git. "
+        "Development: use `check run --profile affected` or `delegate check --background` for interim checks. Reuse current bound PASS even without Git. "
         "Raw commands and verify run cannot replace native reports. Read-only work with an unchanged snapshot "
         "(including dirty or Gitless trees) permits `work complete --no-change` without claiming test PASS. "
         "Check same-key diagnostics before enabling reuseWithinTask or reuseAcrossTasksSeconds for deterministic suites. "

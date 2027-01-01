@@ -70,7 +70,7 @@ def _metric_command(raw_argv: list[str]) -> str:
     if len(raw_argv) > 1 and not str(raw_argv[1]).startswith("-") and first in {
         "workflow", "profile", "onboarding", "changes", "check", "release", "context",
         "source", "verify", "cognition", "knowledge", "work", "task", "handoff",
-        "preserve", "checkpoint", "workspace-snapshot", "preset", "project", "config", "inference", "runtime",
+        "preserve", "checkpoint", "workspace-snapshot", "preset", "project", "config", "inference", "runtime", "delegate",
     }:
         return first + " " + str(raw_argv[1])
     return first
@@ -268,6 +268,8 @@ def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="agent", description="Portable agent work toolbox", epilog=shell_cli.ROUTINE_HELP)
     p.add_argument("--version", action="version", version=__version__)
     sub = p.add_subparsers(dest="command", required=True)
+    from . import delegate
+    delegate.configure(sub.add_parser("delegate", help="delegate native checks or preview an ADT release"))
     from .core import user_runtime
     user_runtime.configure(sub.add_parser("runtime", help="plan a shared user installation or attach this project"))
     launchers = sub.add_parser("launchers", help="plan or restore local adt and adt.cmd wrappers")
@@ -408,6 +410,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
 
 
 def dispatch(args: argparse.Namespace, raw_argv: list[str], cli_parser: argparse.ArgumentParser) -> int:
+    if args.command == "delegate":
+        from . import delegate
+        return delegate.main(discover_project_root(), args)
     if args.command == "runtime":
         from .core import user_runtime
         return user_runtime.main(discover_project_root(), args)
@@ -626,7 +631,18 @@ def dispatch(args: argparse.Namespace, raw_argv: list[str], cli_parser: argparse
     if args.command == "changes":
         return changes_cli.main(discover_project_root(), args)
     if args.command == "check":
-        return check_cli.main(discover_project_root(), args)
+        root = discover_project_root()
+        if args.check_command in ("run", "start", "certify", "replay"):
+            from .delegate import busy
+            from .work.state import TaskStateError
+            try:
+                if busy(root):
+                    print("delegated check in progress; use delegate status", file=sys.stderr)
+                    return 2
+            except TaskStateError as exc:
+                print(str(exc), file=sys.stderr)
+                return 2
+        return check_cli.main(root, args)
     if args.command == "release":
         return release_cli.main(discover_project_root(), args)
     if args.command == "context":
@@ -769,6 +785,15 @@ def main(argv: list[str] | None = None) -> int:
                     maiden.pulse(root, completed=getattr(counted.parsed, "work_command", None) == "complete")
                 except Exception:
                     pass  # Optional maintenance must not break ordinary commands.
+            parsed = counted.parsed
+            if (parsed and parsed.command in ("begin", "context", "cue", "work", "verify", "cognition")
+                    and not getattr(parsed, "json_output", False)
+                    and getattr(parsed, "work_command", None) != "report"):
+                try:
+                    from .delegate import notify
+                    notify(root)
+                except Exception:
+                    pass  # Delivery cannot change the foreground command's result.
             _record_cli_metric(
                 root,
                 command=_metric_command(raw_argv) if counted.parsed else "unparsed",
