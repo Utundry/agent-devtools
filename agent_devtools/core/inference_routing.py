@@ -132,34 +132,37 @@ def _route_key(routes, op, data):
     return op
 
 
+def invoke(target, candidate, call, trace):
+    if trace is None:
+        return call(candidate)
+    backend = candidate.get("localRuntime", {}).get("backend", "cpu") if "localRuntime" in candidate else candidate["zone"]
+    attempt = dict(provider=target, backend=backend, status="attempted")
+    if "ssh" in candidate:
+        attempt.update(transport="ssh", zone="lan")
+    trace.append(attempt)
+    try:
+        result = call(candidate)
+    except (ValueError, OSError) as exc:
+        if isinstance(exc, Starting):
+            attempt["status"] = "starting"
+        elif errno.EROFS in (getattr(exc, "errno", None), getattr(exc.__context__, "errno", None)):
+            attempt["status"] = "read-only"
+        elif isinstance(exc, PermissionError) or isinstance(exc.__context__, PermissionError):
+            attempt["status"] = "permission-denied"
+        else:
+            attempt["status"] = "failed"
+        raise
+    attempt["status"] = "ok"
+    return result
+
+
 def execute(root, op, name, primary, call, *, data="knowledge", automatic=True, deadline=None, trace=None):
     """Call only for normal MAIDEN jobs, cache refreshes and task queries."""
-    def invoke(target, candidate):
-        if trace is None:
-            return call(candidate)
-        backend = candidate.get("localRuntime", {}).get("backend", "cpu") if "localRuntime" in candidate else candidate["zone"]
-        attempt = dict(provider=target, backend=backend, status="attempted")
-        trace.append(attempt)
-        try:
-            result = call(candidate)
-        except (ValueError, OSError) as exc:
-            if isinstance(exc, Starting):
-                attempt["status"] = "starting"
-            elif errno.EROFS in (getattr(exc, "errno", None), getattr(exc.__context__, "errno", None)):
-                attempt["status"] = "read-only"
-            elif isinstance(exc, PermissionError) or isinstance(exc.__context__, PermissionError):
-                attempt["status"] = "permission-denied"
-            else:
-                attempt["status"] = "failed"
-            raise
-        attempt["status"] = "ok"
-        return result
-
     routes, limit, delay = settings(root)
     route_key = _route_key(routes, op, data) if automatic else op
     names = routes.get(route_key, [])
     if name not in names or (route_key == op and names[0] != name):
-        return invoke(name, primary)
+        return invoke(name, primary, call, trace)
     failure = None
     for index, target in enumerate(names):
         candidate = primary
@@ -176,6 +179,9 @@ def execute(root, op, name, primary, call, *, data="knowledge", automatic=True, 
                     candidate = _resolve(root, op, target, data, automatic)
                 except (ValueError, OSError):
                     continue
+                if ("ssh" in primary or primary["url"].startswith("https://")) and (
+                        candidate["zone"] == "lan" and candidate["url"].startswith("http://")):
+                    continue
                 if not _compatible(root, op, name, primary, candidate):
                     continue
         key = _identity(op, target, candidate)
@@ -184,7 +190,7 @@ def execute(root, op, name, primary, call, *, data="knowledge", automatic=True, 
         if deadline is not None and time.monotonic() >= deadline:
             break
         try:
-            result = invoke(target, candidate)
+            result = invoke(target, candidate, call, trace)
         except Starting as exc:
             failure = exc
             continue

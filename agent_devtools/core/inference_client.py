@@ -141,7 +141,8 @@ def _post(provider, model, path, body, *, timeout=15, background=False):
 def _request(provider, model, path, body, *, timeout):
     zone = provider["zone"]
     url = urlsplit(provider["url"])
-    if zone not in ("local", "lan") or url.scheme not in ("http", "https"):
+    ssh = url.scheme == "ssh" and "ssh" in provider
+    if zone not in ("local", "lan") or (not ssh and url.scheme not in ("http", "https")):
         raise ValueError("only local or LAN probes are supported")
     pin = http_pin(provider) if zone == "lan" and url.scheme == "http" else None
     headers = {"Content-Type": "application/json", "Connection": "close"}
@@ -149,7 +150,10 @@ def _request(provider, model, path, body, *, timeout):
     if token:
         headers["Authorization"] = "Bearer " + token
     transport = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
-    if "localRuntime" in provider:
+    if ssh:
+        from .inference_ssh import Tunnel
+        conn = Tunnel(provider, timeout)
+    elif "localRuntime" in provider:
         from .local_embeddings import LocalConnection
         conn = LocalConnection(provider, timeout)
     else:
@@ -157,7 +161,7 @@ def _request(provider, model, path, body, *, timeout):
     try:
         conn.connect()
         conn.auto_open = False
-        if "localRuntime" not in provider:
+        if not ssh and "localRuntime" not in provider:
             address = conn.sock.getpeername()[0]
             if not _peer_ok(zone, address) or (pin and ipaddress.ip_address(pin) != ipaddress.ip_address(address)):
                 raise ValueError("server address outside provider zone")
@@ -176,11 +180,16 @@ def _request(provider, model, path, body, *, timeout):
     except PermissionError:
         raise ValueError("probe connection denied") from None
     except OSError:
+        if ssh:
+            raise ValueError("SSH channel failed") from None
         raise Unavailable("probe connection, TLS or HTTP failure") from None
     except (http.client.HTTPException, UnicodeError):
         raise ValueError("probe connection, TLS or HTTP failure") from None
     finally:
-        conn.close()
+        if ssh:
+            conn.finish()
+        else:
+            conn.close()
     return raw
 
 

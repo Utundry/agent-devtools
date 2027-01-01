@@ -20,6 +20,15 @@ ZONES = ("local", "lan", "cloud")
 
 def configure(parser):
     sub = parser.add_subparsers(dest="inference_command", required=True)
+    index = sub.add_parser("index", help="inspect, build, activate or roll back independent indexes")
+    index.add_argument("action", choices=("status","build","evaluate","activate","rollback"))
+    index.add_argument("profile", nargs="?")
+    index.add_argument("--cases", help="local JSON file of labelled comparison questions")
+    index.add_argument("--apply", action="store_true")
+    index.add_argument("--background", action="store_true")
+    index.add_argument("--maintenance", action="store_true", help=argparse.SUPPRESS)
+    index.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    index.add_argument("--json", action="store_true", dest="json_output")
     routes = sub.add_parser("routes", aliases=["health", "status"], help="offline automatic routes and cooldowns")
     routes.add_argument("--json", action="store_true", dest="json_output")
     doctor = sub.add_parser("doctor", help="check HTTPS trust without HTTP requests or model calls")
@@ -68,8 +77,9 @@ def _unique(pairs):
     return result
 
 
-def _provider(provider):
-    _check(isinstance(provider, dict) and set(provider) <= {"zone", "url", "models", "apiKeyEnv", "apiKeyFile", "httpSyntheticIP", "thinking", "autoTrustLan", "reasoning_effort", "embeddingSpace", "localRuntime"},
+def _provider(provider, *, ssh=False):
+    extra = {"ssh"} if ssh else set()
+    _check(isinstance(provider, dict) and set(provider) - extra <= {"zone", "url", "models", "apiKeyEnv", "apiKeyFile", "httpSyntheticIP", "thinking", "autoTrustLan", "reasoning_effort", "embeddingSpace", "localRuntime"},
            "invalid provider fields, use apiKeyEnv or apiKeyFile for credentials")
     zone = provider.get("zone")
     _check(zone in ZONES, "invalid provider zone")
@@ -82,7 +92,7 @@ def _provider(provider):
         port = parts.port
     except ValueError:
         raise ValueError("invalid provider URL") from None
-    _check(host and port != 0 and parts.scheme in ("https", "http"), "invalid provider URL")
+    _check(host and port != 0 and parts.scheme in (("ssh",) if ssh else ("https", "http")), "invalid provider URL")
     _check(provider.get("thinking", "default") in ("default", "qwen-no-think"), "invalid thinking mode")
     if "reasoning_effort" in provider:
         _check(provider["reasoning_effort"] in ("none", "low", "medium", "high")
@@ -91,7 +101,10 @@ def _provider(provider):
         _check(isinstance(provider["embeddingSpace"], str) and projects.ID.fullmatch(provider["embeddingSpace"]),
                "invalid embeddingSpace")
     _check(type(provider.get("autoTrustLan", False)) is bool, "autoTrustLan must be boolean")
-    if "httpSyntheticIP" in provider or provider.get("autoTrustLan"):
+    if ssh:
+        from .core.inference_ssh import validate
+        validate(provider)
+    elif "httpSyntheticIP" in provider or provider.get("autoTrustLan"):
         from .core.inference_client import http_pin
         http_pin(provider)
     elif zone == "local":
@@ -118,7 +131,7 @@ def _provider(provider):
         validate(provider)
 
 
-def _load(path):
+def _load(path, *, ssh=False):
     if not path.exists():
         return {}, []
     try:
@@ -134,7 +147,7 @@ def _load(path):
     _check(isinstance(providers, dict) and isinstance(grants, list), "expected provider map and grants list")
     for name, provider in providers.items():
         _check(projects.ID.fullmatch(name), "invalid provider ID")
-        _provider(provider)
+        _provider(provider, ssh=ssh)
     for grant in grants:
         _check(isinstance(grant, dict) and set(grant) - {"automatic"} == {"root", "provider", "operation", "data"}
                and type(grant.get("automatic", False)) is bool
@@ -256,6 +269,18 @@ def _routes(root, operation, data, *, automatic=False):
                    "local runtime extension requires new managed provider IDs")
             providers.update(extra)
             grants.extend(permissions)
+    transport = path.parent / "extensions/inference-ssh.v1.json"
+    if transport.exists() or transport.is_symlink():
+        try:
+            _check(transport.resolve() == transport and transport.is_file(), "invalid SSH registry")
+            extra, permissions = _load(transport, ssh=True)
+        except (OSError, ValueError):
+            # A malformed optional extension cannot disable standalone providers.
+            extra, permissions = {}, []
+        _check(not providers.keys() & extra.keys() and not maiden_routes.keys() & extra.keys(),
+               "SSH requires dedicated provider IDs")
+        providers.update(extra)
+        grants.extend(permissions)
     for name, route in maiden_routes.items():
         if route.get("useRegistry"):
             registered = providers.get(name, {})
@@ -332,6 +357,9 @@ def probe(root, name, operation):
 
 
 def main(root, args):
+    if args.inference_command == "index":
+        from .core.embedding_indexes import command
+        return command(root, args)
     checking = args.inference_command == "probe"
     try:
         if args.inference_command in ("routes", "health", "status"):

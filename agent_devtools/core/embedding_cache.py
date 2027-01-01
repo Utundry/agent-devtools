@@ -115,7 +115,7 @@ class QueryFailure(ValueError):
     """Fixed diagnostic codes only, never provider messages or query text."""
 
 
-def _query(provider, text, *, root, name, trace=None):
+def _query(provider, text, *, root, name, trace=None, direct=False):
     # A socket timeout alone cannot bound DNS or a slow stream.
     results = []
     deadline = time.monotonic() + 0.95
@@ -124,6 +124,11 @@ def _query(provider, text, *, root, name, trace=None):
         try:
             def vector(target):
                 return _vectors(target, [text], timeout=max(0.01, min(0.8, deadline - time.monotonic())))
+            if direct:
+                if provider["zone"] != "local":
+                    raise ValueError("expected local provider")
+                results.extend(inference_routing.invoke(name, provider, vector, trace))
+                return
             results.extend(inference_routing.execute(root, "embed", name, provider, vector,
                                                      data="task-query", deadline=deadline, trace=trace))
         except (OSError, ValueError) as exc:
@@ -135,6 +140,8 @@ def _query(provider, text, *, root, name, trace=None):
                 reason = "provider-cooldown"
             elif str(exc).startswith("TLS certificate verification failed"):
                 reason = "tls-certificate-failed"
+            elif isinstance(exc, inference_routing.Unavailable):
+                reason = "provider-unavailable"
             elif str(exc).startswith("probe returned HTTP "):
                 reason = "provider-http"
             elif isinstance(exc, OSError) or str(exc).startswith("probe connection"):
@@ -171,6 +178,10 @@ def entry_matches(root, records, query):
         threshold = settings["minScore"]
         if type(threshold) not in (int, float) or not 0 <= threshold <= 1:
             raise ValueError
+        from . import embedding_indexes
+        choice = embedding_indexes.selected(root)
+        if choice:
+            return embedding_indexes.matches(root, records, query, settings, choice)
         stage = "knowledge-authorization"
         provider = _authorized(root, name, "embed", "knowledge")
         stage = "cache-unavailable"

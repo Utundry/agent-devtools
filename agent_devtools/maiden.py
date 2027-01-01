@@ -184,6 +184,12 @@ def pulse(root, *, completed=False):
             db.execute("DELETE FROM maintenance WHERE root=?", (root,))
         # A new pulse cancels a stop still draining its last request.
         db.execute("UPDATE control SET epoch=0 WHERE paused=0 AND epoch!=0")
+        if completed and db.execute("SELECT 1 FROM control WHERE paused=0 AND epoch=0").fetchone():
+            from .core import embedding_indexes
+            try:
+                embedding_indexes.schedule(Path(root))
+            except Exception:
+                pass  # An optional index cannot block ordinary pair maintenance.
         with lease() as free:
             if not free:
                 return
@@ -212,8 +218,19 @@ def semantic_pairs(root, active, diagnostics=None):
         if len(active) > 256:
             facts["semantic"] = "record-limit"
             return
-        embed = inference._authorized(root, config["provider"], "embed", "knowledge", automatic=True)
-        vectors = lookup(root, embed, config.get("prefix", "none"), active.values())
+        from .core import embedding_indexes
+        choice = embedding_indexes.selected(root)
+        if choice:
+            _, selected = choice
+            if not selected:
+                return
+            resolved = embedding_indexes.resolve(root, selected[0], automatic=True)
+            if selected[1] != resolved[2].name:
+                return
+            vectors = embedding_indexes.lookup(root, resolved, active.values())
+        else:
+            embed = inference._authorized(root, config["provider"], "embed", "knowledge", automatic=True)
+            vectors = lookup(root, embed, config.get("prefix", "none"), active.values())
         facts.update(cached=len(vectors), semantic="empty-cache" if not vectors else
                      "partial-cache" if len(vectors)<len(active) else "ready")
     except (ValueError, KeyError, TypeError, OSError, sqlite3.Error):
