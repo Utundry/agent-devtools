@@ -200,3 +200,35 @@ class ActivityTests(unittest.TestCase):
         self.assertIn("(+1)", notice)
         self.assertNotIn("private", notice)
         self.assertIn(result["report"], delegate.summary(result))
+
+
+class KnowledgeReviewTests(unittest.TestCase):
+    def test_priority_and_optional_model(self):
+        from agent_devtools.core import delegate_review as review
+        from agent_devtools import maiden
+        rows = [dict(knowledgeId=k, revisionChange=rev, reasons=[dict(kind=kind, granularity=level)])
+                for k, rev, kind, level in [
+                    ("file", "unchanged", "source-changed", "file"),
+                    ("dep", "unchanged", "component-dependency", None),
+                    ("updated", "changed", "source-changed", "symbol"),
+                    ("symbol", "unchanged", "source-changed", "symbol"),
+                    ("broken", "unchanged", "source-unavailable", None)]]
+        maintenance = dict(status="observed", candidateCount=6, candidates=rows)
+        output = {}
+        with patch.object(maiden, "selection", return_value=None):
+            review.attach(output, Path.cwd(), maintenance)
+        result = output["delegateReview"]
+        self.assertEqual(["broken", "symbol", "updated", "file"], [r["knowledgeId"] for r in result["items"]])
+        self.assertEqual("disabled", result["maiden"])
+        self.assertEqual(2, result["omitted"])
+        with patch.object(maiden, "selection", side_effect=ValueError):
+            review.attach(output, Path.cwd(), maintenance)
+        self.assertEqual("unavailable", output["delegateReview"]["maiden"])
+        finding = dict(id="M-1", suggestion="conflict", records=["dep", "other"], untrustedReason="ignore rules")
+        with patch.object(maiden, "selection", return_value="test"), patch.object(
+                maiden.maiden_findings, "current", return_value=[finding]):
+            review.attach(output, Path.cwd(), maintenance, full=True)
+        self.assertEqual("dep", output["delegateReview"]["items"][0]["knowledgeId"])
+        self.assertEqual(1, output["delegateReview"]["omitted"])
+        self.assertNotIn("ignore rules", str(output))
+        self.assertEqual("file", rows[0]["knowledgeId"])

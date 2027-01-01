@@ -140,6 +140,15 @@ subprocess.run(argv, check=True)
 
 `adt delegate release X.Y.Z` выводит план для ветки main репозитория Utundry/agent-devtools. Проверьте источник, версию и разрешение пользователя. После отдельного согласия на публикацию добавьте `--publish --approved-head SHA` с полным хешем согласованного коммита. Публикуются зафиксированные изменения. Команда выполняется синхронно через `scripts/update_release.py` и сверяет удалённые ветку и тег с результатом сборщика и файлом VERSION. При `unconfirmed` сначала изучите `builder.log`, результат и удалённые ссылки. Автоматического повтора и глобальной установки нет.
 
+### Проверка затронутых знаний
+<!-- knowledge: {"id":"D-DELEGATE-REVIEW","kind":"decision","subject":"delegate review MAIDEN task priority affected knowledge symbol conflict","status":"active","anchors":["agent_devtools/core/delegate_review.py#symbol:attach","agent_devtools/core/delegate_review.py#symbol:prioritize","agent_devtools/maiden.py#symbol:step","tests/test_maiden.py"]} -->
+
+После изменения кода выполните `adt delegate review`. Сводка показывает до четырёх записей и до трёх актуальных рекомендаций MAIDEN. `--json` раскрывает кандидатов в пределах исходного лимита наблюдения. Поле `omitted` показывает, сколько записей не попало в выдачу. Команда возвращает код 1 при отсутствии наблюдений и код 0 при выполненном сравнении, включая пустую выборку. Это диагностика, решение об актуальности принимает основной агент.
+
+Сначала проверьте возможные противоречия через `maiden read ID` и полные тексты записей. Далее идут недоступные ссылки, изменения символов или разделов, файлов и связанных компонентов. При равном основании первыми идут записи без изменений. Изменение файла само по себе не доказывает изменения функции. При завершении задачи `work complete` возвращает краткий список в `delegateReview` и сохраняет исходные основания в `knowledgeMaintenance`.
+
+Включённый MAIDEN отдаёт приоритет уже отобранным парам по локальным привязкам текущей задачи. Для этого обработчик не запускает Git, поэтому изменения, видимые только через Git, могут учитываться лишь в итоговой сводке. Состав пар, выдержки и разрешения остаются прежними. Обработчик сравнивает знания между собой. Содержимое исходных файлов и журналов в запрос не добавляется. Команда не ждёт модели и работает без неё. Следующий вызов может показать новые результаты.
+
 ### Сравнение моделей на синтетических ошибках
 <!-- knowledge: {"id":"D-DELEGATE-BENCHMARK","kind":"decision","subject":"delegate benchmark synthetic generation permissions JSON Schema exact evidence scoring","status":"active","anchors":["agent_devtools/core/delegate_benchmark.py#symbol:benchmark","agent_devtools/core/delegate_triage.py#symbol:classify","tests/test_delegate.py"]} -->
 

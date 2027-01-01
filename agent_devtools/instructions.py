@@ -16,7 +16,7 @@ AGENT_JUDGMENT = (
 
 _REVIEW = (
     "Before checkpoint or completion, compare the request and implementation (architecture, invariants, "
-    "requirements, failure modes) with durable knowledge. Review affected records now. Source changes alone "
+    "requirements, failure modes) with durable knowledge. Use delegate review to prioritize affected records and MAIDEN findings. Source changes alone "
     "do not prove staleness. Update or supersede canonical facts. Capture new rules once in marked Markdown "
     "or subject-bearing cognition. Chat and release notes alone are insufficient.\n"
     "work complete runs the semantic checkpoint for durable classification. For uncovered REQUIRED facts, "

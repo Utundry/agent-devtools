@@ -1639,8 +1639,11 @@ def configure_work_parser(parser: argparse.ArgumentParser) -> None:
     configure_output(report, "task_report")
 
 
-def _maintenance_text(maintenance: dict) -> str:
+def _maintenance_text(maintenance: dict, review=None) -> str:
     rows = maintenance.get('candidates', [])
+    if review:
+        by_id = {r["knowledgeId"]: r for r in rows}
+        rows = [by_id[r["knowledgeId"]] for r in review["items"]]
     grouped = {}
     for row in rows[:4]:
         reason = ", ".join(r["kind"] + ("[file fallback]" if r.get("granularity") == "file"
@@ -1792,7 +1795,7 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
                 if ux.get("risks"):
                     expectations.append("UX risks: " + str(ux["risks"]))
                 if _maintenance_visible(maintenance):
-                    expectations.append(_maintenance_text(maintenance))
+                    expectations.append(_maintenance_text(maintenance) + " See delegate review.")
                 context = ("\n" + "\n".join(expectations) + "\n") if expectations else "\n"
                 missing = []
                 if not knowledge_review:
@@ -1886,9 +1889,8 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             payload["knowledgeReviewObservation"] = guidance["knowledgeReviewObservation"]
             if "knowledgeMaintenance" in guidance:
                 payload["knowledgeMaintenance"] = guidance.pop("knowledgeMaintenance")
-                from ..core import maiden_findings
-                affected = {row["knowledgeId"] for row in payload["knowledgeMaintenance"].get("candidates", [])}
-                maiden_findings.attach(payload, root, affected)
+                from ..core import delegate_review
+                delegate_review.attach(payload, root, payload["knowledgeMaintenance"])
                 args.maiden_count = len(payload.get("maidenFindings", []))
             if guidance.get("bestPractices"):
                 payload["configurationReview"] = guidance["bestPractices"]
@@ -2025,7 +2027,7 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
             if row["expandRef"] == "instruction:knowledge":
                 print(render_instruction(row))
         if maintenance and _maintenance_visible(maintenance):
-            print("  " + _maintenance_text(maintenance))
+            print("  " + _maintenance_text(maintenance, payload.get("delegateReview")))
         if not brief:
             print(f"  knowledge: {'PASS' if payload['knowledgeValidation']['ok'] else 'RECONCILE'}")
         guidance = payload.get("guidance")

@@ -356,6 +356,34 @@ class MaidenTests(unittest.TestCase):
                         self.assertIn("running", out.getvalue())
         self.assertFalse(m.worker_active())
 
+    def test_delegated_review_prioritizes_existing_pairs_only(self):
+        self.enable()
+        self.rules.write_text(self.rules.read_text() +
+            '# Rule 2\n<!-- knowledge: {"id":"D-2","subject":"rule","kind":"decision","status":"active",'
+            '"anchors":["example.py#symbol:demo"]} -->\n\nSynthetic trial apples must always remain frozen.\n')
+        source = self.root / "example.py"
+        source.write_text("def demo(): return 1\n")
+        with m.database() as db, m.lease():
+            self.cli("begin", "--goal", "Edit demo", "--json")
+            source.write_text("def demo(): return 'SOURCE_ONLY_MARKER'\n")
+            jobs = list(m.candidates(self.root, m.provider(self.root)))
+            self.assertEqual(3, len(jobs))
+            self.assertNotIn("D-2", jobs[0][1:3])
+            with patch.object(m, "review", return_value=("conflict", "untrusted model text")) as model:
+                m.step(db, self.root, time.time(), 0)
+                model.assert_called_once()
+                self.assertNotIn("SOURCE_ONLY_MARKER", str(model.call_args))
+                self.assertIn(model.call_args.args[1], [job[3] for job in jobs])
+            pair = db.execute("SELECT a,b FROM results").fetchone()
+            self.assertIn("D-2", pair)
+            result = json.loads(self.cli("delegate", "review", "--json"))
+            self.assertEqual("compare-rules", result["delegateReview"]["items"][0]["action"])
+            self.assertNotIn("untrusted model text", str(result))
+            self.rules.write_text(self.rules.read_text().replace("frozen", "chilled"))
+            result = json.loads(self.cli("delegate", "review", "--json"))
+            self.assertNotIn("maidenFindings", result)
+            self.assertEqual("compare-symbol", result["delegateReview"]["items"][0]["action"])
+
     def test_scoped_review_and_disposition(self):
         from agent_devtools.core import maiden_findings as mf
         self.enable()

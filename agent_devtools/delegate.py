@@ -28,6 +28,7 @@ def configure(parser):
     run.add_argument("scenario")
     status = commands.add_parser("status", help="inspect current task job and revalidate PASS")
     status.add_argument("job", nargs="?")
+    review = commands.add_parser("review", help="rank affected knowledge and current MAIDEN findings before completion")
     metrics = commands.add_parser("stats", help="local historical delegate counters, without task or diagnostic text")
     bench = commands.add_parser("benchmark", help="compare triage against 24 fixed synthetic diagnostics")
     bench.add_argument("--provider", required=True, help="provider authorized for synthetic generation")
@@ -36,7 +37,7 @@ def configure(parser):
     release.add_argument("version")
     release.add_argument("--publish", action="store_true")
     release.add_argument("--approved-head", help="exact source commit approved for publication")
-    for command in (check, run, status, metrics, bench, release):
+    for command in (check, run, status, review, metrics, bench, release):
         command.add_argument("--json", action="store_true", dest="json_output")
 
 
@@ -310,6 +311,14 @@ def notify(root):
 
 def main(root, args):
     try:
+        if args.action == "review":
+            from .core.delegate_review import preview, display
+            result = preview(root)
+            if args.json_output:
+                print(json.dumps(result, ensure_ascii=False))
+            else:
+                display(result)
+            return 0 if result["delegateReview"]["status"] == "observed" else 1
         if args.action == "stats":
             path = _directory(root) / "jobs.sqlite"
             if path.resolve() != path:

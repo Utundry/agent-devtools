@@ -269,7 +269,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=__version__)
     sub = p.add_subparsers(dest="command", required=True)
     from . import delegate
-    delegate.configure(sub.add_parser("delegate", help="delegate native checks or preview an ADT release"))
+    delegate.configure(sub.add_parser("delegate", help="delegate checks, review affected knowledge or preview an ADT release"))
     from .core import user_runtime
     user_runtime.configure(sub.add_parser("runtime", help="plan a shared user installation or attach this project"))
     launchers = sub.add_parser("launchers", help="plan or restore local adt and adt.cmd wrappers")

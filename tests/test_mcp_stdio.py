@@ -171,4 +171,6 @@ class McpTests(unittest.TestCase):
         self.assertEqual("reused", full["verificationAction"])
         self.assertEqual("x", (self.root / ".agent-work/count").read_text())
         self.assertIn("knowledgeMaintenance", full)
+        self.assertTrue(full["delegateReview"]["advisory"])
+        self.assertEqual(full["knowledgeMaintenance"]["status"], full["delegateReview"]["status"])
         self.assertNotIn("knowledgeMaintenance", full.get("guidance", {}))

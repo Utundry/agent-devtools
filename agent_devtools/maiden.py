@@ -320,6 +320,8 @@ def step(db, root, pulse_time, epoch):
         db.execute("DELETE FROM results WHERE root=? AND key=?", (path, key))
     todo = [j for j in jobs if j[0] not in done]
     if todo:
+        from .core.delegate_review import prioritize
+        prioritize(root, pulse_time, todo)
         key, a, b, excerpts = todo[0]
         name = selection(root)
         if (not name or provider(root) != route or not allowed(db, epoch)
