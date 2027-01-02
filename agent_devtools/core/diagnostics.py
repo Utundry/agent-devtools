@@ -4,7 +4,7 @@ import re
 
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 ERROR_HINT_RE = re.compile(
-    r"(?:\bFAIL\b|\bERROR\b|\bError\b|\berror\b|\bTS\d{3,5}\b|Parse error|Fatal error|Traceback|Exception|mismatch)",
+    r"(?:\bFAIL\b|\bERROR\b|\bError\b|\berror\b|\bTS\d{3,5}\b|Parse error|Fatal error|Traceback|Exception|[A-Za-z_][A-Za-z0-9_]*(?:Error|Exception):|mismatch)",
     re.IGNORECASE,
 )
 

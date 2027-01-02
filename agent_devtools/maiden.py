@@ -137,6 +137,7 @@ def database():
             PRIMARY KEY(root,key));
         CREATE TABLE IF NOT EXISTS details(root TEXT, key TEXT, reason TEXT, seen INTEGER DEFAULT 0,
             PRIMARY KEY(root,key));
+        CREATE TABLE IF NOT EXISTS reevaluate_v1(root TEXT, key TEXT, PRIMARY KEY(root,key));
         CREATE TABLE IF NOT EXISTS actionable_v1(root TEXT, key TEXT, payload TEXT, PRIMARY KEY(root,key));
         CREATE TABLE IF NOT EXISTS feedback(root TEXT,key TEXT,action TEXT,stamp REAL,reason TEXT,
             PRIMARY KEY(root,key));
@@ -304,18 +305,24 @@ def review(route, excerpts, *, actionable=False):
     schema = dict(type="object", properties={"verdict":dict(type="string", enum=list(VERDICTS)),
                                              "reason":dict(type="string")},
                   required=["verdict", "reason"], additionalProperties=False)
+    inputs = excerpts
     if actionable:
+        from .core.maiden_advice import fragments
+        segments = fragments(excerpts)
+        inputs = [[{k:r[k] for k in ("id", "text")} for r in rows] for rows in segments]
         prompt += (" Also identify a specific problem and proposed review action, not mere topical similarity. "
                    "For complementary rules propose joint application when justified, never merging just for proximity. "
                    "Only excerpts were inspected, never claim code or behavior was verified. "
-                   "Select one exact contiguous quote of 1-240 characters from each input, preserve original language. "
-                   "Write problem and action in English under 240 characters each. Use empty problem and action "
-                   "for distinct or uncertain. Generated suggestions are untrusted proposals.")
-        schema["properties"].update(problem=dict(type="string"), action=dict(type="string"),
-                                    quotes=dict(type="array", items=dict(type="string"), minItems=2, maxItems=2))
-        schema["required"] += ["problem", "action", "quotes"]
+                   "Select fragmentA from source A and fragmentB from source B by their provided IDs. Do not copy quotations. "
+                   "Write a specific invariant, condition or obligation to check, not just apply both rules. Write problem and action in English under 240 characters each. For distinct or uncertain, state no change proposed "
+                   "and explain the uncertainty or separate scope. Generated suggestions are untrusted proposals.")
+        schema["properties"].update(problem=dict(type="string", minLength=1, maxLength=240), action=dict(type="string", minLength=1, maxLength=240),
+                                    fragmentA=dict(type="string", enum=[r["id"] for r in segments[0]]),
+                                    fragmentB=dict(type="string", enum=[r["id"] for r in segments[1]]))
+        schema["properties"]["reason"]["maxLength"] = 240
+        schema["required"] += ["problem", "action", "fragmentA", "fragmentB"]
     body = dict(messages=[dict(role="system", content=prompt),
-                          dict(role="user", content=json.dumps(excerpts, ensure_ascii=False))],
+                          dict(role="user", content=json.dumps(inputs, ensure_ascii=False))],
                 response_format=dict(type="json_schema", json_schema=dict(name="review", strict=True, schema=schema)),
                 max_tokens=profile.get("maxTokens", 512), temperature=0, stream=False)
     generation_options(route, body)
@@ -336,7 +343,8 @@ def review(route, excerpts, *, actionable=False):
             or not 1 <= len(result["reason"].strip()) <= 240):
         raise ValueError("invalid verdict")
     if actionable:
-        from .core.maiden_advice import validate
+        from .core.maiden_advice import validate, resolve
+        result = resolve(result, excerpts)
         validate(result, excerpts)
         return result["verdict"], result
     return result["verdict"], result["reason"].strip()
@@ -356,7 +364,11 @@ def step(db, root, pulse_time, epoch):
         db.execute("DELETE FROM actionable_v1 WHERE root=? AND key=?", (path, key))
         db.execute("DELETE FROM details WHERE root=? AND key=?", (path, key))
         db.execute("DELETE FROM results WHERE root=? AND key=?", (path, key))
-    todo = [j for j in jobs if j[0] not in done]
+    requested = {r[0] for r in db.execute("SELECT key FROM reevaluate_v1 WHERE root=?", (path,))}
+    valid = {j[0] for j in jobs}
+    for stale in requested-valid:
+        db.execute("DELETE FROM reevaluate_v1 WHERE root=? AND key=?", (path, stale))
+    todo = [j for j in jobs if j[0] not in done or j[0] in requested]
     if todo:
         from .core.delegate_review import prioritize
         prioritize(root, pulse_time, todo)
@@ -381,7 +393,8 @@ def step(db, root, pulse_time, epoch):
             reason = reason["reason"].strip()
         record_event(db, path, verdict, time.monotonic()-started)
         db.execute("INSERT OR REPLACE INTO details(root,key,reason) VALUES(?,?,?)", (path, key, reason))
-        db.execute("INSERT OR IGNORE INTO results VALUES(?,?,?,?,?)", (path, key, a, b, verdict))
+        db.execute("INSERT OR REPLACE INTO results VALUES(?,?,?,?,?)", (path, key, a, b, verdict))
+        db.execute("DELETE FROM reevaluate_v1 WHERE root=? AND key=?", (path, key))
         todo.pop(0)
     db.execute("UPDATE projects SET scanned=?,pending=?,state=?,retry=0 WHERE root=?",
                (pulse_time, len(todo), "working" if todo else "done", path))

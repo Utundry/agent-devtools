@@ -810,7 +810,7 @@ def main(argv: list[str] | None = None) -> int:
                     and getattr(parsed, "work_command", None) != "report"):
                 try:
                     from .delegate import notify
-                    notify(root)
+                    notify(root, completed=exit_code == 0 and getattr(parsed, "work_command", None) == "complete")
                 except Exception:
                     pass  # Delivery cannot change the foreground command's result.
             _record_cli_metric(

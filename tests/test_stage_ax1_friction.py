@@ -260,7 +260,7 @@ class FrictionIntegrationTests(unittest.TestCase):
         self.assertIn("--knowledge-review", block)
         self.assertIn("checkpoint only when semantic closeout needs review", cognition)
         self.assertTrue(capabilities(self.root)["commands"]["cognition"]["batchPromoteRequired"])
-        self.assertEqual(["begin", "work", "checkpoint", "complete"],
+        self.assertEqual(["begin", "work", "complete"],
                          workflow_contract(self.root)["routineRoute"]["canonicalRoutine"])
 
 

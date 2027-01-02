@@ -223,10 +223,12 @@ def complete_work(
     verification_output_limit: int = 1600,
     cue_review: dict | None = None,
 ) -> dict[str, Any]:
-    from ..delegate import busy
-    if busy(root):
-        raise TaskStateError("delegated check in progress; inspect delegate status before completion")
+    from ..delegate import busy, wait_for_check
     state = _require_ready_task(root)
+    if busy(root):
+        if not run_verification or no_change:
+            raise TaskStateError("delegated check in progress; task remains open")
+        wait_for_check(root, state["taskId"])
     knowledge = validate_knowledge(root)
     _check_knowledge(knowledge)
 

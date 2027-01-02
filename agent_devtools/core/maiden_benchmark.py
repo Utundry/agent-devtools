@@ -69,7 +69,7 @@ def run(route, *, before_request=None, actionable=False):
                 actual, _ = (review(route, [first, second], actionable=True) if actionable
                              else review(route, [first, second]))
         except ValueError as exc:
-            reason = {"invalid verdict": "schema", "invalid verdict JSON": "json",
+            reason = "schema" if str(exc).startswith("invalid verdict: ") else {"invalid verdict": "schema", "invalid verdict JSON": "json",
                       "incomplete response": "incomplete",
                       "invalid probe response or unexpected model": "response-or-model"}.get(str(exc))
             if not reason:

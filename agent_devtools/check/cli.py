@@ -217,34 +217,10 @@ def command_run(root: Path, args: argparse.Namespace) -> int:
         from . import config_impact
         if info := config_impact.explain(root, plan, args):
             config_impact.render(info)
-        groups = {}
-        for suite in selected:
-            item = (report.get("checks") or {}).get(suite) or {}
-            cache = ((item.get("cache") or {}).get("status"))
-            suffix = " · reuse=task PASS" if item.get("taskReuse") else f" · cache={cache}" if cache else ""
-            if item.get("nestedReuse"):
-                suffix = " · nested PASS in " + item["nestedReuse"]["parent"]
-            if item.get("nestedFallback"):
-                suffix += " · nested fallback: " + item["nestedFallback"]["reason"]
-            if item.get("crossTaskReuse"):
-                suffix = " · reuse=previous task PASS"
-            if item.get("taskReuseDiagnostic", {}).get("reason") == "cross-task-policy-disabled-same-key":
-                suffix += " · repeated key: review reuseAcrossTasksSeconds for deterministic suites only"
-            decision = item.get("taskReuseDiagnostic", {})
-            reason = decision.get("reason")
-            if reason and not reason.startswith("reused") and reason != "no-current-bound-prior-pass":
-                suffix += " · " + reason
-                if decision.get("changed"):
-                    suffix += " (" + ", ".join(decision["changed"]) + ")"
-                elif reason == "key-changed":
-                    suffix += " (component unknown)"
-            label = str(item.get("status", "not-run")) + suffix
-            if status == "PASS" and code == 0 and getattr(args, "parent_cue_review", None) is not None:
-                groups.setdefault(label, []).append(suite)
-            else:
-                print(f"  {suite}: {label}")
-        for label, names in groups.items():
-            print(f"  {', '.join(names)}: {label}")
+        from ..core.result_view import suite_lines
+        from ..ui import is_verbose
+        for line in suite_lines(report, selected, compact=not is_verbose(root)):
+            print(line)
         disabled = [suite for suite in selected if (report.get("checks", {}).get(suite) or {}).get("taskReuseDiagnostic", {}).get("reason") == "policy-disabled-same-key"]
         if disabled:
             print(f"  Task reuse disabled for {len(disabled)} same-key prior PASS suite(s): " + ", ".join(disabled[:6])

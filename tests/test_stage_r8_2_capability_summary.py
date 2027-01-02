@@ -32,7 +32,7 @@ class CapabilitySummaryTests(unittest.TestCase):
         self.assertEqual(__version__, diff["toVersion"])
         self.assertEqual({"from": 32, "to": CLI_CONTRACT_VERSION}, diff["contracts"]["cli"])
         self.assertEqual([], diff["routineAdded"])
-        self.assertEqual([], diff["routineRemoved"])
+        self.assertEqual(["agent cognition", "agent cognition checkpoint", "agent verify"], diff["routineRemoved"])
         self.assertIn("capabilities.diff", diff["newCapabilities"])
         self.assertNotIn("cliCommands", diff)
 

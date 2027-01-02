@@ -134,7 +134,7 @@ class MaidenTests(unittest.TestCase):
                 inputs = json.loads(requests[-1][1]["messages"][1]["content"])
                 content = json.dumps({"verdict":"duplicate","reason":"same scope",
                                       "problem":"Duplicated obligation", "action":"Compare scope before merging",
-                                      "quotes":[text[:30] for text in inputs]})
+                                      "fragmentA":inputs[0][0]["id"], "fragmentB":inputs[1][0]["id"]})
                 self.wfile.write(json.dumps(dict(model="test", choices=[dict(message=dict(content=content))])).encode())
 
             def log_message(self, *args):
@@ -417,6 +417,28 @@ class MaidenTests(unittest.TestCase):
             result = json.loads(self.cli("delegate", "review", "--json"))
             self.assertNotIn("maidenFindings", result)
             self.assertEqual("compare-symbol", result["delegateReview"]["items"][0]["action"])
+
+    def test_targeted_reevaluation_preserves_old_until_success(self):
+        from agent_devtools.core import maiden_findings as mf
+        self.enable()
+        with patch.object(m.subprocess, "Popen"):
+            m.pulse(self.root)
+        with m.database() as db, patch.object(m, "review", return_value=("overlap","old reason")):
+            m.step(db, self.root, time.time(), 0)
+        ident = mf.current(self.root)[0]["id"]
+        self.cli("maiden", "reevaluate", ident)
+        self.cli("maiden", "reevaluate", ident)
+        self.assertEqual(mf.current(self.root)[0]["untrustedReason"], "old reason")
+        with m.database() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM reevaluate_v1").fetchone()[0], 1)
+            with patch.object(m, "review", side_effect=ValueError("invalid verdict")):
+                with self.assertRaises(ValueError):
+                    m.step(db, self.root, time.time(), 0)
+            self.assertEqual(mf.current(self.root)[0]["untrustedReason"], "old reason")
+            with patch.object(m, "review", return_value=("complementary","new reason")):
+                m.step(db, self.root, time.time(), 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM reevaluate_v1").fetchone()[0], 0)
+        self.assertEqual(mf.current(self.root)[0]["untrustedReason"], "new reason")
 
     def test_scoped_review_and_disposition(self):
         from agent_devtools.core import maiden_findings as mf

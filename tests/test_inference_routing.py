@@ -180,7 +180,7 @@ class RoutingTests(unittest.TestCase):
                     excerpts = json.loads(body["messages"][1]["content"])
                     content = json.dumps(dict(verdict="conflict",reason="different limits",
                         problem="Different limits for one scope", action="Check full rules before changing limits",
-                        quotes=[text[:30] for text in excerpts]))
+                        fragmentA=excerpts[0][0]["id"], fragmentB=excerpts[1][0]["id"]))
                     answer = dict(model="b",choices=[dict(message=dict(content=content))])
                 self.send_response(200)
                 self.end_headers()

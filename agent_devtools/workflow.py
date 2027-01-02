@@ -8,9 +8,10 @@ from typing import Any
 from . import __version__
 from .profiles import load_profile
 from .instructions import catalog
+from .core.workflow_surface import normal_surface
 
 CLI_CONTRACT_VERSION = 51
-WORKFLOW_CONTRACT_VERSION = 28
+WORKFLOW_CONTRACT_VERSION = 29
 
 
 def workflow_contract(root: Path) -> dict[str, Any]:
@@ -29,7 +30,7 @@ def workflow_contract(root: Path) -> dict[str, Any]:
             "changeDiscovery": profile.change_discovery,
         },
         "principles": [
-            "The Agent Work Lifecycle canonical routine is begin -> work -> checkpoint -> complete. begin is the normal entry facade over work enter plus durable context projection; lower-level commands remain authoritative primitives.",
+            "The Agent Work Lifecycle canonical routine is begin -> work -> complete. Completion performs checkpoint classification automatically; a separate checkpoint command is recovery-only. begin is the normal entry facade over work enter plus durable context projection; lower-level commands remain authoritative primitives.",
             "Phases describe responsibilities, not seven separate command invocations. Routine work uses begin, project-native execution, and work complete. Standalone knowledge validate, check run and checkpoint are optional for a concrete intermediate need, not a pre-completion ritual.",
             "Use work complete for routine completion: reuse a successful check only after validating its current inputs, outputs, task identity and coverage; otherwise run the affected policy. Use check run --profile affected for interim configured development checks, or let work complete verify. Do not repeat a current check; an explicitly enabled reuseWithinTask suite may retain its own same-task physical PASS after another suite becomes stale. Same-key diagnostics alone are not reuse eligibility; review project tuning without bypassing gates. Improve actual source anchors/scope when working with existing facts; do not mass-classify. Deployment evidence must establish artifact identity and target outcome; the existing workspace profile remains authoritative. Raw verify run and external attestation are not native check reports. No visible changes and no reusable evidence require a baseline check. Separate technical verification from user-visible acceptance; run the scenario if possible or delegate concrete steps and expected results and leave acceptance pending, never PASS. Before cognition checkpoint and completion, explicitly compare the requested outcome, delivered implementation, and projected durable knowledge; capture missing reusable architecture, constraints, requirements and significant failure modes in configured canonical Markdown or subject-bearing cognition. Do not duplicate directly documented knowledge. Review affected knowledge within the current task; a changed source is not proof of stale meaning. Prefer updating existing canonical facts or explicit supersession. The checkpoint only classifies captured events, so a clean checkpoint cannot prove that uncaptured decisions were reviewed. In closeout distinguish knowledge updated, reviewed unchanged with reason, and pending; pending is an explicit warning, not a successful preservation claim. work finish is the strict no-execution primitive; work complete --no-cache explicitly requests physical execution.",
             "Read relevant durable knowledge when needed; begin is the canonical first-pass retrieval for durable project memory. Use its selected + possibly-related projection as a first pass, not proof of complete coverage; inspect empty-selection diagnostics and configured source coverage before doing any generic manual rescan of .agent-knowledge; use exact filesystem search only when that projection is insufficient for a specific reason or when exact repository text outside durable memory is needed. Promote only new reusable knowledge and reuse exact existing statements instead of creating duplicates.",
@@ -51,7 +52,8 @@ def workflow_contract(root: Path) -> dict[str, Any]:
         ],
         "routineRoute": {
             "name": "Agent Work Lifecycle",
-            "canonicalRoutine": ["begin", "work", "checkpoint", "complete"],
+            "canonicalRoutine": ["begin", "work", "complete"],
+            "automaticResponsibilities": ["checkpoint"],
             "entry": "begin",
             "entryPrimitive": "work enter",
             "entryRule": "Routine agents use begin; work enter is a lower-level primitive.",
@@ -85,7 +87,7 @@ def workflow_contract(root: Path) -> dict[str, Any]:
             "interruptionResume": "After transport/chat/SSE interruption, run begin without --goal. Resume the existing active task from project state and its next action; do not reconstruct progress from conversation memory.",
             "surface": {
                 "mode": "canonical-surface",
-                "normalCommands": ["begin", "cognition", "verify", "cognition checkpoint", "work complete"],
+                "normalCommands": [command.removeprefix("agent ") for command in normal_surface(profile)["commands"]],
                 "advancedPrimitives": ["task update", "work enter", "work finish", "knowledge promote", "checkpoint create", "resume"],
                 "rule": "Routine agents stay on the normal surface; advanced primitives remain available for expert, compatibility and recovery use."
             },
@@ -575,17 +577,10 @@ def capabilities(root: Path) -> dict[str, Any]:
             "2": "invalid invocation, violated command contract, or execution-contract failure",
         },
         "normalSurface": {
-            "profile": profile.profile_id,
-            "commands": (
-                ["agent begin", "agent cognition", "agent verify research", "agent cognition checkpoint", "agent work complete"]
-                if profile.profile_id == "research"
-                else ["agent begin", "agent cognition", "agent verify", "agent cognition checkpoint", "agent work complete"]
-            ),
-            "advancedPrimitives": ["agent task update", "agent work enter", "agent work finish", "agent knowledge promote", "agent checkpoint create", "agent resume"],
+            **normal_surface(profile, include_begin=True),
             "optionalReadOnly": ["agent work report", "agent project overview"],
             "diagnostics": ["agent workflow show", "agent capabilities --json", "agent --help"],
-            "diagnosticsAreRoutine": False,
-            "advancedPrimitivesAreRoutine": False,
+            "diagnosticsAreRoutine": False, "advancedPrimitivesAreRoutine": False,
         },
         "tracked": ["AGENTS.md", "agent-tools.json", "agent-check.policy.json", ".agent-knowledge/"],
         "disposable": ["devtools/agent/", ".agent-cache/", ".agent-work/", ".agent-updates/", ".agent-bootstrap-report.json"],

@@ -1360,7 +1360,7 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
                 budget=args.budget,
                 entry_catalogue=True, include_domains=True,
             )
-        canonical_routine = ["begin", "work", "checkpoint", "complete"]
+        canonical_routine = ["begin", "work", "complete"]
         resumed_active = entry.get("action") == "resumed" and not str(args.goal or "").strip()
         recovery = {
             "mode": "active-task-resume" if resumed_active else "normal-entry",
@@ -1374,29 +1374,8 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
             if task.get("continuedFrom"):
                 recovery["previousTask"] = continuation_brief(root, task["continuedFrom"])
             recovery["receipt"] = boundary_receipt(root, inspect_pending=recovered_context is None)
-        normal_commands = ["agent cognition"]
-        if current_profile.profile_id == "research":
-            normal_commands.append("agent verify research")
-        elif current_profile.verification_mode == "check":
-            normal_commands.append("agent work complete")
-        else:
-            normal_commands.append("agent verify run")
-        normal_commands.extend(["agent cognition checkpoint", "agent work complete"])
-        normal_commands = list(dict.fromkeys(normal_commands))
-        normal_surface = {
-            "mode": "canonical-surface",
-            "profile": current_profile.profile_id,
-            "commands": normal_commands,
-            "advancedPrimitives": [
-                "agent task update",
-                "agent work enter",
-                "agent work finish",
-                "agent knowledge promote",
-                "agent checkpoint create",
-                "agent resume",
-            ],
-            "rule": "Use normal commands for routine work; do not explore advanced primitives unless debugging, compatibility, or explicit recovery requires them.",
-        }
+        from ..core.workflow_surface import normal_surface as build_surface
+        normal_surface = build_surface(current_profile)
         payload = {
             "format": "agent-devtools-work-ritual-begin",
             "formatVersion": 3,
@@ -1514,7 +1493,7 @@ def _main_begin(root: Path, args: argparse.Namespace) -> int:
         print(f"  next: {payload['nextAction']}")
         print("  normal surface: " + " -> ".join(payload["normalSurface"]["commands"]))
         print("  advanced primitives are not routine: " + ", ".join(payload["normalSurface"]["advancedPrimitives"]))
-        print("  canonical routine: work -> checkpoint -> complete")
+        print("  canonical routine: begin -> project work -> complete")
     if not args.json_output:
         for row in payload["instructionCues"]:
             print(render_instruction(row))
@@ -1712,6 +1691,7 @@ def _work_report(root: Path) -> dict:
         "completedAtUtc": state.get("completedAtUtc"),
         "definitionOfDone": list(state.get("definitionOfDone", [])),
         "summary": state.get("summary") or "",
+        "nextAction": state.get("nextStep") or "",
         "decisions": list(state.get("decisions", [])),
         "findings": list(state.get("findings", [])),
         "assumptions": list(state.get("assumptions", [])),
@@ -2005,13 +1985,19 @@ def main_work(root: Path, args: argparse.Namespace) -> int:
         display(payload.get("retrievalReview"))
         if not brief:
             print(f"  verification: {action}")
-        if reason:
+        if not brief and decision.get("sourceReport"):
+            print("  evidence: " + str(decision["sourceReport"]) + "/report.json")
+        routine_reuse = brief and (
+            (action == "reused" and reason == "Current successful check covers this task and project state")
+            or (action == "executed" and reason.removesuffix("; run work complete") ==
+                "cannot complete work without a successful check"))
+        if reason and not routine_reuse:
             if brief and action == "executed":
                 reason = reason.removesuffix("; run work complete")
                 if reason == "cannot complete work without a successful check":
                     reason = "no reusable PASS"
             print("  reason: " + reason)
-        if "executedSuites" in decision:
+        if "executedSuites" in decision and (not brief or action != "executed"):
             print(f"  executed suites: {len(decision['executedSuites'])}")
         if payload.get("verificationPerformed") and payload.get("verificationOutput"):
             output = payload["verificationOutput"]

@@ -87,7 +87,7 @@ class WorkRitualTests(unittest.TestCase):
                 rc = main_begin(root, self.begin_args())
             self.assertEqual(0, rc)
             payload = json.loads(out.getvalue())
-            self.assertEqual(["begin", "work", "checkpoint", "complete"], payload["ritual"])
+            self.assertEqual(["begin", "work", "complete"], payload["ritual"])
             self.assertEqual("started", payload["entry"]["action"])
             self.assertGreaterEqual(payload["contextProjection"]["selectedRecords"], 1)
             self.assertEqual("planning", payload["contextProjection"]["stage"])

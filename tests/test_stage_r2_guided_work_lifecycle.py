@@ -180,7 +180,7 @@ class GuidedWorkLifecycleTests(unittest.TestCase):
             payload = json.loads(out.getvalue())
             self.assertEqual("agent-work-lifecycle", payload["lifecycle"])
             self.assertEqual(
-                ["begin", "work", "checkpoint", "complete"],
+                ["begin", "work", "complete"],
                 payload["canonicalRoutine"],
             )
             self.assertEqual(payload["canonicalRoutine"], payload["ritual"])

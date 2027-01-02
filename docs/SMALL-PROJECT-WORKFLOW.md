@@ -1,6 +1,6 @@
 # Small-project workflow
 
-The normal route is `work enter` → project-native work → `work complete`.
+The normal route is `begin` → project-native work → `work complete`.
 The named phases describe responsibilities, not seven separate CLI calls.
 Entry covers orientation, session start and routine no-gap alignment. Assess
 material ambiguities before implementation; use `--alignment-pending` when a

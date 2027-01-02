@@ -50,16 +50,17 @@ def compact(name, payload):
     elif name == "cognition_record":
         result.update(_pick(payload, "count byKind knowledgeWarnings promotion"))
     elif name == "check_run":
-        result.update(_pick(payload, "runDirectory resumable currentStage diagnostics"))
+        from .core.result_view import check_result
+        view = check_result(payload)
+        result.update(_pick(payload, "runDirectory resumable currentStage diagnostics message"))
         result["selection"] = _pick(payload.get("selection", {}), "profile fallbackFull fallbackReasons")
-        result["checks"] = {
-            key: _pick(row, "status exitCode diagnostics log declaredEvidenceTypes nestedReuse nestedFallback") |
-            {"cache": (row.get("cache") or {}).get("status")}
-            for key, row in payload.get("checks", {}).items()}
+        result["checks"] = view["checks"]
     elif name == "task_complete":
         result.update(_pick(payload, "verificationAction verificationPerformed verificationReason completionReview "
                                      "knowledgeReviewObservation retrievalReview configurationReview"))
         result.update(_pick(payload["task"], "taskId status blockers"))
+        decision = payload["task"].get("completionVerification") or {}
+        result["verification"] = _pick(decision, "action reason sourceReport coveredSuites executedSuites reusedSuites")
         result["promotedCount"] = len(payload.get("semanticPromotions") or [])
         result["knowledgeValid"] = payload["knowledgeValidation"].get("ok")
         result["guidance"] = _pick(payload.get("guidance", {}), "hints diagnostics omitted")
@@ -67,8 +68,8 @@ def compact(name, payload):
         result["maintenance"] = _pick(maintenance, "status candidateCount omitted reason")
         result["maintenance"]["examples"] = [c["knowledgeId"] for c in maintenance.get("candidates", [])[:4]]
     elif name == "task_report":
-        result.update(_pick(payload, "goal summary blockers openQuestions completionReview retrievalReview evidenceReview"))
-        result["verification"] = _pick(payload.get("completionVerification") or {}, "action reason")
+        result.update(_pick(payload, "goal summary blockers openQuestions decisions constraints requirements definitionOfDone evidence nextAction completionReview retrievalReview evidenceReview"))
+        result["verification"] = _pick(payload.get("completionVerification") or {}, "action reason sourceReport coveredSuites executedSuites reusedSuites")
         verification = payload.get("verification") or {}
         result["verification"].update(_pick(verification, "running count"))
         if verification.get("latest"):

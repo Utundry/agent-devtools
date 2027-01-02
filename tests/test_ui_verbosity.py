@@ -102,7 +102,7 @@ class UIVerbosityTests(unittest.TestCase):
             self.assertIn("BEGIN: started", text)
             self.assertIn("normal surface:", text)
             self.assertIn("advanced primitives are not routine:", text)
-            self.assertIn("canonical routine: work -> checkpoint -> complete", text)
+            self.assertIn("canonical routine: begin -> project work -> complete", text)
         finally:
             tmp.cleanup()
 
@@ -114,7 +114,7 @@ class UIVerbosityTests(unittest.TestCase):
                 rc = main_begin(root, self.begin_args(json_output=True))
             self.assertEqual(0, rc)
             payload = json.loads(out.getvalue())
-            self.assertEqual(["begin", "work", "checkpoint", "complete"], payload["canonicalRoutine"])
+            self.assertEqual(["begin", "work", "complete"], payload["canonicalRoutine"])
             self.assertIn("normalSurface", payload)
             self.assertIn("advancedPrimitives", payload["normalSurface"])
             self.assertIn("recovery", payload)

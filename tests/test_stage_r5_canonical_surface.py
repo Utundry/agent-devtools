@@ -84,9 +84,11 @@ class CanonicalSurfaceTests(unittest.TestCase):
                 main_begin(root, self.begin_args())
             surface = json.loads(out.getvalue())["normalSurface"]
             self.assertEqual(
-                ["agent cognition", "agent verify research", "agent cognition checkpoint", "agent work complete"],
+                ["agent verify research", "agent work complete"],
                 surface["commands"],
             )
+            self.assertEqual(["agent cognition"], surface["optionalActions"])
+            self.assertEqual(["agent cognition checkpoint"], surface["recoveryOnly"])
             self.assertIn("agent task update", surface["advancedPrimitives"])
             self.assertIn("agent work finish", surface["advancedPrimitives"])
             self.assertIn("agent knowledge promote", surface["advancedPrimitives"])

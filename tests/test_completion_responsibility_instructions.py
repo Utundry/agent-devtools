@@ -40,7 +40,7 @@ class CompletionResponsibilityInstructionsTests(unittest.TestCase):
         self.assertIn("leave acceptance pending, never PASS", source)
         self.assertIn("a clean checkpoint cannot prove", source)
         self.assertIn("pending is an explicit warning", source)
-        self.assertIn('"canonicalRoutine": ["begin", "work", "checkpoint", "complete"]', source)
+        self.assertIn('"canonicalRoutine": ["begin", "work", "complete"]', source)
 
 
 if __name__ == "__main__":

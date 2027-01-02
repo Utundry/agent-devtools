@@ -131,6 +131,28 @@ def _ready(root):
     return state
 
 
+
+def failure_excerpt(checks, failed):
+    """Use native diagnostics only. No raw-log reads and no generated explanation."""
+    from .core.delegate_triage import SENSITIVE
+    from .core.diagnostics import normalize_diagnostic_line
+    candidates = []
+    for name in failed[:3]:
+        for raw in (checks.get(name, {}).get("diagnostics") or [])[:8]:
+            if isinstance(raw, str):
+                text = normalize_diagnostic_line(raw)
+                if text and not SENSITIVE.search(text):
+                    candidates.append((name, text))
+    cause = next((item for item in candidates if re.match(
+        r"^[A-Za-z_][.\w]*(?:Error|Exception):", item[1])), None)
+    if cause is None:
+        cause = next((item for item in candidates if not item[1].startswith("Traceback")), None)
+    if cause:
+        name, text = cause
+        return dict(suite=name, text=text[:240], truncated=len(text)>240,
+                    basis="native-diagnostic")
+    return None
+
 def _run(root, task):
     from .work.completion import _run_development_verification
     from .check.freshness import validated_check_report
@@ -161,6 +183,10 @@ def _run(root, task):
     if report["status"] != "pass":
         failed = [name for name, row in checks.items() if row.get("status") != "pass"]
         result["failed"] = failed
+        if excerpt := failure_excerpt(checks, failed):
+            result["failureExcerpt"] = excerpt
+        else:
+            result["diagnosticUnavailable"] = True
         if failed:
             diagnostics = checks[failed[0]].get("diagnostics") or []
             if diagnostics:
@@ -275,6 +301,35 @@ def _result(root, job=None, *, consume=False, pending_only=False):
     return result
 
 
+
+def wait_for_check(root, task, *, timeout=60):
+    """Wait for one current-task receipt without starting or retrying any work."""
+    deadline = time.monotonic() + timeout
+    watched = None
+    delay = .05
+    while True:
+        if (load_task_state(root) or {}).get("taskId") != task:
+            raise TaskStateError("task changed while waiting for delegated check")
+        result = _result(root)
+        if result is None:
+            raise TaskStateError("delegated check receipt unavailable; task remains open")
+        if watched is None:
+            watched = result["job"]
+        if result["job"] != watched:
+            raise TaskStateError("delegated check replaced while waiting; task remains open")
+        status = result["status"]
+        if status not in ("queued", "running"):
+            if status in ("fail", "blocked", "interrupted"):
+                raise TaskStateError("delegated check did not pass: " + summary(result) +
+                                     "; review or fix the cause before retrying complete")
+            return result
+        remaining = deadline-time.monotonic()
+        if remaining <= 0:
+            raise TaskStateError("delegated check still running: " + watched +
+                                 "; task remains open; retry complete later")
+        time.sleep(min(delay, remaining))
+        delay = min(delay*2, 1)
+
 def summary(result, *, notification=False):
     fields = [result["status"].upper(), "check " + result["job"]]
     if "checks" in result:
@@ -293,6 +348,10 @@ def summary(result, *, notification=False):
         fields.append("failed " + ", ".join(failed[:3])[:120] + extra)
     if result.get("test"):
         fields.append(result["test"])
+    if result.get("failureExcerpt"):
+        fields.append(result["failureExcerpt"]["text"])
+    elif result.get("diagnosticUnavailable"):
+        fields.append("no safe diagnostic excerpt; inspect evidence")
     if result.get("advice"):
         fields.append("advisory " + result["advice"])
     if result.get("reason"):
@@ -302,10 +361,10 @@ def summary(result, *, notification=False):
     return " · ".join(fields)
 
 
-def notify(root):
+def notify(root, *, completed=False):
     if (_directory(root) / "jobs.sqlite").is_file():
         result = _result(root, consume=True, pending_only=True)
-        if result:
+        if result and not (completed and result["status"] == "pass"):
             print("Background:", summary(result, notification=True), file=sys.stderr)
 
 

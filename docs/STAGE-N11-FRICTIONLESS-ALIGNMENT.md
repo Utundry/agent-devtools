@@ -17,7 +17,7 @@ Alignment is always represented in task state. A user interaction is required on
 
 ## Fast path
 
-For a sufficiently specified task, the agent should use:
+Historical primitive used by this stage is shown below. Current routine entry is `begin --goal`, which performs no-gap alignment automatically. Do not run `work align` routinely when begin reports alignment ready. Use the primitive only when directly integrating or debugging alignment.
 
 ```bash
 python devtools/agent/agent.py work align --no-material-gaps

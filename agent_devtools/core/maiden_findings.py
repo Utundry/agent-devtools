@@ -5,7 +5,7 @@ import json
 import re
 import time
 
-ACTIONS = ("read", "accept", "dismiss", "defer")
+ACTIONS = ("read", "accept", "dismiss", "defer", "reevaluate")
 
 
 def current(root, *, ids=(), symbols=(), scoped=False, include_reviewed=False):
@@ -85,6 +85,13 @@ def command(root, args):
     if action != "suggestions" and not ident:
         raise ValueError("expected finding ID from maiden suggestions")
     rows = select(root, ident)
+    if action == "reevaluate":
+        with maiden.database() as db:
+            db.execute("INSERT OR IGNORE INTO reevaluate_v1 VALUES(?,?)", (str(root), rows[0]["key"]))
+            db.execute("UPDATE projects SET pending=MAX(1,pending),retry=0 WHERE root=?", (str(root),))
+        maiden.pulse(root)
+        print(f"MAIDEN: {ident} · queued for reevaluation · previous result retained")
+        return 0
     if action in ("accept","dismiss","defer"):
         note = args.reason or ""
         if len(note)>240 or not note.isprintable():

@@ -1,0 +1,113 @@
+{
+  "scope": "synthetic-suite-presentation-only",
+  "baseline": "ungrouped verbose renderer",
+  "candidate": "equal-success-grouping",
+  "cases": [
+    {
+      "scenario": "success",
+      "baselineCharacters": 407,
+      "candidateCharacters": 106,
+      "baselineCalls": 1,
+      "candidateCalls": 1,
+      "status": "PASS"
+    },
+    {
+      "scenario": "failure",
+      "baselineCharacters": 407,
+      "candidateCharacters": 407,
+      "baselineCalls": 1,
+      "candidateCalls": 1,
+      "status": "FAIL"
+    },
+    {
+      "scenario": "running",
+      "baselineCharacters": 407,
+      "candidateCharacters": 407,
+      "baselineCalls": 1,
+      "candidateCalls": 1,
+      "status": "RUNNING"
+    },
+    {
+      "scenario": "partial",
+      "baselineCharacters": 407,
+      "candidateCharacters": 407,
+      "baselineCalls": 1,
+      "candidateCalls": 1,
+      "status": "PARTIAL"
+    },
+    {
+      "scenario": "stale",
+      "baselineCharacters": 407,
+      "candidateCharacters": 407,
+      "baselineCalls": 1,
+      "candidateCalls": 1,
+      "status": "STALE"
+    },
+    {
+      "scenario": "blocked",
+      "baselineCharacters": 407,
+      "candidateCharacters": 407,
+      "baselineCalls": 1,
+      "candidateCalls": 1,
+      "status": "BLOCKED"
+    },
+    {
+      "scenario": "task-reuse",
+      "baselineCharacters": 412,
+      "candidateCharacters": 154,
+      "baselineCalls": 1,
+      "candidateCalls": 1,
+      "status": "PASS"
+    },
+    {
+      "scenario": "cross-task",
+      "baselineCharacters": 421,
+      "candidateCharacters": 163,
+      "baselineCalls": 1,
+      "candidateCalls": 1,
+      "status": "PASS"
+    },
+    {
+      "scenario": "nested",
+      "baselineCharacters": 424,
+      "candidateCharacters": 166,
+      "baselineCalls": 1,
+      "candidateCalls": 1,
+      "status": "PASS"
+    },
+    {
+      "scenario": "nested-fallback",
+      "baselineCharacters": 440,
+      "candidateCharacters": 182,
+      "baselineCalls": 1,
+      "candidateCalls": 1,
+      "status": "PASS"
+    },
+    {
+      "scenario": "warning",
+      "baselineCharacters": 407,
+      "candidateCharacters": 149,
+      "baselineCalls": 1,
+      "candidateCalls": 1,
+      "status": "PASS"
+    },
+    {
+      "scenario": "missing",
+      "baselineCharacters": 410,
+      "candidateCharacters": 152,
+      "baselineCalls": 1,
+      "candidateCalls": 1,
+      "status": "PASS"
+    }
+  ],
+  "totals": {
+    "baselineCharacters": 4956,
+    "candidateCharacters": 3107,
+    "reductionPercent": 37.31
+  },
+  "limitations": [
+    "Not a full task baseline",
+    "No measured call reduction",
+    "No model or environment wrappers counted"
+  ]
+}

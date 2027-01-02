@@ -45,6 +45,10 @@ def reason(exc):
     text = str(exc)
     if text.startswith("request blocked:"):
         return "policy-denied"
+    if text.startswith("invalid verdict: "):
+        detail = text.removeprefix("invalid verdict: ")
+        if re.fullmatch(r"(?:problem|action|fragmentA|fragmentB|quotes|quote\[[01]\])\.[a-z-]+", detail):
+            return "verdict-" + detail.replace("[", "").replace("]", "")
     if text in _REASONS:
         return _REASONS[text]
     if re.fullmatch(r"probe returned HTTP [0-9]{3}", text):

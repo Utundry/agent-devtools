@@ -95,7 +95,9 @@ class RoutineCompletionTests(unittest.TestCase):
         args = argparse.Namespace(background=True, notify="escalate")
         with patch.object(delegate.subprocess, "Popen"):
             job = delegate._start(self.root,args)["job"]
-        with self.assertRaisesRegex(TaskStateError,"in progress"):
+        wait = delegate.wait_for_check
+        with patch.object(delegate, "wait_for_check", side_effect=lambda root, task: wait(root, task, timeout=0)), \
+                self.assertRaisesRegex(TaskStateError,"still running"):
             complete_work(self.root)
         with self.assertRaisesRegex(TaskStateError,"in progress"):
             delegate._start(self.root,args)
@@ -273,7 +275,7 @@ class RoutineCompletionTests(unittest.TestCase):
         self.assertEqual(1, stream.getvalue().count("Review fixture"))
         self.assertIn("PASS:", stream.getvalue())
         self.assertNotIn("run work complete", stream.getvalue())
-        self.assertIn("no reusable PASS", stream.getvalue())
+        self.assertNotIn("no reusable PASS", stream.getvalue())
         self.assertIn("cache=", stream.getvalue())
         self.assertNotIn("selected suite(s) · report=", stream.getvalue())
         self.assertTrue(load_task_state(self.root)["completionVerification"]["sourceReport"])
